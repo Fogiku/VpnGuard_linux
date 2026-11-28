@@ -617,13 +617,21 @@ function drawRateChart(cv, a) {
     g.fillStyle = css.getPropertyValue('--dim'); g.font = '20px Segoe UI, sans-serif'; g.fillText('макс. ' + rate(mx), 8, 22);
 }
 // ---------------------------------------------------------------- диагностика
+function zapretObservationText(counts, truncated) {
+  if (!counts) return '';
+  const scope = 'Потоки zapret2 (TCP и UDP/443' + (truncated ? ', неполный снимок)' : ')');
+  const repeated = counts.repeated == null ? 'нет двух сопоставимых снимков' : 'без ответа в двух снимках ' + counts.repeated;
+  return scope + ' · с ответом ' + counts.replied + ', без ответа ' + counts.pending +
+    (counts.unknown ? ', признак ответа неизвестен ' + counts.unknown : '') + ' · ' + repeated;
+}
 function dpiReportLines(history) {
   if (!history?.enabled) return ['nDPI: сбор выключен или недоступен.'];
   if (!history.samples.length) return ['nDPI: ожидание первой попытки.'];
   return ['nDPI · последние выборки (UTC). Целевые сервисы: YouTube, Discord, Telegram, Netflix, Steam. Снимок шлюза сделан после выборки интерфейса.', ...history.samples.map(s => {
     const counts = s.counts;
     const snapshot = s.snapshotRows == null ? 'нет снимка' : s.snapshotRows + (s.truncated ? ' (неполный)' : '');
-    const result = new Date(s.at * 1000).toISOString() + ' · ' + s.description + ' · ' + (s.source || 'WG') + ' · строки IPv4 шлюза: ' + snapshot;
+    const result = new Date(s.at * 1000).toISOString() + ' · ' + s.description + ' · ' + (s.source || 'WG') + ' · строки IPv4 шлюза: ' + snapshot +
+      (s.zapret ? ' · ' + zapretObservationText(s.zapret, s.truncated) : '');
     return counts ? result + ' · пакетов ' + counts.packets + ', потоков в CSV ' + (counts.recognized + counts.unknown) + ', с меткой протокола ' + counts.recognized +
       ', из них целевых сервисов ' + counts.targetServices +
       ', Unknown ' + counts.unknown + ', связано с conntrack ' + counts.bound : result;
@@ -772,6 +780,7 @@ async function refreshWatch() {
     $('flow-watch-state').textContent = result.state;
     const detail = [];
     if (result.sampleAt) detail.push('Последняя выборка: ' + (result.source || 'nDPI') + ' · ' + new Date(result.sampleAt*1000).toLocaleTimeString());
+    if (result.observation) detail.push(zapretObservationText(result.observation, result.truncated));
     if (result.lastAt) detail.push(result.last + ' · ' + new Date(result.lastAt).toLocaleTimeString());
     $('flow-watch-detail').textContent = detail.join(' | ');
     button.hidden = result.enabled;

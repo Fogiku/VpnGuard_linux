@@ -42,6 +42,10 @@ func zapretActivity() map[string]any {
 		reason = "Ожидание первой выборки nDPI"
 	case sample.Status != "sample" && sample.Status != "empty":
 		reason = sample.Description
+	case sample.SnapshotRows == nil:
+		reason = "Ожидание доступного снимка conntrack"
+	case time.Since(time.Unix(sample.At, 0)) > time.Minute:
+		reason = "Последняя выборка устарела. Ожидание свежих данных"
 	case truncated:
 		reason = "Снимок conntrack неполный, ожидание следующего"
 	case reason == "":
@@ -54,6 +58,8 @@ func zapretActivity() map[string]any {
 		reason = "ИИ генерирует стратегию · " + running
 	}
 	view := map[string]any{"enabled": enabled, "state": reason, "last": last, "source": sample.Source, "sampleAt": sample.At}
+	view["observation"] = sample.Zapret
+	view["truncated"] = sample.Truncated
 	if !at.IsZero() {
 		view["lastAt"] = at.UTC().Format(time.RFC3339)
 	}

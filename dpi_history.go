@@ -15,15 +15,45 @@ type dpiSampleCounts struct {
 	Bound          int `json:"bound"`
 }
 
+type zapretFlowCounts struct {
+	Replied  int  `json:"replied"`
+	Pending  int  `json:"pending"`
+	Unknown  int  `json:"unknown"`
+	Repeated *int `json:"repeated,omitempty"`
+}
+
+func zapretObservation(rows []flowRow, repeated map[dpiRowKey]bool) *zapretFlowCounts {
+	counts := &zapretFlowCounts{}
+	for _, row := range rows {
+		if !zapretObservedTransport(row) {
+			continue
+		}
+		switch {
+		case row.SeenReply == nil:
+			counts.Unknown++
+		case *row.SeenReply:
+			counts.Replied++
+		default:
+			counts.Pending++
+		}
+	}
+	if repeated != nil {
+		n := len(repeated)
+		counts.Repeated = &n
+	}
+	return counts
+}
+
 type dpiSampleResult struct {
-	Source       string           `json:"source,omitempty"`
-	Interface    string           `json:"-"`
-	SnapshotRows *int             `json:"snapshotRows,omitempty"`
-	Truncated    bool             `json:"truncated,omitempty"`
-	Description  string           `json:"description"`
-	At           int64            `json:"at"`
-	Status       string           `json:"status"`
-	Counts       *dpiSampleCounts `json:"counts,omitempty"`
+	Zapret       *zapretFlowCounts `json:"zapret,omitempty"`
+	Source       string            `json:"source,omitempty"`
+	Interface    string            `json:"-"`
+	SnapshotRows *int              `json:"snapshotRows,omitempty"`
+	Truncated    bool              `json:"truncated,omitempty"`
+	Description  string            `json:"description"`
+	At           int64             `json:"at"`
+	Status       string            `json:"status"`
+	Counts       *dpiSampleCounts  `json:"counts,omitempty"`
 }
 
 // Only these fixed status descriptions and numeric aggregates leave the gateway.

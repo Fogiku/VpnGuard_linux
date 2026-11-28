@@ -287,12 +287,16 @@ func (m *zapret2) admitReserve(r reserveReport) (string, error) {
 	return "Кандидат добавлен в резерв: " + name, nil
 }
 
+func zapretObservedTransport(r flowRow) bool {
+	return (r.Protocol == "tcp" || r.Protocol == "udp" && r.DestinationPort == 443) && r.Mark>>16&255 == 19
+}
+
 func repeatedUnanswered(before, after []flowRow, complete bool) map[dpiRowKey]bool {
 	if !complete {
 		return nil
 	}
 	eligible := func(r flowRow) bool {
-		return (r.Protocol == "tcp" || r.Protocol == "udp" && r.DestinationPort == 443) && r.Mark>>16&255 == 19 && r.ConntrackID != nil && r.SeenReply != nil && !*r.SeenReply
+		return zapretObservedTransport(r) && r.ConntrackID != nil && r.SeenReply != nil && !*r.SeenReply
 	}
 	first := map[dpiRowKey]bool{}
 	for _, r := range before {
@@ -370,7 +374,15 @@ func (m *flowModule) maybeDraftFromPending(profileArgs string) {
 		return
 	}
 	raw, err := S.ReadFile(zArgs)
-	if err != nil || raw != profileArgs || !active(zUnit) {
+	switch {
+	case err != nil:
+		draftWait("Сигнал обнаружен. Не удалось прочитать действующую стратегию")
+		return
+	case raw != profileArgs:
+		draftWait("Стратегия изменилась. Ожидание снимков с новой стратегией")
+		return
+	case !active(zUnit):
+		draftWait("Сигнал обнаружен. Служба zapret2 не активна")
 		return
 	}
 	for _, base := range draftBaselines() {
@@ -391,4 +403,5 @@ func (m *flowModule) maybeDraftFromPending(profileArgs string) {
 		}()
 		return
 	}
+	draftWait("Сигнал обнаружен. Для действующей стратегии нет проверенной базы генерации")
 }

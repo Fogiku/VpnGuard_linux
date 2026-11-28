@@ -147,6 +147,9 @@ func (m *flowModule) Tick() {
 	stableProfile := profileArgs != "" && profileArgs == m.profileArgs
 	m.profileArgs = profileArgs
 	m.unanswered = repeatedUnanswered(m.rows, view.Rows, !m.truncated && !view.Truncated && !m.at.IsZero() && at.After(m.at) && at.Sub(m.at) <= time.Minute)
+	if dpi != nil && !at.IsZero() {
+		result.Zapret = zapretObservation(view.Rows, m.unanswered)
+	}
 	m.rows, m.at, m.truncated = view.Rows, at, view.Truncated
 	m.bindings, m.dpi = bindings, dpi
 	m.sampleInterface = result.Interface
@@ -160,6 +163,13 @@ func (m *flowModule) Tick() {
 	}
 	m.mu.Unlock()
 	m.setSt(level, false, status, why)
+	if !stableProfile && !at.IsZero() && cfgBool("zapret.passiveDraft", false) {
+		if profileArgs == "" {
+			draftWait("Ожидание действующей стратегии zapret2")
+		} else {
+			draftWait("Ожидание второго снимка с той же стратегией")
+		}
+	}
 	if stableProfile {
 		// Binding a live nDPI observation requires the event reader to drain past the snapshot.
 		if len(bindings) > 0 && len(m.unanswered) > 0 {
