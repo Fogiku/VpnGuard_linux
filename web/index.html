@@ -15,12 +15,16 @@
       <div class="row"><button class="menu-btn" type="button" onclick="nav.classList.toggle('open')" aria-label="Меню">☰</button><h1 id="title">Главная</h1></div>
       <div class="row"><span class="stub" id="simnote" hidden>Режим имитации: система не затрагивается</span><span class="dot" id="adot"></span><span class="sub" id="agent">загрузка…</span></div>
     </header>
-    <section id="flow-watch" class="card" hidden><b>Автоматика zapret2</b><p id="flow-watch-state" role="status"></p><div class="sub" id="flow-watch-detail"></div><button hidden type="button" id="flow-watch-enable">Включить автоматический анализ</button></section>
+    <section id="flow-watch" class="card" hidden><b>Автоматика zapret2</b><p id="flow-watch-state" role="status"></p><div class="sub" id="flow-watch-detail"></div><button hidden type="button" id="flow-watch-enable">Включить автоматический анализ</button>
+    <p><button type="button" id="video-trace">Записать путь HTTPS этого ПК · 60 с</button>
+    <button type="button" hidden id="video-stall">Отметить остановку ролика</button>
+    <a hidden id="video-report" download="vpnguard-video-path.jsonl">Скачать запись пути</a></p>
+    <div class="sub" role="status" id="video-status" style="white-space:pre-line"></div></section>
     <div id="page"></div>
   </main>
 </div>
 <div id="toast" role="status"></div>
 <div class="modal" id="modal"><div class="card" id="mbody"></div></div>
-<script src="app.js?v=1.9.68"></script>
+<script src="app.js?v=1.9.69"></script>
 </body>
 </html>

@@ -789,6 +789,52 @@ async function refreshWatch() {
     $('flow-watch-detail').textContent = ''; button.hidden = true;
   } finally { watching = false; }
 }
+function videoPathSummary(result) {
+  const rows = result.records.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const paths = new Map();
+  for (const row of rows) {
+    if (!row.counts || !Object.hasOwn(result.dns.googlevideoNamesByIP, row.dst)) continue;
+    const key = row.dst + ' · ' + row.protocol.toUpperCase() + ' · порт ПК ' + row.sport;
+    const summary = paths.get(key) || {interfaces:new Set(), queue:0};
+    for (const metric of Object.keys(row.counts)) {
+      if (metric.startsWith('oif/')) summary.interfaces.add(metric.slice(4));
+    }
+    summary.queue += row.counts.queue200 || 0;
+    paths.set(key, summary);
+  }
+  const lines = ['Запись завершена. Адресов назначения: ' + result.destinationCount + '.'];
+  if (paths.size) {
+    for (const [key, value] of Array.from(paths).slice(0, 8)) {
+      lines.push(key + ' · выход: ' + (Array.from(value.interfaces).join(', ') || 'не наблюдался') + ' · совпадений с очередью 200: ' + value.queue);
+    }
+  } else {
+    lines.push('В DNS-кэше нет совпадений с googlevideo.com для записанных соединений.');
+  }
+  lines.push('Все соединения и отметки времени доступны в файле.');
+  return lines.join('\n');
+}
+let stallTimes = [];
+$('video-stall').onclick = () => {
+  stallTimes.push(new Date().toISOString());
+  $('video-status').textContent = 'Остановка отмечена. Запись продолжается.';
+};
+$('video-trace').onclick = async () => {
+  const button = $('video-trace'), stop = $('video-stall'), report = $('video-report'), status = $('video-status');
+  button.disabled = true;
+  stop.hidden = false;
+  stallTimes = [];
+  report.hidden = true;
+  status.textContent = 'Запись запрошена. Откройте ролик на этом ПК и отметьте момент остановки.';
+  try {
+    const result = await post('video-path', {}, true);
+    if (!result) { status.textContent = 'Запись не получена.'; return; }
+    if (report.href) URL.revokeObjectURL(report.href);
+    const markers = stallTimes.map(at => JSON.stringify({event:'playback_stall', browserUTC:at}));
+    report.href = URL.createObjectURL(new Blob([result.records, JSON.stringify(result.dns) + '\n', ...markers.map(line => line + '\n')], {type:'application/x-ndjson'}));
+    report.hidden = false;
+    status.textContent = videoPathSummary(result);
+  } finally { button.disabled = false; stop.hidden = true; }
+};
 $('flow-watch-enable').onclick = async () => {
   const button = $('flow-watch-enable'); button.disabled = true;
   try { await post('zapret-enable-monitor', {}); await refreshWatch(); }
