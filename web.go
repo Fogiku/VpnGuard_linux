@@ -304,6 +304,9 @@ func startWeb(listen string) error {
 		}
 		return mod("zapret").(*zapret2).admitReserve(r)
 	})
+	api("video-path/time", false, func(map[string]json.RawMessage) (any, error) {
+		return time.Now().UTC(), nil
+	})
 	api("video-path", true, func(b map[string]json.RawMessage) (any, error) {
 		return traceVideoClient(str(b, "_remoteIP"))
 	})

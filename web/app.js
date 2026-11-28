@@ -789,11 +789,10 @@ async function refreshWatch() {
     $('flow-watch-detail').textContent = ''; button.hidden = true;
   } finally { watching = false; }
 }
-function videoPathSummary(result) {
-  const rows = result.records.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+function videoFlowLines(rows, dns, meduza) {
   const paths = new Map();
   for (const row of rows) {
-    if (!row.counts || !Object.hasOwn(result.dns.googlevideoNamesByIP, row.dst)) continue;
+    if (!row.counts || !Object.hasOwn(dns, row.dst)) continue;
     const key = row.dst + ' · ' + row.protocol.toUpperCase() + ' · порт ПК ' + row.sport;
     const summary = paths.get(key) || {interfaces:new Set(), queue:0};
     for (const metric of Object.keys(row.counts)) {
@@ -802,20 +801,59 @@ function videoPathSummary(result) {
     summary.queue += row.counts.queue200 || 0;
     paths.set(key, summary);
   }
+  if (!paths.size) return [rows.some(r => r.counts)
+    ? 'В выборке есть HTTPS-трафик, но адреса видеосерверов по DNS не подтверждены.'
+    : 'В этом интервале нет наблюдений исходящего HTTPS.'];
+  const lines = [];
+  for (const [key, value] of Array.from(paths).slice(0, 8)) {
+    const exits = Array.from(value.interfaces, name => meduza.includes(name) ? name + ' (Meduza)' : name);
+    lines.push(key + ' · выход: ' + (exits.join(', ') || 'не наблюдался') + ' · совпадений с очередью 200: ' + value.queue);
+  }
+  if (paths.size > 8) lines.push('Всего соединений с совпадением по DNS: ' + paths.size + '. Полный список в записи.');
+  return lines;
+}
+function videoPathSummary(result, markers) {
+  const rows = result.records.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const start = rows.find(r => r.event === 'start'), end = rows.find(r => r.event === 'end');
+  const meduza = (start?.meduzaTable101DefaultDevices || []).filter(name => end?.meduzaTable101DefaultDevices?.includes(name));
+  const dns = result.dns.googlevideoNamesByIP;
   const lines = ['Запись завершена. Адресов назначения: ' + result.destinationCount + '.'];
-  if (paths.size) {
-    for (const [key, value] of Array.from(paths).slice(0, 8)) {
-      lines.push(key + ' · выход: ' + (Array.from(value.interfaces).join(', ') || 'не наблюдался') + ' · совпадений с очередью 200: ' + value.queue);
+  if (!markers.length) lines.push(...videoFlowLines(rows, dns, meduza));
+  for (const [i, marker] of markers.entries()) {
+    lines.push('Остановка ' + (i + 1) + ' · ' + new Date(marker.browserUTC).toLocaleTimeString());
+    const t = Date.parse(marker.gatewayUTC);
+    if (!Number.isFinite(t) || marker.roundTripMs > 2000) {
+      lines.push('Время шлюза для этой отметки не удалось точно определить.');
+      continue;
     }
-  } else {
-    lines.push('В DNS-кэше нет совпадений с googlevideo.com для записанных соединений.');
+    if (!(Date.parse(start?.gatewayUTC) <= t && t <= Date.parse(end?.gatewayUTC))) {
+      lines.push('Отметка вне подтверждённого периода записи.');
+      continue;
+    }
+    lines.push('Наблюдения в пределах пяти секунд от отметки:');
+    lines.push(...videoFlowLines(rows.filter(r => Math.abs(Date.parse(r.at) - t) <= 5000), dns, meduza));
   }
   lines.push('Все соединения и отметки времени доступны в файле.');
   return lines.join('\n');
 }
+async function timestampVideoStall() {
+  const marker = {event:'playback_stall', browserUTC:new Date().toISOString()};
+  const before = performance.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const response = await fetch('/api/video-path/time', {cache:'no-store', signal:controller.signal});
+    if (response.ok) {
+      marker.gatewayUTC = (await response.json()).result;
+      marker.roundTripMs = Math.ceil(performance.now() - before);
+    }
+  } catch (_) { /* The local marker remains available in the export. */ }
+  finally { clearTimeout(timer); }
+  return marker;
+}
 let stallTimes = [];
 $('video-stall').onclick = () => {
-  stallTimes.push(new Date().toISOString());
+  stallTimes.push(timestampVideoStall());
   $('video-status').textContent = 'Остановка отмечена. Запись продолжается.';
 };
 $('video-trace').onclick = async () => {
@@ -829,10 +867,11 @@ $('video-trace').onclick = async () => {
     const result = await post('video-path', {}, true);
     if (!result) { status.textContent = 'Запись не получена.'; return; }
     if (report.href) URL.revokeObjectURL(report.href);
-    const markers = stallTimes.map(at => JSON.stringify({event:'playback_stall', browserUTC:at}));
-    report.href = URL.createObjectURL(new Blob([result.records, JSON.stringify(result.dns) + '\n', ...markers.map(line => line + '\n')], {type:'application/x-ndjson'}));
+    stop.hidden = true;
+    const markers = await Promise.all(stallTimes);
+    report.href = URL.createObjectURL(new Blob([result.records, JSON.stringify(result.dns) + '\n', ...markers.map(marker => JSON.stringify(marker) + '\n')], {type:'application/x-ndjson'}));
     report.hidden = false;
-    status.textContent = videoPathSummary(result);
+    status.textContent = videoPathSummary(result, markers);
   } finally { button.disabled = false; stop.hidden = true; }
 };
 $('flow-watch-enable').onclick = async () => {
