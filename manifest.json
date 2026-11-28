@@ -1,15 +1,15 @@
 {
-  "version": "1.9.66",
-  "source": "eb238c7fccc60a298a61b6abe8a0b965f705d0db",
+  "version": "1.9.67",
+  "source": "19646081fe6331c42806908b5f890d4d00dc8bc1",
   "sha256": {
-    "amd64": "3dbce4d2af92349d099ba0bf2be42e24c6ae64c002ff40011731fc974daa3cf6",
-    "arm64": "5284e5046296e4b40bcb6424d4cf2fc51ae66a86efbe27e2702448dfc6b90cc7"
+    "amd64": "5a501abf3f9e690a2ebbb7aac87dfa570ad96394cf7b2002978731a00211b527",
+    "arm64": "a143ffc66c190c5cb3ff9a9fb96c3e0327ada1e02bd7e78c43ce34b5663b8d21"
   },
   "helpers": {
     "guarded_update.py": "6f318ca0f14789d5efcbf6a85b9712c55c240423ba4d5cf2cc760f985ccf43f9",
     "route_guard.py": "bda39fa92512ae004fe671178e02ecd014b64e9edc2b39b1824ecff05550afcf"
   },
   "changes": [
-    "При штатной остановке агент дожидается удаления временной таблицы nftables и правила 1198 проверки zapret. Ожидающие проверки сайтов пропускаются при завершении."
+    "Обнаруженные проверкой YouTube видеосерверы теперь участвуют в DNS-обновлении действующих доменных правил. Шлюз повторяет разрешение по TTL и учитывает до 16 обнаруженных имён на шесть часов."
   ]
 }
