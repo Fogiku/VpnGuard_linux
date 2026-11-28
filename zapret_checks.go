@@ -13,6 +13,7 @@ const zapretLegacyTargets = "https://www.youtube.com,https://discord.com,https:/
 
 var zVideoMapping = regexp.MustCompile(`\b(sn-[a-z0-9-]{4,})`)
 var zVideoHostname = regexp.MustCompile(`rr\d{1,2}---sn-[a-z0-9-]{4,}\.googlevideo\.com`)
+var videoRouteHost = regexp.MustCompile(`^rr[0-9]{1,2}---sn-[a-z0-9-]{4,}\.googlevideo\.com$`)
 var zPlayerJS = regexp.MustCompile(`/s/player/[A-Za-z0-9_./-]+/base\.js`)
 
 type zProbeResult struct {
@@ -99,6 +100,12 @@ func (m *zapret2) discoverVideo(address string) {
 		return
 	}
 	m.videoAttempt = time.Now()
+	var names []string
+	defer func() {
+		if routingDNS != nil && cfgBool("dns.enabled", true) {
+			routingDNS.rememberVideoHosts(append(names, m.videoHost))
+		}
+	}()
 	args := append(zCurlArgs(address), "--max-filesize", "8388608", "https://redirector.googlevideo.com/report_mapping?di=no")
 	mapping, code := S.Run(15*time.Second, "", "curl", args...)
 	if match := zVideoMapping.FindString(mapping); code == 0 && match != "" {
@@ -107,6 +114,7 @@ func (m *zapret2) discoverVideo(address string) {
 	args = append(zCurlArgs(address), "-L", "--compressed", "--max-filesize", "8388608", "-A", "Mozilla/5.0", "https://www.youtube.com/")
 	page, pageCode := S.Run(18*time.Second, "", "curl", args...)
 	if pageCode == 0 {
+		names = append(names, zVideoHostname.FindAllString(page, 16)...)
 		if path := zPlayerJS.FindString(strings.ReplaceAll(page, `\/`, `/`)); path != "" {
 			m.videoJS = "https://www.youtube.com" + path
 		}

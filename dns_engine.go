@@ -21,6 +21,7 @@ type dnsEntry struct {
 	Seen      time.Time
 }
 type dnsEngine struct {
+	videoHosts        map[string]time.Time
 	peers             map[dnsPeerKey]*dnsPeerStats
 	mu                sync.Mutex
 	entries           map[string]dnsEntry
@@ -289,6 +290,31 @@ func (e *dnsEngine) lookup(name string) []string {
 	return ips
 }
 
+// Keep discovered CDN names separate from configured routing roots. A name
+// can contribute addresses only while a matching route is being watched.
+func (e *dnsEngine) rememberVideoHosts(names []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := e.now()
+	if e.videoHosts == nil {
+		e.videoHosts = make(map[string]time.Time)
+	}
+	for name, until := range e.videoHosts {
+		if !until.After(now) {
+			delete(e.videoHosts, name)
+		}
+	}
+	for _, name := range names {
+		if len(name) > 253 || !videoRouteHost.MatchString(name) {
+			continue
+		}
+		if _, ok := e.videoHosts[name]; !ok && len(e.videoHosts) >= 16 {
+			continue
+		}
+		e.videoHosts[name] = now.Add(6 * time.Hour)
+	}
+}
+
 func (e *dnsEngine) refresh() {
 	now := e.now()
 	e.mu.Lock()
@@ -300,6 +326,15 @@ func (e *dnsEngine) refresh() {
 			continue
 		}
 		if !e.entries[name].Until.After(now) && !e.retry[name].After(now) {
+			roots = append(roots, name)
+		}
+	}
+	for name, until := range e.videoHosts {
+		if !until.After(now) {
+			delete(e.videoHosts, name)
+			continue
+		}
+		if _, explicit := e.tracked[name]; !explicit && e.watchedLocked(name) && !e.entries[name].Until.After(now) && !e.retry[name].After(now) {
 			roots = append(roots, name)
 		}
 	}
