@@ -110,6 +110,11 @@ func (m *zapret2) discoverVideo(address string) {
 	mapping, code := S.Run(15*time.Second, "", "curl", args...)
 	if match := zVideoMapping.FindString(mapping); code == 0 && match != "" {
 		m.videoHost = "rr1---" + match + ".googlevideo.com"
+		// A player can select a different numbered host in this mapped cluster.
+		for i := 1; i <= 5; i++ {
+			names = append(names, fmt.Sprintf("rr%d---%s.googlevideo.com", i, match))
+		}
+
 	}
 	args = append(zCurlArgs(address), "-L", "--compressed", "--max-filesize", "8388608", "-A", "Mozilla/5.0", "https://www.youtube.com/")
 	page, pageCode := S.Run(18*time.Second, "", "curl", args...)

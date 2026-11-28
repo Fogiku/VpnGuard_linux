@@ -334,6 +334,11 @@ func (e *dnsEngine) refresh() {
 			delete(e.videoHosts, name)
 			continue
 		}
+		// Back off unmapped or unavailable cluster aliases instead of
+		// retrying them at the five-second refresh interval.
+		if next := e.retry[name]; !next.IsZero() && !e.entries[name].Until.After(now) && now.Before(next.Add(4*time.Minute+55*time.Second)) {
+			continue
+		}
 		if _, explicit := e.tracked[name]; !explicit && e.watchedLocked(name) && !e.entries[name].Until.After(now) && !e.retry[name].After(now) {
 			roots = append(roots, name)
 		}
