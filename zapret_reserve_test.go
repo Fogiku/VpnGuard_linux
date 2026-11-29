@@ -6,6 +6,7 @@ import (
 )
 
 func TestReserveSelectionAndTargetRegression(t *testing.T) {
+	setup(t)
 	m := zapret2{strat: builtinZapretStrategies()}
 	m.strat = append(m.strat, zStrategy{Name: "new", Args: "candidate", Qualified: true}, zStrategy{Name: "duplicate", Args: m.strat[0].Args})
 	slots := m.reserveIndices(0)
