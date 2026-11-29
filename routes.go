@@ -356,6 +356,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		fmt.Fprintf(&b, "  chain management_output {\n    type route hook output priority mangle; policy accept;\n    meta mark & 0x40000000 != 0 return\n    ip daddr { %s } meta mark set 0x14 comment \"local management bypass\"\n  }\n", strings.Join(localNetworks, ", "))
 	}
 	b.WriteString("  chain forward {\n    type filter hook forward priority filter; policy accept;\n")
+	if z, ok := byOwner["zapret"]; ok && cfgBool("zapret.limitWgMSS", false) && cfgBool("net.pinFlows", false) {
+		for _, direction := range []struct{ iface, port string }{{"iifname", "dport"}, {"oifname", "sport"}} {
+			fmt.Fprintf(&b, "    %s %q ct mark & 0x00ff0000 == 0x%x tcp %s 443 tcp flags & syn == syn tcp option maxseg size > 1200 counter tcp option maxseg size set 1200\n", direction.iface, wg, z.Mark<<16, direction.port)
+		}
+	}
 	if len(localNetworks) > 0 {
 		fmt.Fprintf(&b, "    meta mark 0x14 ip daddr { %s } return comment \"local management bypass\"\n", strings.Join(localNetworks, ", "))
 	}

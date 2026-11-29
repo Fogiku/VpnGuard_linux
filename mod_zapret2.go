@@ -458,6 +458,7 @@ func (m *zapret2) Fields() []Field {
 		fb("zapret.strategy", "Стратегия", "select", "", "В режиме «авто» агент переподбирает её сам, когда сайты перестают открываться", o...),
 		fb("zapret.reservePool", "Поддерживать три проверенных резерва", "bool", "false", "Проверяет запасные профили в отдельной сети на WAN через DHCP или в сети vpnguard-reserve. Нужны Playwright и Chromium. При нехватке профилей используется локальная модель."),
 		fb("zapret.reserveVideo", "ID контрольного ролика YouTube", "text", "jNQXAC9IVRw", "11 символов после watch?v=."),
+		fb("zapret.limitWgMSS", "TCP MSS 1200 для HTTPS через WG → zapret", "bool", "false", "Для новых соединений при включённом сохранении маршрута. Ограничивает размер TCP-сегмента в обоих направлениях."),
 		fb("zapret.passiveDraft", "ИИ-черновик по TCP или UDP/443 без ответа", "bool", "false", "Нужны снимки потоков и привязка nDPI к YouTube или Discord. Общий лимит с клиентской пробой — одна попытка в час."),
 		fb("zapret.flowDraft", "Создавать ИИ-черновик по сбоям TCP Discord", "bool", "false", "Для клиентской пробы probe_discord_draft.py. Два сбоя при исправном HTTPS-контроле, не более одной генерации в час."),
 		fb("zapret.recoveryMode", "Автоподбор при сбое", "select", "any", "Действует при автоматическом выборе стратегии. Проверки выполняются на шлюзе.", Opt{"observe", "Только наблюдать"}, Opt{"any", "Если недоступна хотя бы одна цель"}, Opt{"all", "Если недоступны все цели"}),
@@ -481,6 +482,18 @@ func (m *zapret2) setLocked(k, v string) error {
 		if !validReserveVideo.MatchString(v) {
 			return errors.New("нужен ID YouTube из 11 символов")
 		}
+	case "zapret.limitWgMSS":
+		if v != "true" && v != "false" {
+			return errors.New("нужно логическое значение")
+		}
+		if v == "true" && !cfgBool("net.pinFlows", false) {
+			return errors.New("сначала включите сохранение маршрута соединений")
+		}
+		if err := setCfg(k, v); err != nil {
+			return err
+		}
+		applySoon("zapret: изменение TCP MSS")
+		return nil
 	case "zapret.recoveryMode":
 		if v != "observe" && v != "any" && v != "all" {
 			return errors.New("неизвестный режим автоподбора")
