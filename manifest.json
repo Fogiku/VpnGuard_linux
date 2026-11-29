@@ -1,15 +1,15 @@
 {
-  "version": "1.9.83",
-  "source": "8255636b94b2f73a9ce8909a7488743c1143dd45",
+  "version": "1.9.84",
+  "source": "49d8b609774f4174bdd6a380e7e974cfa48d1c9d",
   "sha256": {
-    "amd64": "9b8e0b6ce13824f2e46839f02e17e408f8116a46a6950d5dc33c78f3a933a3c3",
-    "arm64": "94d30a3b1fd2fa30ba62ebe83bd8d51d5e670ad2d4e1b6dd328565751d0944ad"
+    "amd64": "b2fbf5ad44a8e29283876f01121804ceb5c1d1d4bafdb6d33d40a7b2d5b74488",
+    "arm64": "8102eccc5172eeb4347db70c3f08eb1c0caf31c19a7ba5f8c950cf2e19a30c94"
   },
   "helpers": {
     "guarded_update.py": "6f318ca0f14789d5efcbf6a85b9712c55c240423ba4d5cf2cc760f985ccf43f9",
     "route_guard.py": "bda39fa92512ae004fe671178e02ecd014b64e9edc2b39b1824ecff05550afcf"
   },
   "changes": [
-    "График zapret2 показывает приём ответов из WAN для помеченных соединений клиентов WireGuard и отправку отдельно. Мониторинг узлов показывает скорость приёма."
+    "Исправлена проверка YouTube в испытаниях zapret2: браузер учитывает адрес CDN при передаче ролика в формате UMP. Раньше успешное воспроизведение могло получить пустой список адресов."
   ]
 }
