@@ -93,10 +93,12 @@ func (m *zapret2) maintainPool(current int) {
 	m.poolNext = now.Add(10 * time.Minute)
 	activeArgs := m.strat[current].Args
 	var candidate zStrategy
+	pending := false
 	candidates := slices.Clone(m.strat)
 	if d, err := readLatestDraft(); err == nil && d.Original == activeArgs {
 		if !slices.ContainsFunc(candidates, func(s zStrategy) bool { return s.Args == d.Args }) {
 			candidates = append(candidates, zStrategy{Name: "ИИ " + d.SHA256[:12], Args: d.Args})
+			pending = true
 		}
 	}
 	last := slices.IndexFunc(candidates, func(s zStrategy) bool { return draftHash(s.Args) == m.poolCursor })
@@ -112,15 +114,8 @@ func (m *zapret2) maintainPool(current int) {
 		candidate = s
 		break
 	}
-	if candidate.Args == "" {
-		m.poolStatus = "Ожидание нового кандидата локального ИИ"
-		if aiModel() == "" {
-			m.poolStatus = "Для нового кандидата выберите локальную модель"
-			return
-		}
-		if !allow("zapret.poolDraft", 1, time.Hour) {
-			return
-		}
+	if !pending && len(m.poolSlots(current, now)) < reservePoolTarget && aiModel() != "" && allow("zapret.poolDraft", 1, time.Hour) {
+		m.poolStatus = "Локальный ИИ готовит новый черновик"
 		m.poolBusy = true
 		base := m.strat[current].Name
 		go func() {
@@ -128,6 +123,8 @@ func (m *zapret2) maintainPool(current int) {
 			m.tk.Lock()
 			defer m.tk.Unlock()
 			m.poolBusy = false
+			defer func() { m.poolDraftStatus = m.poolStatus }()
+			m.poolNext = time.Time{} // Continue testing saved profiles even if the model is unavailable.
 			if err != nil {
 				m.poolStatus = err.Error()
 				return
@@ -137,8 +134,14 @@ func (m *zapret2) maintainPool(current int) {
 				return
 			}
 			m.poolStatus = "Подготовлен кандидат для испытания"
-			m.poolNext = time.Time{}
+			m.poolCursor = draftHash(candidates[len(candidates)-1].Args)
 		}()
+		return
+	}
+	if candidate.Args == "" {
+		if aiModel() == "" {
+			m.poolStatus = "Для нового кандидата выберите локальную модель"
+		}
 		return
 	}
 	stored := slices.ContainsFunc(m.strat, func(s zStrategy) bool { return s.Args == candidate.Args })
@@ -262,4 +265,34 @@ func (m *zapret2) installReserveBrowser() (string, error) {
 		}
 	}()
 	return "Установка начата. Результат появится под таблицей стратегий.", nil
+}
+
+func (m *zapret2) draftTable() Table {
+	t := Table{Title: "Последний черновик ИИ", Cols: []string{"Профиль", "Шаги черновика", "Создан", "Исходная стратегия", "Состояние"}, Empty: "Черновик ещё не создан"}
+	t.Note = m.poolDraftStatus
+	if aiModel() == "" {
+		t.Note = "Локальная модель не выбрана"
+	} else if !cfgBool("zapret.reservePool", false) {
+		t.Note = "Автоматическое пополнение трёх резервов выключено"
+	}
+	d, err := readLatestDraft()
+	if err != nil {
+		t.Empty = err.Error()
+		return t
+	}
+	state := "Ожидает испытания"
+	if !cfgBool("zapret.reservePool", false) {
+		state = "Автоматическое испытание выключено"
+	}
+	if i := m.index(m.running); i >= 0 && d.Original != m.strat[i].Args {
+		state = "Исходная стратегия изменилась"
+	}
+	for _, s := range m.strat {
+		if s.Args == d.Args {
+			state = "В списке стратегий · " + s.Last
+			break
+		}
+	}
+	t.Rows = [][]string{{"ИИ " + d.SHA256[:12], strings.Join(d.Steps, " + "), d.Created, d.Base, state}}
+	return t
 }

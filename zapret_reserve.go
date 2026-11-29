@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -17,23 +18,46 @@ func (m *zapret2) reserveIndices(current int) []int {
 	if current >= 0 {
 		seen[m.strat[current].Args] = true
 	}
-	var slots []int
-	add := func(i int) {
-		s := m.strat[i]
-		if len(slots) < 3 && !seen[s.Args] {
-			slots = append(slots, i)
-			seen[s.Args] = true
-		}
-	}
+	var order []int
 	for i := len(m.strat) - 1; i >= 0; i-- {
 		if m.strat[i].Qualified {
-			add(i)
+			order = append(order, i)
 		}
 	}
-	for i := range m.strat {
-		add(i)
+	for i, s := range m.strat {
+		if !s.Qualified {
+			order = append(order, i)
+		}
+	}
+	total := len(m.targets())
+	sort.SliceStable(order, func(i, j int) bool {
+		return gatewayScore(m.strat[order[i]].Last, total) > gatewayScore(m.strat[order[j]].Last, total)
+	})
+	var slots []int
+	for _, i := range order {
+		args := m.strat[i].Args
+		if seen[args] {
+			continue
+		}
+		seen[args] = true
+		slots = append(slots, i)
+		if len(slots) == reservePoolTarget {
+			break
+		}
 	}
 	return slots
+}
+
+// Older gateways persist the last probe as the displayed summary.
+func gatewayScore(summary string, total int) int {
+	var passed, all int
+	if _, err := fmt.Sscanf(summary, "Пройдено проверок шлюза: %d из %d", &passed, &all); err != nil || total <= 0 || all != total || passed < 0 || passed > all {
+		return -1
+	}
+	if summary != (siteCheck{passed: passed, total: all}).summary() {
+		return -1
+	}
+	return passed
 }
 
 func improvesTargets(base, candidate siteCheck) bool {

@@ -20,6 +20,7 @@ type zStrategy struct {
 	Qualified        bool          `json:",omitempty"`
 }
 type zapret2 struct {
+	poolDraftStatus       string
 	poolCursor            string
 	poolSetupBusy         bool
 	poolSetupStatus       string
@@ -258,6 +259,17 @@ func (m *zapret2) index(name string) int {
 	return -1
 }
 
+// Prefer the running profile on equal positive measurements to avoid a needless switch.
+func bestCheckedProfile(scores []int, previous int) int {
+	best, high := -1, 0
+	for i, n := range scores {
+		if n > high || (n > 0 && n == high && i == previous) {
+			best, high = i, n
+		}
+	}
+	return best
+}
+
 // pick — подбор: по очереди запускает каждую стратегию и считает открывшиеся сайты.
 func (m *zapret2) pick() bool {
 	m.busy("подбор стратегии")
@@ -270,7 +282,7 @@ func (m *zapret2) pick() bool {
 		return false
 	}
 	previous := m.index(m.running)
-	best, bestN := -1, 0
+	scores := make([]int, len(m.strat))
 	for i := range m.strat {
 		if !m.apply(i) {
 			m.invalidateProof(i)
@@ -291,26 +303,52 @@ func (m *zapret2) pick() bool {
 			m.invalidateProof(i)
 		}
 		m.strat[i].Last = check.summary()
-		if n > bestN {
-			best, bestN = i, n
-		}
+		scores[i] = n
 	}
 	saveJSON("zapret2.json", m.strat)
+	best := bestCheckedProfile(scores, previous)
 	if best < 0 {
 		Decide("ERROR", "zapret2: ни одна стратегия не открывает сайты → выход отключён, трафик уйдёт на резерв; повтор через %d мин", cfgInt("zapret.retryMin", 120))
 		m.retryAt = time.Now().Add(time.Duration(cfgInt("zapret.retryMin", 120)) * time.Minute)
 		run("systemctl", "stop", zUnit)
 		return false
 	}
-	if !m.apply(best) {
-		return false
+	var verified siteCheck
+	for best >= 0 {
+		if m.apply(best) {
+			time.Sleep(time.Duration(cfgInt("zapret.settleMs", 300)) * time.Millisecond)
+			verified = m.check()
+			if verified.setupError != "" {
+				break
+			}
+			m.strat[best].Last = verified.summary()
+			scores[best] = min(scores[best], verified.passed)
+			if !active(zUnit) {
+				scores[best] = 0
+			}
+		} else {
+			scores[best] = 0
+			m.strat[best].Last = m.startErr
+		}
+		if scores[best] < len(m.targets()) {
+			m.invalidateProof(best)
+		}
+		next := bestCheckedProfile(scores, previous)
+		if next == best {
+			break
+		}
+		best = next
 	}
-	verified := m.check()
-	if verified.setupError != "" || verified.passed == 0 || !active(zUnit) {
-		if previous >= 0 && previous != best {
+	saveJSON("zapret2.json", m.strat)
+	if best < 0 || verified.setupError != "" {
+		message := "Ни одна стратегия не подтвердила доступность при повторной проверке"
+		if verified.setupError != "" {
+			message = verified.setupError
+		}
+		if previous >= 0 && m.running != m.strat[previous].Name {
 			m.apply(previous)
 		}
-		m.startErr = "Итоговая проверка стратегии: " + verified.summary()
+		m.startErr = message
 		return false
 	}
 	if err := setCfg("zapret.picked", m.strat[best].Name); err != nil {
@@ -504,7 +542,11 @@ func (m *zapret2) setLocked(k, v string) error {
 			return errors.New("допустимы целые числа от 1 до 10")
 		}
 	}
-	if err := setCfg(k, v); err != nil {
+	values := map[string]string{k: v}
+	if k == "zapret.strategy" && v == "" && cfg(k, "") != "" && cfg("zapret.recoveryMode", "any") != "observe" {
+		values["zapret.picked"] = "" // Re-evaluate on explicit return to automatic selection.
+	}
+	if err := setConfigValues(values); err != nil {
 		return err
 	}
 	m.fails = 0
@@ -630,7 +672,7 @@ func (m *zapret2) Tables() []Table {
 	return []Table{{Title: "Проверка сайтов", Cols: []string{"Проверка", "Результат", "Подробности"}, Rows: sites, Empty: "Проверка ещё не выполнялась", Note: "HTTP 403/404 у корня сайта означает, что сервер ответил. Gateway проверяется по HTTPS. Скорость — загрузка JS плеера, как в Windows; воспроизведение ролика, WebSocket и голос Discord здесь не проверяются."},
 		{Title: "История проверок шлюза", Cols: []string{"Время UTC", "Результат"}, Rows: history, Empty: "Нет завершённых проверок", Note: "Последние 16 попыток с момента запуска агента. Ошибка подготовки сохраняется отдельно от результата запросов."},
 		{Title: "Стратегии", Note: m.poolNote(m.index(m.running)), Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние"}, Rows: rows,
-			Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, aiSetupTable(), reserveRecoveryTable()}
+			Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, m.draftTable(), aiSetupTable(), reserveRecoveryTable()}
 }
 func (m *zapret2) Checks() []Check {
 	return []Check{
