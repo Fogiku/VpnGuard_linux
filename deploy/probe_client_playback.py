@@ -204,6 +204,7 @@ def main():
     parser.add_argument("--control", required=True, help="Independent HTTPS URL expected to return 2xx")
     parser.add_argument("--path-label", required=True, help="Operator label for the configured client path")
     parser.add_argument("--runs", type=int, choices=range(1, 6), default=2)
+    parser.add_argument("--browser-sandbox", action="store_true")
     parser.add_argument("--channel", choices=["msedge", "chrome", "chromium"])
     parser.add_argument("--lab-session", help="Shared ID for one isolated Linux A/B run")
     profiles = parser.add_mutually_exclusive_group()
@@ -230,7 +231,7 @@ def main():
     if urlsplit(args.control).scheme != "https" or not urlsplit(args.control).hostname:
         parser.error("expected an HTTPS control URL")
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel=args.channel)
+        browser = pw.chromium.launch(channel=args.channel, chromium_sandbox=args.browser_sandbox)
         try:
             lab = None
             if args.lab_session:

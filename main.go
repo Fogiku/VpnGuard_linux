@@ -3,9 +3,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/signal"
 	"runtime"
@@ -26,7 +28,21 @@ func main() {
 	writeWg := flag.Bool("write-wg-config", false, "вместе с --import записать /etc/wireguard; службы не запускать")
 	version := flag.Bool("version", false, "показать версию и выйти")
 	networkCheck := flag.Bool("check-network-settings", false, "проверить сетевые настройки без запуска служб")
+	reserveAddr := flag.String("reserve-target-check", "", "проверка целей из испытательной сети")
 	flag.Parse()
+	if *reserveAddr != "" {
+		ip, err := netip.ParseAddr(*reserveAddr)
+		var targets []string
+		if err != nil || !ip.Is4() || json.NewDecoder(os.Stdin).Decode(&targets) != nil {
+			os.Exit(2)
+		}
+		S = realSys{}
+		if !reserveTargetChecks(targets, ip.String()) {
+			fmt.Println("FAILED")
+			os.Exit(1)
+		}
+		return
+	}
 	if *version {
 		fmt.Println(Version)
 		return

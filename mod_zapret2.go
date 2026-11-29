@@ -16,9 +16,16 @@ import (
 
 type zStrategy struct {
 	Name, Args, Last string
-	Qualified        bool `json:",omitempty"`
+	Proof            *reserveProof `json:",omitempty"`
+	Qualified        bool          `json:",omitempty"`
 }
 type zapret2 struct {
+	poolCursor            string
+	poolSetupBusy         bool
+	poolSetupStatus       string
+	poolBusy              bool
+	poolStatus            string
+	poolNext              time.Time
 	probeMu               sync.Mutex
 	stopping              atomic.Bool
 	checkedAt             time.Time
@@ -266,6 +273,7 @@ func (m *zapret2) pick() bool {
 	best, bestN := -1, 0
 	for i := range m.strat {
 		if !m.apply(i) {
+			m.invalidateProof(i)
 			m.strat[i].Last = m.startErr
 			continue
 		}
@@ -279,6 +287,9 @@ func (m *zapret2) pick() bool {
 			return false
 		}
 		n := check.passed
+		if n < check.total {
+			m.invalidateProof(i)
+		}
 		m.strat[i].Last = check.summary()
 		if n > bestN {
 			best, bestN = i, n
@@ -362,6 +373,7 @@ func (m *zapret2) Tick() {
 			return
 		}
 	}
+	m.maintainPool(m.index(m.running))
 	if !m.checkedAt.IsZero() && time.Since(m.checkedAt) < time.Duration(max(1, cfgInt("zapret.healthCheckMin", 10)))*time.Minute && m.Status().State != "" {
 		return
 	}
@@ -392,6 +404,9 @@ func (m *zapret2) Tick() {
 
 func (m *zapret2) recordHealth(check siteCheck) {
 	n, all := check.passed, check.total
+	if n < all || !active(zUnit) {
+		m.invalidateProof(m.index(m.running))
+	}
 	kv := [][2]string{{"Стратегия", m.running}, {"Сайты", fmt.Sprintf("%d из %d открываются", n, all)}, {"Служба", zUnit}}
 	if !active(zUnit) {
 		m.setSt(2, false, "nfqws2 не запущен", "", kv...)
@@ -441,6 +456,8 @@ func (m *zapret2) Fields() []Field {
 	}
 	return []Field{fb("zapret.enabled", "zapret2 включён", "bool", "true", ""),
 		fb("zapret.strategy", "Стратегия", "select", "", "В режиме «авто» агент переподбирает её сам, когда сайты перестают открываться", o...),
+		fb("zapret.reservePool", "Поддерживать три проверенных резерва", "bool", "false", "Проверяет запасные профили в отдельной сети на WAN через DHCP или в сети vpnguard-reserve. Нужны Playwright и Chromium. При нехватке профилей используется локальная модель."),
+		fb("zapret.reserveVideo", "ID контрольного ролика YouTube", "text", "jNQXAC9IVRw", "11 символов после watch?v=."),
 		fb("zapret.passiveDraft", "ИИ-черновик по TCP или UDP/443 без ответа", "bool", "false", "Нужны снимки потоков и привязка nDPI к YouTube или Discord. Общий лимит с клиентской пробой — одна попытка в час."),
 		fb("zapret.flowDraft", "Создавать ИИ-черновик по сбоям TCP Discord", "bool", "false", "Для клиентской пробы probe_discord_draft.py. Два сбоя при исправном HTTPS-контроле, не более одной генерации в час."),
 		fb("zapret.recoveryMode", "Автоподбор при сбое", "select", "any", "Действует при автоматическом выборе стратегии. Проверки выполняются на шлюзе.", Opt{"observe", "Только наблюдать"}, Opt{"any", "Если недоступна хотя бы одна цель"}, Opt{"all", "Если недоступны все цели"}),
@@ -460,6 +477,10 @@ func (m *zapret2) Set(k, v string) error {
 }
 func (m *zapret2) setLocked(k, v string) error {
 	switch k {
+	case "zapret.reserveVideo":
+		if !validReserveVideo.MatchString(v) {
+			return errors.New("нужен ID YouTube из 11 символов")
+		}
 	case "zapret.recoveryMode":
 		if v != "observe" && v != "any" && v != "all" {
 			return errors.New("неизвестный режим автоподбора")
@@ -480,6 +501,7 @@ func (m *zapret2) setLocked(k, v string) error {
 		Emit("routes.changed", "zapret")
 	}
 	m.retryAt = time.Time{}
+	m.poolNext = time.Time{}
 	m.checkedAt = time.Time{}
 	go m.Tick()
 	return nil
@@ -498,6 +520,7 @@ func (m *zapret2) Actions() []Action {
 		}
 	}
 	return []Action{
+		{ID: "reserve-setup", Title: "Подготовить браузер для резервов", Confirm: "Установить среду Playwright, Chromium, DHCP-клиент и зависимости на шлюзе?"},
 		{ID: "ai-setup", Title: "Настроить локальный ИИ", Confirm: "При необходимости будут загружены Ollama и выбранная модель. Загрузка может занять несколько гигабайт.", Args: []Field{{Key: "model", Title: "Модель", Type: "select", Value: selectedModel, Options: localModels}}},
 		{ID: "ai-draft", Title: "Создать стратегию с ИИ", Args: []Field{
 			{Key: "base", Title: "Исходная стратегия", Type: "select", Value: presets[0].V, Options: presets},
@@ -526,6 +549,9 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 	m.tk.Lock()
 	defer m.tk.Unlock()
 	m.load()
+	if id == "reserve-setup" {
+		return m.installReserveBrowser()
+	}
 	i := m.index(a["row"])
 	switch id {
 	case "pick":
@@ -590,7 +616,7 @@ func (m *zapret2) Tables() []Table {
 	}
 	return []Table{{Title: "Проверка сайтов", Cols: []string{"Проверка", "Результат", "Подробности"}, Rows: sites, Empty: "Проверка ещё не выполнялась", Note: "HTTP 403/404 у корня сайта означает, что сервер ответил. Gateway проверяется по HTTPS. Скорость — загрузка JS плеера, как в Windows; воспроизведение ролика, WebSocket и голос Discord здесь не проверяются."},
 		{Title: "История проверок шлюза", Cols: []string{"Время UTC", "Результат"}, Rows: history, Empty: "Нет завершённых проверок", Note: "Последние 16 попыток с момента запуска агента. Ошибка подготовки сохраняется отдельно от результата запросов."},
-		{Title: "Стратегии", Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние"}, Rows: rows,
+		{Title: "Стратегии", Note: m.poolNote(m.index(m.running)), Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние"}, Rows: rows,
 			Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, aiSetupTable(), reserveRecoveryTable()}
 }
 func (m *zapret2) Checks() []Check {

@@ -132,7 +132,18 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 			break
 		}
 	}
-	if draft.Original == "" || (scenario != "youtube" && scenario != "discord") || (symptom != "unknown" && symptom != "failed" && symptom != "intermittent" && symptom != "tcp_without_observed_reply" && symptom != "flow_without_observed_reply") {
+	if symptom == "reserve_capacity" && draft.Original == "" {
+		var saved []zStrategy
+		if loadJSON("zapret2.json", &saved) {
+			for _, s := range saved {
+				if s.Name == base {
+					draft.Original = s.Args
+					break
+				}
+			}
+		}
+	}
+	if draft.Original == "" || (scenario != "youtube" && scenario != "discord") || (symptom != "reserve_capacity" && symptom != "unknown" && symptom != "failed" && symptom != "intermittent" && symptom != "tcp_without_observed_reply" && symptom != "flow_without_observed_reply") {
 		return draft, errors.New("проверьте исходный профиль, сценарий и наблюдение")
 	}
 	if symptom == "unknown" {
@@ -177,6 +188,20 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 		context["client_tcp_observations"] = samples
 		draft.FlowSamples = samples
 	}
+	var existing map[string]bool
+	if symptom == "reserve_capacity" {
+		existing = map[string]bool{}
+		var profiles []zStrategy
+		loadJSON("zapret2.json", &profiles)
+		var used []string
+		for _, profile := range profiles {
+			if eligiblePoolArgs(profile.Args) {
+				used = append(used, profile.Args)
+				existing[profile.Args] = true
+			}
+		}
+		context["existing_profiles_to_exclude"] = used
+	}
 	input, _ := json.Marshal(context)
 	const instruction = `Предложи один экспериментальный профиль для указанной проблемы. Верни JSON с полями status, steps и reason. Для status=draft составь новый упорядоченный список из шагов fake, multisplit, multidisorder, hostfakesplit, без повторов. Запрещено копировать готовые списки [fake], [fake,multisplit], [multidisorder], [hostfakesplit]. В reason кратко по-русски опиши гипотезу и что измерить на устройстве. Это гипотеза без измерения эффективности. Если данных мало, верни status=need_data, пустой steps и укажи недостающий замер.`
 	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 2048, "num_predict": 384, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": instruction}, {"role": "user", "content": string(input)}}})
@@ -210,6 +235,9 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 	args, err := compileDraftSteps(draft.Steps)
 	if err != nil {
 		return draft, err
+	}
+	if existing[args] {
+		return draft, errors.New("ИИ повторил сохранённый профиль. Новая попытка после часового лимита")
 	}
 	for _, p := range draftBaselines() {
 		if p.Args == args {

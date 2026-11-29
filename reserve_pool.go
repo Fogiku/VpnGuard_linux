@@ -1,0 +1,265 @@
+package main
+
+import (
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+//go:embed deploy/reserve_pool_setup.sh
+var reserveSetupScript string
+
+//go:embed deploy/reserve_pool_probe.py
+var reservePoolWorker string
+
+//go:embed deploy/reserve_pool_net.py
+var reserveNetworkWorker string
+
+//go:embed deploy/probe_client_playback.py
+var reservePlaybackProbe string
+
+var validReserveVideo = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
+
+const reservePoolTarget = 3
+
+type reserveProof struct {
+	Key     string
+	Checked time.Time
+	Passed  bool
+}
+
+func (m *zapret2) poolKey(args string) string {
+	data, _ := json.Marshal([]any{args, m.targets(), cfg("zapret.reserveVideo", "jNQXAC9IVRw"), cfg("net.wan", "")})
+	return draftHash(string(data))
+}
+
+func (m *zapret2) poolSlots(current int, now time.Time) []int {
+	var slots []int
+	seen := map[string]bool{}
+	if current >= 0 {
+		seen[m.strat[current].Args] = true
+	}
+	for i, s := range m.strat {
+		if s.Proof == nil || !s.Proof.Passed || seen[s.Args] || s.Proof.Key != m.poolKey(s.Args) || s.Proof.Checked.After(now) || now.Sub(s.Proof.Checked) >= 24*time.Hour {
+			continue
+		}
+		slots = append(slots, i)
+		seen[s.Args] = true
+		if len(slots) == reservePoolTarget {
+			break
+		}
+	}
+	return slots
+}
+
+func eligiblePoolArgs(args string) bool {
+	for _, base := range builtinZapretStrategies() {
+		if args == base.Args {
+			return true
+		}
+	}
+	// Only run the same bounded step language accepted for AI drafts.
+	tail, ok := strings.CutPrefix(args, zapretBaseArgs+" ")
+	if !ok {
+		return false
+	}
+	var steps []string
+	for _, part := range strings.Fields(tail) {
+		for name, allowed := range zapretStepArgs {
+			if part == allowed {
+				steps = append(steps, name)
+				break
+			}
+		}
+	}
+	v, err := compileDraftSteps(steps)
+	return err == nil && v == args
+}
+
+func (m *zapret2) maintainPool(current int) {
+	if Sim || !cfgBool("zapret.reservePool", false) || current < 0 || m.poolBusy || m.poolSetupBusy || m.stopping.Load() || time.Now().Before(m.poolNext) {
+		return
+	}
+	now := time.Now()
+	if len(m.poolSlots(current, now)) == reservePoolTarget && len(m.poolSlots(current, now.Add(time.Hour))) == reservePoolTarget {
+		m.poolStatus = "Три резерва подтверждены"
+		return
+	}
+	m.poolNext = now.Add(10 * time.Minute)
+	activeArgs := m.strat[current].Args
+	var candidate zStrategy
+	candidates := slices.Clone(m.strat)
+	if d, err := readLatestDraft(); err == nil && d.Original == activeArgs {
+		if !slices.ContainsFunc(candidates, func(s zStrategy) bool { return s.Args == d.Args }) {
+			candidates = append(candidates, zStrategy{Name: "ИИ " + d.SHA256[:12], Args: d.Args})
+		}
+	}
+	last := slices.IndexFunc(candidates, func(s zStrategy) bool { return draftHash(s.Args) == m.poolCursor })
+	for offset := range len(candidates) {
+		s := candidates[(last+1+offset)%len(candidates)]
+		if s.Args == activeArgs || !eligiblePoolArgs(s.Args) {
+			continue
+		}
+		if p := s.Proof; p != nil && p.Key == m.poolKey(s.Args) && !p.Checked.After(now) &&
+			((p.Passed && now.Sub(p.Checked) < 23*time.Hour) || (!p.Passed && now.Sub(p.Checked) < 6*time.Hour)) {
+			continue
+		}
+		candidate = s
+		break
+	}
+	if candidate.Args == "" {
+		m.poolStatus = "Ожидание нового кандидата локального ИИ"
+		if aiModel() == "" {
+			m.poolStatus = "Для нового кандидата выберите локальную модель"
+			return
+		}
+		if !allow("zapret.poolDraft", 1, time.Hour) {
+			return
+		}
+		m.poolBusy = true
+		base := m.strat[current].Name
+		go func() {
+			d, err := generateZapretDraft(base, "youtube", "reserve_capacity", aiModel(), "http://127.0.0.1:11434/api/chat")
+			m.tk.Lock()
+			defer m.tk.Unlock()
+			m.poolBusy = false
+			if err != nil {
+				m.poolStatus = err.Error()
+				return
+			}
+			if d.Status != "draft" {
+				m.poolStatus = "ИИ запросил дополнительные данные"
+				return
+			}
+			m.poolStatus = "Подготовлен кандидат для испытания"
+			m.poolNext = time.Time{}
+		}()
+		return
+	}
+	stored := slices.ContainsFunc(m.strat, func(s zStrategy) bool { return s.Args == candidate.Args })
+	m.poolCursor = draftHash(candidate.Args)
+	key := m.poolKey(candidate.Args)
+	video := cfg("zapret.reserveVideo", "jNQXAC9IVRw")
+	targets := m.targets()
+	m.poolBusy = true
+	m.poolStatus = "Проверяется " + candidate.Name
+	go func() {
+		passed, measured, status := runReserveProbe(candidate.Args, targets, video)
+		m.tk.Lock()
+		defer m.tk.Unlock()
+		m.poolBusy = false
+		m.poolStatus = status
+		if !measured || !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) {
+			return
+		}
+		next := slices.Clone(m.strat)
+		i := slices.IndexFunc(next, func(s zStrategy) bool { return s.Args == candidate.Args })
+		if i < 0 {
+			if stored {
+				return
+			} // Deleted while the test was running.
+			if slices.ContainsFunc(next, func(s zStrategy) bool { return s.Name == candidate.Name }) {
+				return
+			}
+			next = append(next, candidate)
+			i = len(next) - 1
+		}
+		next[i].Proof = &reserveProof{Key: key, Checked: time.Now().UTC(), Passed: passed}
+		next[i].Last = status
+		if err := saveJSON("zapret2.json", next); err != nil {
+			m.poolStatus = "Ошибка сохранения результата"
+			return
+		}
+		m.strat = next
+		m.poolNext = time.Now().Add(time.Minute)
+	}()
+}
+
+func runReserveProbe(args string, targets []string, video string) (bool, bool, string) {
+	parent, err := os.Readlink("/proc/self/ns/net")
+	exe, exeErr := os.Executable()
+	if err != nil || exeErr != nil {
+		return false, false, "Не удалось определить окружение агента"
+	}
+	job := map[string]any{"args": strings.Fields(args), "targets": targets, "video": video, "browserProbe": reservePlaybackProbe, "exe": exe, "parent": parent}
+	command := "ip"
+	cmdArgs := []string{"netns", "exec", "vpnguard-reserve", "unshare", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reservePoolWorker}
+	if _, err := os.Stat("/run/netns/vpnguard-reserve"); os.IsNotExist(err) {
+		job["worker"] = reservePoolWorker
+		job["wan"] = wanIface()
+		command = "unshare"
+		cmdArgs = []string{"--mount", "--propagation", "private", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reserveNetworkWorker}
+	}
+	input, _ := json.Marshal(job)
+	out, code := S.Run(10*time.Minute, string(input), command, cmdArgs...)
+	var result struct {
+		Passed, Measured bool
+		Detail           string
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &result) != nil {
+		return false, false, "Испытательная сеть, Python или изоляция процессов недоступны"
+	}
+	return result.Passed, result.Measured, result.Detail
+}
+
+// Invoked only by the pool worker inside its network namespace.
+func reserveTargetChecks(targets []string, address string) bool {
+	m := &zapret2{}
+	if slices.Contains(targets, "ytvideo") || slices.Contains(targets, "ytspeed") {
+		m.discoverVideo(address)
+	}
+	for _, target := range targets {
+		if _, _, ok := m.checkTarget(address, target); !ok {
+			return false
+		}
+	}
+	return len(targets) > 0
+}
+
+func (m *zapret2) invalidateProof(i int) {
+	if i < 0 || m.strat[i].Proof == nil || !m.strat[i].Proof.Passed {
+		return
+	}
+	p := *m.strat[i].Proof
+	p.Checked, p.Passed = time.Now().UTC(), false
+	m.strat[i].Proof = &p
+	if err := saveJSON("zapret2.json", m.strat); err != nil {
+		Log("ERROR", "zapret2: не удалось сохранить отзыв проверки: %v", err)
+	}
+}
+
+func (m *zapret2) poolNote(current int) string {
+	if !cfgBool("zapret.reservePool", false) {
+		return strings.TrimSpace("Поддержание трёх проверенных резервов выключено. " + m.poolSetupStatus)
+	}
+	return strings.TrimSpace(fmt.Sprintf("Подтверждено резервов: %d из 3. %s %s", len(m.poolSlots(current, time.Now())), m.poolStatus, m.poolSetupStatus))
+}
+
+func (m *zapret2) installReserveBrowser() (string, error) {
+	if Sim {
+		return "Установка доступна на Linux-шлюзе", nil
+	}
+	if m.poolSetupBusy || m.poolBusy {
+		return "", fmt.Errorf("дождитесь окончания текущей операции с резервами")
+	}
+	m.poolSetupBusy = true
+	m.poolSetupStatus = "Устанавливается испытательный браузер"
+	go func() {
+		out, code := S.Run(30*time.Minute, reserveSetupScript, "sh", "-s")
+		m.tk.Lock()
+		defer m.tk.Unlock()
+		m.poolSetupBusy = false
+		m.poolNext = time.Time{}
+		m.poolSetupStatus = "Испытательный браузер установлен"
+		if code != 0 {
+			m.poolSetupStatus = "Не удалось установить испытательный браузер"
+			Log("ERROR", "Запуск установщика браузера: %s", firstLine(out))
+		}
+	}()
+	return "Установка начата. Результат появится под таблицей стратегий.", nil
+}

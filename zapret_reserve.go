@@ -10,6 +10,9 @@ import (
 
 // Verified candidates are preferred. Fill remaining slots from the configured profiles.
 func (m *zapret2) reserveIndices(current int) []int {
+	if cfgBool("zapret.reservePool", false) {
+		return m.poolSlots(current, time.Now())
+	}
 	seen := map[string]bool{}
 	if current >= 0 {
 		seen[m.strat[current].Args] = true
@@ -96,6 +99,9 @@ func (m *zapret2) verifyReserve(i int, base siteCheck) (siteCheck, string) {
 		if !active(zUnit) {
 			return check, "Служба остановилась"
 		}
+		if cfgBool("zapret.reservePool", false) && check.passed != check.total {
+			return check, stage + ": не все цели доступны"
+		}
 		if !improvesTargets(base, check) {
 			for target, was := range base.results {
 				if was && !check.results[target] {
@@ -134,6 +140,9 @@ func (m *zapret2) recoverReserve(base siteCheck) {
 				return
 			}
 			reason = "Не удалось сохранить выбор резерва"
+		}
+		if verified.setupError == "" && (verified.total == 0 || verified.passed < verified.total || !active(zUnit)) {
+			m.invalidateProof(i)
 		}
 		attempt.Result = reason
 		if !m.apply(current) {

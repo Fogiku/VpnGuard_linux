@@ -1,0 +1,119 @@
+"""Check one profile inside the administrator's dedicated, routed test namespace."""
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def result(passed, measured, detail):
+    return dict(Passed=passed, Measured=measured, Detail=detail)
+
+
+def sample_ok(sample):
+    return (200 <= (sample.get("control_http") or 0) < 300
+            and sample.get("discord_gateway") == "hello"
+            and sample.get("playback") == "playing"
+            and sample.get("continuous_seconds", 0) >= 5
+            and bool(sample.get("media_network", {}).get("peers")))
+
+
+def queue(pid):
+    for line in Path('/proc/net/netfilter/nfnetlink_queue').read_text().splitlines():
+        fields = line.split()
+        if fields[:2] == ['200', str(pid)]:
+            return tuple(map(int, fields[5:8]))
+    return None
+
+
+def verify(job):
+    if os.getpid() != 1 or os.readlink('/proc/self/ns/net') == job['parent']:
+        raise ValueError('требуется отдельная сеть и PID namespace')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{11}', job['video']):
+        raise ValueError('неверный ID контрольного ролика')
+    user = pwd.getpwnam('nobody')
+    route = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'get', '1.1.1.1']))[0]
+    address = route['prefsrc']
+    table = 'vg_reserve_' + secrets.token_hex(5)
+    rules = f'''create table inet {table}
+add set inet {table} users {{ type uid; flags timeout; }}
+add element inet {table} users {{ {user.pw_uid} timeout 10m }}
+add chain inet {table} test {{ type filter hook output priority mangle; policy accept; }}
+add rule inet {table} test meta mark & 0x40000000 != 0 return
+add rule inet {table} test meta skuid @users meta nfproto ipv6 reject
+add rule inet {table} test meta skuid @users tcp dport {{ 80,443 }} ct original packets 1-9 queue num 200
+add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1-9 queue num 200
+'''
+    if Path('/proc/sys/net/netfilter/nf_conntrack_acct').read_text().strip() != '1':
+        raise ValueError('в испытательной сети требуется nf_conntrack_acct=1')
+    with tempfile.TemporaryDirectory() as home:
+        os.chown(home, user.pw_uid, user.pw_gid)
+        python = '/opt/vpnguard-reserve/bin/python'
+        if not os.path.exists(python):
+            python = 'python3'
+        env = dict(PATH='/usr/local/bin:/usr/bin:/bin:/usr/sbin', HOME=home,
+                   PLAYWRIGHT_BROWSERS_PATH=os.environ.get('PLAYWRIGHT_BROWSERS_PATH','/opt/vpnguard-reserve/browsers'))
+        def client(cmd, data, timeout):
+            return subprocess.run(cmd, input=data, text=True, capture_output=True, timeout=timeout,
+                                  user=user.pw_uid, group=user.pw_gid, extra_groups=[], env=env, cwd=home)
+        ready = client([python, '-c', 'from playwright.sync_api import sync_playwright\n'
+                        'with sync_playwright() as p: p.chromium.launch(chromium_sandbox=True).close()'], '', 35)
+        if ready.returncode:
+            raise ValueError('Playwright и Chromium должны быть доступны пользователю nobody')
+        queues = Path('/proc/net/netfilter/nfnetlink_queue')
+        if queues.exists() and any(line.split()[:1] == ['200'] for line in queues.read_text().splitlines()):
+            raise ValueError('очередь 200 испытательной сети уже занята')
+        with subprocess.Popen(['/opt/zapret2/nfq2/nfqws2', *job['args']], cwd='/opt/zapret2',
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+            try:
+                for _ in range(50):
+                    if proc.poll() is not None:
+                        return result(False, True, 'Испытательный nfqws2 завершился при запуске профиля')
+                    if queue(proc.pid) is not None:
+                        break
+                    time.sleep(.1)
+                initial = queue(proc.pid)
+                if initial is None:
+                    raise ValueError('нет подтверждения владения испытательной очередью')
+                subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
+                try:
+                    sites = client([job['exe'], '--reserve-target-check', address], json.dumps(job['targets']), 400)
+                    if sites.returncode:
+                        return result(False, sites.stdout.strip() == 'FAILED', 'Проверка целей шлюза не пройдена')
+                    before_browser = queue(proc.pid)
+                    if before_browser is None or before_browser[2] == initial[2]:
+                        raise ValueError('прохождение проверок шлюза через очередь не подтверждено')
+                    browser = client([python,'-','--video-id',job['video'],'--discord','--control',
+                                      'https://example.com','--path-label','reserve','--runs','2','--browser-sandbox'],job['browserProbe'],160)
+                    if browser.returncode:
+                        raise ValueError('браузерная проверка не завершена')
+                    samples = json.loads(browser.stdout)['samples']
+                    final = queue(proc.pid)
+                    if not final or final[:2] != initial[:2] or final[2] == before_browser[2]:
+                        raise ValueError('прохождение испытательной очереди не подтверждено')
+                    ok = len(samples) == 2 and all(sample_ok(s) for s in samples)
+                    detail = ('Все цели шлюза, YouTube и Discord подтверждены' if ok
+                              else 'Не подтверждены две серии YouTube, Discord и HTTPS-контроля')
+                    return result(ok, True, detail)
+                finally:
+                    subprocess.run(['nft','delete','table','inet',table],check=True)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
+if __name__ == '__main__':
+    try:
+        outcome = verify(json.load(sys.stdin))
+    except (ValueError, OSError, KeyError, IndexError, subprocess.SubprocessError) as exc:
+        detail = str(exc) if isinstance(exc, ValueError) else 'Проверьте доступность испытательной сети и её программ'
+        outcome = result(False, False, detail)
+    print(json.dumps(outcome))
