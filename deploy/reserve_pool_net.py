@@ -9,7 +9,7 @@ import sys
 
 # Executed in a fresh network namespace, inside the supervisor's private mount namespace.
 BOOT = r'''
-import json, os, subprocess, sys, tempfile
+import ipaddress, json, os, subprocess, sys, tempfile
 from pathlib import Path
 print("ready", flush=True)
 job=json.load(sys.stdin)
@@ -33,6 +33,8 @@ esac
     for dev in ('lo','reserve0'):
         subprocess.run(['ip','link','set',dev,'up'],check=True)
     subprocess.run(['udhcpc','-n','-q','-i','reserve0','-t','3','-T','3','-s',str(script)],check=True,timeout=20,stdout=sys.stderr)
+    if job.get('dns'):
+        dns.write_text('nameserver ' + str(ipaddress.IPv4Address(job['dns'])) + '\n')
     Path('/proc/sys/net/netfilter/nf_conntrack_acct').write_text('1\n')
     subprocess.run(['unshare','--pid','--fork','--kill-child=KILL','--mount-proc','--','python3','-I','-c',job.pop('worker')],input=json.dumps(job),text=True,check=True)
 '''

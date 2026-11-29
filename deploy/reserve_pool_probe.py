@@ -5,6 +5,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,11 @@ def verify(job):
         raise ValueError('требуется отдельная сеть и PID namespace')
     if not re.fullmatch(r'[A-Za-z0-9_-]{11}', job['video']):
         raise ValueError('неверный ID контрольного ролика')
+    for host in ('www.youtube.com', 'gateway.discord.gg', 'example.com'):
+        try:
+            socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
+        except socket.gaierror:
+            raise ValueError('DNS испытательной сети не разрешает ' + host)
     user = pwd.getpwnam('nobody')
     route = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'get', '1.1.1.1']))[0]
     address = route['prefsrc']
@@ -98,6 +104,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     final = queue(proc.pid)
                     if not final or final[:2] != initial[:2] or final[2] == before_browser[2]:
                         raise ValueError('прохождение испытательной очереди не подтверждено')
+                    if any(not 200 <= (s.get('control_http') or 0) < 300 for s in samples):
+                        return result(False, False, 'Недоступен контроль HTTPS. Результат испытания стратегии не сохранён.')
                     ok = len(samples) == 2 and all(sample_ok(s) for s in samples)
                     detail = ('Все цели шлюза, YouTube и Discord подтверждены' if ok
                               else 'Успешные проверки из двух: HTTPS %d, Discord Hello %d, видео ≥5 с с адресом CDN %d' % (

@@ -528,6 +528,7 @@ func (m *zapret2) Fields() []Field {
 	return []Field{fb("zapret.enabled", "zapret2 включён", "bool", "true", ""),
 		fb("zapret.strategy", "Стратегия", "select", "", "В режиме «авто» агент переподбирает её сам, когда сайты перестают открываться", o...),
 		fb("zapret.reservePool", "Поддерживать три проверенных резерва", "bool", "false", "Проверяет запасные профили в отдельной сети на WAN через DHCP или в сети vpnguard-reserve. Нужны Playwright и Chromium. При нехватке профилей используется локальная модель."),
+		fb("zapret.reserveDNS", "DNS временной испытательной сети", "text", "", "IPv4-адрес. Пустое поле использует DNS из DHCP. Для заранее созданной сети настройте DNS самой сети."),
 		fb("zapret.reserveVideo", "ID контрольного ролика YouTube", "text", "jNQXAC9IVRw", "11 символов после watch?v=."),
 		fb("zapret.limitWgMSS", "TCP MSS 1200 для HTTPS через WG → zapret", "bool", "false", "Для новых соединений при включённом сохранении маршрута. Ограничивает размер TCP-сегмента в обоих направлениях."),
 		fb("zapret.passiveDraft", "ИИ-черновик по TCP или UDP/443 без ответа", "bool", "false", "Нужны снимки потоков и привязка nDPI к YouTube или Discord. Общий лимит с клиентской пробой — одна попытка в час."),
@@ -549,6 +550,15 @@ func (m *zapret2) Set(k, v string) error {
 }
 func (m *zapret2) setLocked(k, v string) error {
 	switch k {
+	case "zapret.reserveDNS":
+		v = strings.TrimSpace(v)
+		if v != "" {
+			ip := net.ParseIP(v)
+			if ip == nil || ip.To4() == nil {
+				return errors.New("нужен IPv4-адрес DNS")
+			}
+			v = ip.To4().String()
+		}
 	case "zapret.reserveVideo":
 		if !validReserveVideo.MatchString(v) {
 			return errors.New("нужен ID YouTube из 11 символов")

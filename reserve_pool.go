@@ -34,7 +34,7 @@ type reserveProof struct {
 }
 
 func (m *zapret2) poolKey(args string) string {
-	data, _ := json.Marshal([]any{args, m.targets(), cfg("zapret.reserveVideo", "jNQXAC9IVRw"), cfg("net.wan", "")})
+	data, _ := json.Marshal([]any{args, m.targets(), cfg("zapret.reserveVideo", "jNQXAC9IVRw"), cfg("net.wan", ""), cfg("zapret.reserveDNS", "")})
 	return draftHash(string(data))
 }
 
@@ -209,6 +209,7 @@ func runReserveProbe(args string, targets []string, video string) (bool, bool, s
 	if _, err := os.Stat("/run/netns/vpnguard-reserve"); os.IsNotExist(err) {
 		job["worker"] = reservePoolWorker
 		job["wan"] = wanIface()
+		job["dns"] = cfg("zapret.reserveDNS", "")
 		command = "unshare"
 		cmdArgs = []string{"--mount", "--propagation", "private", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reserveNetworkWorker}
 	}
