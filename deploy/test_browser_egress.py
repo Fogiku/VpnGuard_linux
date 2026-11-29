@@ -25,7 +25,7 @@ class BrowserEgressTests(unittest.TestCase):
                     body = json.dumps({"ip": self.client_address[0]}).encode()
                     mime = "application/json"
                 elif self.path.startswith("/videoplayback"):
-                    mime = "video/mp4"
+                    mime = "application/vnd.yt-ump" if self.path.endswith("?ump") else "video/mp4"
                 elif self.path == "/redirect":
                     self.send_response(302)
                     self.send_header("Location", "/ip")
@@ -90,6 +90,9 @@ class BrowserEgressTests(unittest.TestCase):
                     session.send("Network.enable")
                     page.goto(origin)
                     page.evaluate("async () => (await fetch('/videoplayback?private=value')).arrayBuffer()")
+                    self.assertEqual(peers["peers"], [dict(address="127.0.0.1", port=port, protocol="http/1.0")])
+                    peers["peers"].clear()
+                    page.evaluate("async () => (await fetch('/videoplayback?ump')).arrayBuffer()")
                     self.assertEqual(peers["peers"], [dict(address="127.0.0.1", port=port, protocol="http/1.0")])
                     browser.close()
             finally:

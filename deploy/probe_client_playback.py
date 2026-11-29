@@ -127,9 +127,10 @@ def inspect_egress(context, url, network):
 def record_media_peer(event, summary):
     response = event["response"]
     url = urlsplit(response["url"])
+    mime = response.get("mimeType", "").partition(";")[0].strip().lower()
     if (url.scheme != "https" or not (url.hostname or "").endswith(".googlevideo.com")
             or url.path != "/videoplayback" or not 200 <= response["status"] < 300
-            or not response.get("mimeType", "").lower().startswith(("audio/", "video/"))
+            or not (mime.startswith(("audio/", "video/")) or mime == "application/vnd.yt-ump")
             or any(response.get(key) for key in ("fromDiskCache", "fromPrefetchCache", "fromServiceWorker"))):
         return
     try:
