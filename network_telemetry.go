@@ -42,10 +42,12 @@ type packetTotals struct {
 }
 
 type zapretTraffic struct {
-	Out *packetTotals `json:"out,omitempty"`
-	TCP *packetTotals `json:"tcp,omitempty"`
-	UDP *packetTotals `json:"udp,omitempty"`
-	Bps *float64      `json:"bps,omitempty"`
+	In    *packetTotals `json:"in,omitempty"`
+	InBps *float64      `json:"inBps,omitempty"`
+	Out   *packetTotals `json:"out,omitempty"`
+	TCP   *packetTotals `json:"tcp,omitempty"`
+	UDP   *packetTotals `json:"udp,omitempty"`
+	Bps   *float64      `json:"bps,omitempty"`
 }
 
 type ruleCountView struct {
@@ -246,6 +248,8 @@ func parseRuleCounts(output string, labels map[string]string, traffic *zapretTra
 					continue
 				}
 				switch r.Comment {
+				case "zapret.in":
+					traffic.In = expr.Counter
 				case "zapret.out":
 					traffic.Out = expr.Counter
 				case "zapret.queue.tcp":
@@ -291,8 +295,7 @@ func parseRuleCounts(output string, labels map[string]string, traffic *zapretTra
 	return rows, truncated, nil
 }
 
-func zapretOutRate(previous, current ruleCountView) *float64 {
-	a, b := previous.Zapret.Out, current.Zapret.Out
+func zapretRate(previous, current ruleCountView, a, b *packetTotals) *float64 {
 	dt := current.At - previous.At
 	if previous.Error != "" || current.Error != "" || previous.Revision != current.Revision ||
 		dt <= 0 || dt > 20 || a == nil || b == nil || b.Bytes < a.Bytes || b.Packets < a.Packets {
@@ -320,7 +323,9 @@ func collectRuleCounts() {
 		}
 	}
 	networkTelemetry.Lock()
-	view.Zapret.Bps = zapretOutRate(networkTelemetry.Counters, view)
+	previous := networkTelemetry.Counters
+	view.Zapret.Bps = zapretRate(previous, view, previous.Zapret.Out, view.Zapret.Out)
+	view.Zapret.InBps = zapretRate(previous, view, previous.Zapret.In, view.Zapret.In)
 	networkTelemetry.Counters = view
 	networkTelemetry.Unlock()
 }
@@ -352,6 +357,9 @@ func networkHistoryValues(values map[string]float64, now int64) {
 	}
 	counts := networkTelemetry.Counters
 	if counts.Revision == routeCounterRevision.Load() && counts.Applied != "" && counts.Error == "" && now-counts.At <= 20 && now >= counts.At {
+		if counts.Zapret.InBps != nil {
+			values["zapret.in_bps"] = *counts.Zapret.InBps
+		}
 		if counts.Zapret.Bps != nil {
 			values["zapret.out_bps"] = *counts.Zapret.Bps
 		}

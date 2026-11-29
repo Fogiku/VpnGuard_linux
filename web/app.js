@@ -418,10 +418,12 @@ function zapretTrafficHtml() {
   const traffic = view && !view.error && S.networkTelemetry.countersCurrent && age >= -2 && age <= 20 ? view.zapret : null;
   const total = value => value ? value.packets.toLocaleString('ru-RU') + ' пак. · ' + value.bytes.toLocaleString('ru-RU') + ' Б' : '—';
   return `<div class="sec">Трафик zapret2</div><div class="card">
+    <div class="kpi"><div class="v">${traffic?.inBps != null ? rate(traffic.inBps) : '—'}</div><div class="sub">Приём из WAN через zapret2</div></div>
+    <canvas class="chart" data-ch="zapret.in_bps" style="height:80px"></canvas>
     <div class="kpi"><div class="v">${traffic?.bps != null ? rate(traffic.bps) : '—'}</div><div class="sub">Исходящая скорость через zapret2</div></div>
     <canvas class="chart" data-ch="zapret.out_bps" style="height:80px"></canvas>
     ${!traffic?.out ? '<p class="sub">Нет свежего счётчика выхода zapret2.</p>' : traffic.bps == null ? '<p class="sub">Для скорости нужен второй замер.</p>' : ''}
-    <table class="kv"><tr><td>Всего направлено в WAN</td><td>${total(traffic?.out)}</td></tr>
+    <table class="kv"><tr><td>Всего принято из WAN</td><td>${total(traffic?.in)}</td></tr><tr><td>Всего направлено в WAN</td><td>${total(traffic?.out)}</td></tr>
     <tr><td>К очереди nfqws2 · TCP</td><td>${total(traffic?.tcp)}</td></tr>
     <tr><td>К очереди nfqws2 · UDP</td><td>${total(traffic?.udp)}</td></tr></table>
     <p class="sub">Счётчики с последнего применения правил. Очередь учитывает совпадения первых пакетов соединения. Подтверждение обработки процессом и входящий трафик в эти значения не входят.</p></div>`;
@@ -451,8 +453,8 @@ function pModule() {
   if (!setHtml(html, PAGE + JSON.stringify([st, m.tables, m.fields, m.actions, probeProblemsOnly, install, olcRoutes, traffic, traffic && S.networkTelemetry?.counters?.at]))) return;
   bindModule(m);
   if (traffic) {
-    const cv = document.querySelector('[data-ch="zapret.out_bps"]');
-    get('history').then(h => { if (cv?.isConnected) drawRateChart(cv, h.series['zapret.out_bps'] || []); }).catch(() => {});
+    const charts = document.querySelectorAll('[data-ch^="zapret."]');
+    get('history').then(h => { for (const cv of charts) if (cv.isConnected) drawRateChart(cv, h.series[cv.dataset.ch] || []); }).catch(() => {});
   }
 }
 // ---------------------------------------------------------------- маршруты
@@ -619,7 +621,7 @@ async function pMon() {
   const mods = S.modules.filter(m => m.id !== 'block' && !m.aux), cl = S.routes.clients;
   const storage = h.storage || {}, saved = storage.savedAt ? new Date(storage.savedAt * 1000).toLocaleTimeString('ru-RU') : 'ожидается';
   setHtml(`<div class="card"><p class="sub">История за последние ${span} мин, шаг 5 с. Полоса — состояние (зелёный норма, жёлтый предупреждение, красный сбой), линия — скорость. Пробелы означают отсутствие измерений.</p><span class="sub">Сохраняется до часа истории и 200 решений, максимум 4 МиБ. Запись каждые 30 с; последняя: ${esc(saved)}.${storage.error ? ` <b class="c2">Ошибка сохранения: ${esc(storage.error)}</b>` : ''}</span></div>` + networkTelemetryHtml() + `
-    <div class="sec">Узлы</div><div class="card">${mods.map(m => `<div class="chartrow"><div><b>${esc(m.name)}</b><div class="sub">${esc(m.status.state)}</div></div><div><div class="tl" data-tl="${m.id}"></div><canvas class="chart" data-ch="${m.id === 'zapret' ? 'zapret.out_bps' : m.id + '.rx'}" style="height:${sr(m.id === 'zapret' ? 'zapret.out_bps' : m.id + '.rx').length ? 70 : 0}px"></canvas></div><div class="kpi"><div class="v">${avail(m.id)}</div><div class="sub">доступность</div></div></div>`).join('')}</div>
+    <div class="sec">Узлы</div><div class="card">${mods.map(m => `<div class="chartrow"><div><b>${esc(m.name)}</b><div class="sub">${esc(m.status.state)}</div></div><div><div class="tl" data-tl="${m.id}"></div><canvas class="chart" data-ch="${m.id === 'zapret' ? 'zapret.in_bps' : m.id + '.rx'}" style="height:${sr(m.id === 'zapret' ? 'zapret.in_bps' : m.id + '.rx').length ? 70 : 0}px"></canvas></div><div class="kpi"><div class="v">${avail(m.id)}</div><div class="sub">доступность</div></div></div>`).join('')}</div>
     <div class="sec">Клиенты</div><div class="card">${cl.map(c => `<div class="chartrow"><div><b>${esc(c.name)}</b><div class="sub">${c.ip}</div></div><canvas class="chart" data-ch="client.${c.ip}" style="height:60px"></canvas><div class="kpi"><div class="v" style="font-size:16px">${c.on ? rate(c.tx) : '—'}</div><div class="sub">сейчас ↓</div></div></div>`).join('')}</div>`);
   document.querySelectorAll('[data-tl]').forEach(el => { const a = sr(el.dataset.tl + '.level'), step = Math.max(1, Math.floor(a.length / 240)); let s = ''; for (let i = 0; i < a.length; i += step) { const bucket = a.slice(i, i + step); s += `<i class="l${bucket.some(v => v == null) ? -1 : Math.max(...bucket)}"></i>`; } el.innerHTML = s; });
   document.querySelectorAll('[data-ch]').forEach(cv => drawRateChart(cv, sr(cv.dataset.ch)));

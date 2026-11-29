@@ -176,14 +176,14 @@ func TestZapretRates(t *testing.T) {
 	}{
 		{110, 2000, 800}, {110, 1000, 0}, {121, 3000, -1}, {110, 20, -1},
 	} {
-		got := zapretOutRate(old, sample(tc.at, tc.bytes))
+		got := zapretRate(old, sample(tc.at, tc.bytes), old.Zapret.Out, sample(tc.at, tc.bytes).Zapret.Out)
 		if tc.want < 0 && got != nil || tc.want >= 0 && (got == nil || *got != tc.want) {
 			t.Fatalf("unexpected speed %+v: %v", tc, got)
 		}
 	}
 	next := sample(110, 2000)
 	next.Revision++
-	if zapretOutRate(old, next) != nil || zapretOutRate(ruleCountView{}, next) != nil {
+	if zapretRate(old, next, old.Zapret.Out, next.Zapret.Out) != nil || zapretRate(ruleCountView{}, next, nil, next.Zapret.Out) != nil {
 		t.Fatal("invalid baseline")
 	}
 }
@@ -197,8 +197,8 @@ func TestZapretCountersKernel(t *testing.T) {
 	defer func() { S = old }()
 	kernelCommand(t, "ip", "link", "set", "lo", "up")
 	// Mark only the fixture sender. Count all selected packets; queue a subset.
-	script := "table inet vpnguard {\n chain output { type route hook output priority mangle; policy accept; ip saddr 127.0.0.2 meta mark set 0x13\n }\n" +
-		zapretCounterChain(`meta mark 0x13 oifname "lo"`) + "}\n"
+	script := "table inet vpnguard {\n chain output { type route hook output priority mangle; policy accept; ip saddr 127.0.0.2 meta mark set 0x13 ct mark set 0x00130000\n }\n" +
+		zapretCounterChain(`meta mark 0x13 oifname "lo"`, "    ct direction reply ct mark & 0x00ff0000 == 0x00130000 counter comment \"zapret.in\"\n") + "}\n"
 	if out, code := S.Run(4*time.Second, script, "nft", "-f", "-"); code != 0 {
 		t.Fatal(out)
 	}
@@ -214,11 +214,16 @@ for port in (443,1443):
                 client.bind((addr,0))
                 for i in range(12):
                     client.sendto(b'x',listener.getsockname())
-                    listener.recvfrom(64)`)
+                    _, peer = listener.recvfrom(64)
+                    listener.sendto(b"ok",peer)
+                    client.recvfrom(64)`)
 	data, code := run("nft", "-j", "list", "table", "inet", "vpnguard")
 	var v zapretTraffic
 	if _, _, err := parseRuleCounts(data, nil, &v); code != 0 || err != nil || v.Out == nil || v.UDP == nil || v.TCP == nil {
 		t.Fatal(data, err)
+	}
+	if v.In == nil || v.In.Packets != 24 || v.In.Bytes != 24*30 {
+		t.Fatalf("unexpected reply counts: %+v", v.In)
 	}
 	if v.Out.Packets != 24 || v.Out.Bytes != 24*29 || v.UDP.Packets != 9 || v.TCP.Packets != 0 {
 		t.Fatalf("unexpected counts out=%+v udp=%+v tcp=%+v", v.Out, v.UDP, v.TCP)

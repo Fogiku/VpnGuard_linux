@@ -225,14 +225,14 @@ func (p compiledRoutes) ipCommands() [][]string {
 
 func routeAddressSet(tag string) string { return "m_" + reID.ReplaceAllString(tag, "_") }
 
-func zapretCounterChain(match string) string {
+func zapretCounterChain(match, incoming string) string {
 	return fmt.Sprintf(`  chain zapret {
     type filter hook postrouting priority mangle; policy accept;
-    %[1]s counter comment "zapret.out"
+%[2]s    %[1]s counter comment "zapret.out"
     %[1]s tcp dport { 80, 443 } ct original packets 1-9 counter queue num 200 bypass comment "zapret.queue.tcp"
     %[1]s udp dport 443 ct original packets 1-9 counter queue num 200 bypass comment "zapret.queue.udp"
   }
-`, match)
+`, match, incoming)
 }
 
 func compileRoutes(reg routeRegistry) compiledRoutes {
@@ -403,7 +403,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	b.WriteString("  }\n")
 	if z := mod("zapret"); z != nil && z.Status().Up {
 		q := fmt.Sprintf("meta mark 0x%x oifname \"%s\"", z.Exit().Mark, wan)
-		b.WriteString(zapretCounterChain(q))
+		incoming := ""
+		if cfgBool("net.pinFlows", false) {
+			incoming = fmt.Sprintf("    iifname %q oifname %q ct direction reply ct mark & 0x00ff0000 == 0x%x counter comment \"zapret.in\"\n", wan, wg, z.Exit().Mark<<16)
+		}
+		b.WriteString(zapretCounterChain(q, incoming))
 	}
 	fmt.Fprintf(&b, "  chain nat {\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr %s.0/24 oifname != \"%s\" masquerade\n  }\n}\n", sub, wg)
 	for _, m := range Mods {
