@@ -116,15 +116,25 @@ func TestZapretProbeHistoryBound(t *testing.T) {
 	sim := setup(t)
 	spy := &siteCheckSys{Sys: sim, rules: "occupied"}
 	S = spy
-	m := &zapret2{}
+	m := &zapret2{strat: builtinZapretStrategies()}
+	m.running = m.strat[0].Name
 	for i := 0; i < 17; i++ {
 		m.check()
 	}
-	before := m.probeHistory
+	before := m.strat[0].Report.History
 	spy.rules, spy.tables = "", "table inet vpnguard_zapret_probe"
 	m.check()
-	if len(m.probeHistory) != 16 || !strings.Contains(m.probeHistory[0][1], "nftables") ||
+	if len(m.strat[0].Report.History) != 16 || !strings.Contains(m.strat[0].Report.History[0][1], "nftables") ||
 		!strings.Contains(before[0][1], "1198") || spy.mutations != 0 {
 		t.Fatal("probe history lost order, isolation or resource guard")
+	}
+
+	m.running = m.strat[1].Name
+	m.check()
+	restored := &zapret2{}
+	tables := restored.Tables()
+	reports := tables[0].StrategyReports
+	if tables[0].Title != "Стратегии" || len(reports[m.strat[0].Name].History) != 16 || len(reports[m.running].History) != 1 || reports[m.strat[2].Name] != nil {
+		t.Fatal("unexpected restored reports", reports)
 	}
 }

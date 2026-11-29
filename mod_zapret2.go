@@ -14,7 +14,13 @@ import (
 	"time"
 )
 
+type strategyReport struct {
+	Sites   [][]string
+	History [][]string
+}
+
 type zStrategy struct {
+	Report           *strategyReport `json:",omitempty"`
 	Name, Args, Last string
 	FailureSince     int64         `json:",omitempty"`
 	FailureKey       string        `json:",omitempty"`
@@ -35,13 +41,11 @@ type zapret2 struct {
 	videoHost, videoJS    string
 	videoAt, videoAttempt time.Time
 	base
-	strat        []zStrategy
-	running      string
-	sites        [][]string
-	probeHistory [][]string
-	fails        int
-	retryAt      time.Time
-	startErr     string
+	strat    []zStrategy
+	running  string
+	fails    int
+	retryAt  time.Time
+	startErr string
 }
 
 const zUnit, zArgs = "vpnguard-nfqws2", "/etc/vpnguard/nfqws2.args"
@@ -174,11 +178,20 @@ func (m *zapret2) check() (result siteCheck) {
 	}
 	var rows [][]string
 	defer func() {
-		m.mu.Lock()
-		m.sites = rows
+		i := m.index(m.running)
+		if i < 0 {
+			return
+		}
+		report := &strategyReport{Sites: rows}
+		if previous := m.strat[i].Report; previous != nil {
+			report.History = previous.History[:min(15, len(previous.History))]
+		}
 		entry := []string{time.Now().UTC().Format(time.RFC3339), result.summary()}
-		m.probeHistory = append([][]string{entry}, m.probeHistory[:min(15, len(m.probeHistory))]...)
-		m.mu.Unlock()
+		report.History = append([][]string{entry}, report.History...)
+		m.strat[i].Report = report
+		if err := saveJSON("zapret2.json", m.strat); err != nil {
+			Log("ERROR", "zapret2: сохранение отчёта: %v", err)
+		}
 	}()
 	targets := m.targets()
 	result.total = len(targets)
@@ -710,13 +723,11 @@ func (m *zapret2) Tables() []Table {
 	m.tk.Lock()
 	defer m.tk.Unlock()
 	m.load()
-	m.mu.Lock()
-	sites := m.sites
-	history := m.probeHistory
-	m.mu.Unlock()
+	reports := map[string]*strategyReport{}
 	var rows [][]string
 	slots := m.reserveIndices(m.index(m.running))
 	for i, s := range m.strat {
+		reports[s.Name] = s.Report
 		st := ""
 		for slot, id := range slots {
 			if id == i {
@@ -728,10 +739,8 @@ func (m *zapret2) Tables() []Table {
 		}
 		rows = append(rows, []string{s.Name, s.Args, s.Last, st})
 	}
-	return []Table{{Title: "Проверка сайтов", Cols: []string{"Проверка", "Результат", "Подробности"}, Rows: sites, Empty: "Проверка ещё не выполнялась", Note: "HTTP 403/404 у корня сайта означает, что сервер ответил. Gateway проверяется по HTTPS. Скорость — загрузка JS плеера, как в Windows; воспроизведение ролика, WebSocket и голос Discord здесь не проверяются."},
-		{Title: "История проверок шлюза", Cols: []string{"Время UTC", "Результат"}, Rows: history, Empty: "Нет завершённых проверок", Note: "Последние 16 попыток с момента запуска агента. Ошибка подготовки сохраняется отдельно от результата запросов."},
-		{Title: "Стратегии", Note: m.poolNote(m.index(m.running)), Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние"}, Rows: rows,
-			Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, m.draftTable(), aiSetupTable(), reserveRecoveryTable()}
+	return []Table{{Title: "Стратегии", StrategyReports: reports, Note: m.poolNote(m.index(m.running)), Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние"}, Rows: rows,
+		Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, m.draftTable(), aiSetupTable(), reserveRecoveryTable()}
 }
 func (m *zapret2) Checks() []Check {
 	return []Check{
@@ -745,6 +754,8 @@ func (m *zapret2) Checks() []Check {
 			}},
 		{ID: "zapret.sites", Title: "Сайты открываются напрямую через zapret2", FixTitle: "Переподобрать стратегию",
 			Run: func() Finding {
+				m.tk.Lock()
+				defer m.tk.Unlock()
 				check := m.check()
 				if check.setupError != "" {
 					return Finding{SkipFix: true, Text: check.setupError, Report: []string{check.setupError}, Hint: "Проверьте условия запуска теста на шлюзе"}

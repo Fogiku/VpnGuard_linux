@@ -341,23 +341,25 @@ func (m *zapret2) admitReserve(r reserveReport) (string, error) {
 	}
 	m.load()
 	next := append([]zStrategy(nil), m.strat...)
-	name := "ИИ " + d.SHA256[:12]
+	profile := zStrategy{Name: "ИИ " + d.SHA256[:12], Args: d.Args}
 	for i, s := range next {
 		if s.Args == d.Args {
-			name = s.Name
+			profile = s
 			next = append(next[:i], next[i+1:]...)
 			break
 		}
-		if s.Name == name {
+		if s.Name == profile.Name {
 			return "", errors.New("название профиля занято")
 		}
 	}
-	next = append(next, zStrategy{Name: name, Args: d.Args, Qualified: true, Last: "Парные пробы YouTube и Discord Gateway пройдены"})
+	profile.Qualified = true
+	profile.Last = "Парные пробы YouTube и Discord Gateway пройдены"
+	next = append(next, profile)
 	if err := saveJSON("zapret2.json", next); err != nil {
 		return "", err
 	}
 	m.strat = next
-	return "Кандидат добавлен в резерв: " + name, nil
+	return "Кандидат добавлен в резерв: " + profile.Name, nil
 }
 
 func zapretObservedTransport(r flowRow) bool {
