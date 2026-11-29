@@ -267,6 +267,9 @@ func (m *zapret2) check() (result siteCheck) {
 	return
 }
 func (m *zapret2) storeReport(i int, rows [][]string, result siteCheck) {
+	if result.setupError == "" {
+		m.learnResult(m.strat[i].Args, "gateway_sites", result.passed, result.total)
+	}
 	report := &strategyReport{Sites: rows, Key: m.poolKey(m.strat[i].Args)}
 	if previous := m.strat[i].Report; previous != nil {
 		report.History = previous.History[:min(15, len(previous.History))]

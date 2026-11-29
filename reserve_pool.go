@@ -179,6 +179,11 @@ func (m *zapret2) maintainPool(current int) {
 		if !measured || !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) {
 			return
 		}
+		full := 0
+		if passed {
+			full = 1
+		}
+		m.learnResult(candidate.Args, "reserve_browser", full, 1)
 		if candidate.failureWindow() == time.Hour {
 			m.updateDraftFailure(candidate, key, passed)
 		}

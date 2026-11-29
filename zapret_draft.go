@@ -206,8 +206,12 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 		}
 		context["existing_profiles_to_exclude"] = used
 	}
+	experience := learnedProfiles((&zapret2{}).poolKey(""))
+	if len(experience) > 0 {
+		context["measured_profile_history"] = experience
+	}
 	input, _ := json.Marshal(context)
-	const instruction = `Предложи один экспериментальный профиль для указанной проблемы. Верни JSON с полями status, steps и reason. Для status=draft составь новый упорядоченный список из шагов fake, multisplit, multidisorder, hostfakesplit, без повторов. Запрещено копировать готовые списки [fake], [fake,multisplit], [multidisorder], [hostfakesplit]. В reason кратко по-русски опиши гипотезу и что измерить на устройстве. Это гипотеза без измерения эффективности. Если данных мало, верни status=need_data, пустой steps и укажи недостающий замер.`
+	const instruction = `Предложи один экспериментальный профиль для указанной проблемы. Верни JSON с полями status, steps и reason. Для status=draft составь новый упорядоченный список из шагов fake, multisplit, multidisorder, hostfakesplit, без повторов. Запрещено копировать готовые списки [fake], [fake,multisplit], [multidisorder], [hostfakesplit]. В reason кратко по-русски опиши гипотезу и что измерить на устройстве. Если есть measured_profile_history, используй опыт измерений шлюза: учитывай число полных успехов и попыток, отличай проверку сайтов от испытания резерва с браузером. Предложи новую комбинацию и поясни, какое наблюдение привело к выбору. Это гипотеза без измерения эффективности. Если данных мало, верни status=need_data, пустой steps и укажи недостающий замер.`
 	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 2048, "num_predict": 384, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": instruction}, {"role": "user", "content": string(input)}}})
 	client := http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Post(endpoint, "application/json", bytes.NewReader(payload))

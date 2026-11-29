@@ -14,6 +14,11 @@ import (
 
 func TestZapretDraftProvider(t *testing.T) {
 	setup(t)
+	m := &zapret2{}
+	if err := saveJSON(experienceFile, strategyExperience{}); err != nil {
+		t.Fatal(err)
+	}
+	m.learnResult(builtinZapretStrategies()[0].Args, "gateway_sites", 2, 2)
 	var proposal zapretProposal
 	calls := 0
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -25,6 +30,12 @@ func TestZapretDraftProvider(t *testing.T) {
 		}
 		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&request) != nil || request.Model != "lab" || request.Format != "json" || request.Stream || len(request.Messages) != 2 || !strings.Contains(request.Messages[1].Content, "device_observation") {
 			t.Error("unexpected Ollama request")
+		}
+		var context struct {
+			History []learnedProfile `json:"measured_profile_history"`
+		}
+		if len(request.Messages) != 2 || json.Unmarshal([]byte(request.Messages[1].Content), &context) != nil || len(context.History) != 1 || context.History[0].Steps != "fake" || context.History[0].Full != 1 {
+			t.Error("missing measured profile history")
 		}
 		content, err := json.Marshal(proposal)
 		if err != nil {

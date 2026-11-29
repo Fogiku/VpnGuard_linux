@@ -346,15 +346,25 @@ function probeCsv(table) {
   };
   return '\uFEFF' + [table.cols, ...visibleProbeRows(table)].map(row => row.map(quote).join(';')).join('\r\n');
 }
-function strategyReportRow(table, name) {
+function strategyReport(table, name) {
   if (!table.strategyReports) return '';
   const report = table.strategyReports[name];
   const section = (title, columns, rows, empty) => `<h4>${title}</h4>${rows?.length
     ? `<table><tr>${columns.map(c => `<th>${c}</th>`).join('')}</tr>${rows.map(r => `<tr>${(r || []).map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`
     : `<p class="muted">${empty}</p>`}`;
-  return `<tr><td colspan="${table.cols.length + (table.actions ? 1 : 0)}"><details data-details-key="zapret-report-${esc(name)}"><summary>Отчёт и история · ${esc(name)}</summary>
+  return `<details data-details-key="zapret-report-${esc(name)}"><summary>Отчёт и история</summary>
     ${section('Проверка сайтов', ['Цель', 'Результат', 'Подробности'], report?.Sites, 'Нет результатов по сайтам.')}
-    ${section('История проверок', ['Время UTC', 'Результат'], report?.History, 'Проверок ещё не было.')}</details></td></tr>`;
+    ${section('История проверок', ['Время UTC', 'Результат'], report?.History, 'Проверок ещё не было.')}</details>`;
+}
+function strategyCards(t, ti) {
+  return `<div class="strategy-list">${t.rows.map(([name, args, last, state, proof]) => {
+    const actions = (t.actions || []).map((a, i) => `<button type="button" class="sq${a.danger ? ' bad' : ''}" data-ta="${ti}:${i}" data-row="${esc(name)}">${esc(a.title)}</button>`).join('');
+    return `<article class="strategy-card${state === 'запущена' ? ' running' : ''}">
+      <header><strong>${esc(name)}</strong><span>${esc(state)}</span></header>
+      <div class="strategy-result">${esc(proof)}${last ? ' · ' + esc(last) : ''}</div>
+      <details data-details-key="zapret-args-${esc(name)}"><summary>Параметры nfqws2</summary><code>${esc(args)}</code></details>
+      ${strategyReport(t, name)}<div class="strategy-actions">${actions}</div></article>`;
+  }).join('')}</div>`;
 }
 function blockHtml(t, ti) {
   let tools = '';
@@ -366,7 +376,8 @@ function blockHtml(t, ti) {
   let body;
   if (t.text || t.img) body = `<div class="row" style="align-items:flex-start;gap:16px">${t.img ? `<img class="qr" src="${esc(t.img)}" alt="QR-код">` : ''}<div class="grow" style="min-width:260px">${t.text ? `<pre style="margin:0" id="bt${ti}">${esc(t.text)}</pre>` : ''}${t.file ? `<div class="row" style="margin-top:8px"><button type="button" data-copy="${ti}">Скопировать</button><button type="button" data-dl="${ti}">Скачать ${esc(t.file)}</button></div>` : ''}</div></div>`;
   else if (!t.rows || !t.rows.length) body = `<span class="muted">${esc(t.empty || 'Пусто')}</span>`;
-  else body = `<table><tr>${t.cols.map(c => `<th>${esc(c)}</th>`).join('')}${t.actions ? '<th></th>' : ''}</tr>${t.rows.map(r => `<tr>${r.map((c, ci) => `<td class="${String(c).length > 60 ? 'wrap' : ''}">${ci === 0 ? '<b>' + esc(c) + '</b>' : esc(c)}</td>`).join('')}${t.actions ? `<td class="act">${t.actions.map((a, ai) => `<button type="button" class="sq${a.danger ? ' bad' : ''}" data-ta="${ti}:${ai}" data-row="${esc(r[0])}">${esc(a.title)}</button>`).join('')}</td>` : ''}</tr>${strategyReportRow(t, r[0])}`).join('')}</table>`;
+  else if (t.strategyReports) body = strategyCards(t, ti);
+  else body = `<table><tr>${t.cols.map(c => `<th>${esc(c)}</th>`).join('')}${t.actions ? '<th></th>' : ''}</tr>${t.rows.map(r => `<tr>${r.map((c, ci) => `<td class="${String(c).length > 60 ? 'wrap' : ''}">${ci === 0 ? '<b>' + esc(c) + '</b>' : esc(c)}</td>`).join('')}${t.actions ? `<td class="act">${t.actions.map((a, ai) => `<button type="button" class="sq${a.danger ? ' bad' : ''}" data-ta="${ti}:${ai}" data-row="${esc(r[0])}">${esc(a.title)}</button>`).join('')}</td>` : ''}</tr>`).join('')}</table>`;
   return `<div class="sec">${esc(t.title)}</div><div class="card">${note}${tools}${body}</div>`;
 }
 // настройки модуля: поля одной группы — отдельный блок с заголовком группы
