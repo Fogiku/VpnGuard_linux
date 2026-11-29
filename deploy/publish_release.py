@@ -84,7 +84,9 @@ def prepare(branch, version, sha, publish):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("branch", help="Pushed release/* candidate branch for the current HEAD")
-    parser.add_argument("--publish", action="store_true", help="Publish both branches and tags atomically")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-only", action="store_true", help="Wait for the complete CI result for HEAD and print the run link")
+    mode.add_argument("--publish", action="store_true", help="Publish both branches and tags atomically")
     args = parser.parse_args()
     if not args.branch.startswith("release/"):
         parser.error("expected a release/* branch")
@@ -93,4 +95,7 @@ if __name__ == "__main__":
     sha = git(repo, "rev-parse", "HEAD")
     version = re.search(r'^const Version = "([0-9]+\.[0-9]+\.[0-9]+)"$',
                         git(repo, "show", "HEAD:core.go"), re.M).group(1)
-    prepare(args.branch, version, sha, args.publish)
+    if args.check_only:
+        wait_checks(args.branch, sha)
+    else:
+        prepare(args.branch, version, sha, args.publish)
