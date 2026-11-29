@@ -254,6 +254,7 @@ func startWeb(listen string) error {
 		}
 		return state, nil
 	})
+	api("resources", false, func(map[string]json.RawMessage) (any, error) { return gatewayResources(), nil })
 	api("log", false, func(map[string]json.RawMessage) (any, error) { return snapshotLog(&logRing), nil })
 	api("route-trial", true, func(b map[string]json.RawMessage) (any, error) {
 		return previewRoute(str(b, "client"), str(b, "exit"))

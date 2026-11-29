@@ -882,3 +882,31 @@ $('flow-watch-enable').onclick = async () => {
 window.addEventListener('hashchange',refreshWatch);
 refreshWatch(); setInterval(refreshWatch,3000);
 refresh(true); setInterval(refresh, 3000);
+
+function resourceBytes(bytes) {
+  const units = ['Б','КиБ','МиБ','ГиБ','ТиБ'];
+  let i = 0;
+  while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
+  return bytes.toLocaleString('ru-RU', {maximumFractionDigits:1}) + ' ' + units[i];
+}
+function displayResources(r) {
+  const usage = v => v ? resourceBytes(v.used) + ' / ' + resourceBytes(v.total) : '—';
+  const pct = v => v == null ? '—' : Math.round(v) + '%';
+  $('res-cpu').textContent = pct(r.cpu);
+  $('res-ram').textContent = usage(r.ram);
+  $('res-disk').textContent = usage(r.disk);
+  $('res-ai').textContent = r.aiState || '—';
+  $('res-ai-use').textContent = r.aiCpu == null && r.aiMemory == null ? '' :
+    'CPU ' + pct(r.aiCpu) + ' · RAM ' + (r.aiMemory == null ? '—' : resourceBytes(r.aiMemory));
+}
+async function pollResources() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch('/api/resources', {cache:'no-store',signal:controller.signal});
+    if (!response.ok) throw new Error();
+    displayResources((await response.json()).result);
+  } catch (_) { displayResources({}); }
+  finally { clearTimeout(timer); setTimeout(pollResources, 3000); }
+}
+pollResources();
