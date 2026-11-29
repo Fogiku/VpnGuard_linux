@@ -1,16 +1,15 @@
 {
-  "version": "1.9.76",
-  "source": "26b0289378e1e8c3be121e5945abf9aec4c40eba",
+  "version": "1.9.77",
+  "source": "0ac954bad109f5a24915903fabcb8f9853eedfb4",
   "sha256": {
-    "amd64": "2def2c0175e418ae7ed09a4bd5f7631b3c4ea81cf87dcc97d60a285050eb2b04",
-    "arm64": "5c390a04f348c1e570bb9fa047e4ec2b019ce65db21e15cf9c3c24d9e69e7511"
+    "amd64": "50f8f29b555c11d6d5d96dfe6c182f58abb62442f32facd3b4ef9b23e21ee0ba",
+    "arm64": "8cba592dcbc9b51a55bed85f232ecf85cb9d708a2b13552d1fcc408536c63d90"
   },
   "helpers": {
     "guarded_update.py": "6f318ca0f14789d5efcbf6a85b9712c55c240423ba4d5cf2cc760f985ccf43f9",
     "route_guard.py": "bda39fa92512ae004fe671178e02ecd014b64e9edc2b39b1824ecff05550afcf"
   },
   "changes": [
-    "Испытания резервов проверяют песочницу Chromium от nobody и показывают результаты видео, Discord и HTTPS. Добавлен независимый кандидат TLS fakedsplit + QUIC Initial.",
-    "Для временной испытательной сети можно задать DNS. Сбой DNS или контрольного HTTPS не записывается как отказ стратегии."
+    "Время запроса к локальной модели увеличено до десяти минут. Панель различает отказ соединения, тайм-аут и другие ошибки обмена с Ollama."
   ]
 }
