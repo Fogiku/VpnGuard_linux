@@ -11,8 +11,16 @@ import (
 
 // Verified candidates are preferred. Fill remaining slots from the configured profiles.
 func (m *zapret2) reserveIndices(current int) []int {
+	slots := m.recoveryIndices(current)
+	if len(slots) > reservePoolTarget {
+		return slots[:reservePoolTarget]
+	}
+	return slots
+}
+
+func (m *zapret2) recoveryIndices(current int) []int {
 	if cfgBool("zapret.reservePool", false) {
-		return m.poolSlots(current, time.Now())
+		return m.provenIndices(current, time.Now())
 	}
 	seen := map[string]bool{}
 	if current >= 0 {
@@ -41,9 +49,6 @@ func (m *zapret2) reserveIndices(current int) []int {
 		}
 		seen[args] = true
 		slots = append(slots, i)
-		if len(slots) == reservePoolTarget {
-			break
-		}
 	}
 	return slots
 }
@@ -114,7 +119,7 @@ func (m *zapret2) verifyReserve(i int, base siteCheck) (siteCheck, string) {
 		return siteCheck{}, "Резерв не запустился"
 	}
 	time.Sleep(time.Duration(cfgInt("zapret.settleMs", 300)) * time.Millisecond)
-	var check siteCheck
+	var check, weakest siteCheck
 	for _, stage := range []string{"Первая проверка", "Повторная проверка"} {
 		check = m.check()
 		if check.setupError != "" {
@@ -134,8 +139,11 @@ func (m *zapret2) verifyReserve(i int, base siteCheck) (siteCheck, string) {
 			}
 			return check, stage + ": улучшение не подтверждено"
 		}
+		if weakest.total == 0 || check.passed < weakest.passed {
+			weakest = check
+		}
 	}
-	return check, ""
+	return weakest, ""
 }
 
 func (m *zapret2) recoverReserve(base siteCheck) {
@@ -146,7 +154,20 @@ func (m *zapret2) recoverReserve(base siteCheck) {
 	original := m.strat[current]
 	defer m.busy("")
 	record := reserveRecovery{Original: draftHash(original.Args)}
-	for slot, i := range m.reserveIndices(current) {
+	var partial []int
+	scores := make(map[int]int)
+	var expired []string
+	defer func() { m.pruneExpired(expired) }()
+	candidates := m.recoveryIndices(current)
+	for slot := 0; slot < len(candidates) || len(partial) > 0; slot++ {
+		var i int
+		final := slot >= len(candidates)
+		if final {
+			sort.SliceStable(partial, func(a, b int) bool { return scores[partial[a]] > scores[partial[b]] })
+			i, partial = partial[0], partial[1:]
+		} else {
+			i = candidates[slot]
+		}
 		m.busy(fmt.Sprintf("Проверяется резерв %d · %s", slot+1, m.strat[i].Name))
 		record.Attempts = append(record.Attempts, reserveAttempt{Revision: draftHash(m.strat[i].Args), Result: "Проверка начата"})
 		attempt := &record.Attempts[len(record.Attempts)-1]
@@ -155,6 +176,25 @@ func (m *zapret2) recoverReserve(base siteCheck) {
 			return
 		}
 		verified, reason := m.verifyReserve(i, base)
+		if verified.setupError == "" && verified.total > 0 && active(zUnit) {
+			m.strat[i].Last = verified.summary()
+			if m.strat[i].failedForThreeDays(m.poolKey(m.strat[i].Args), verified.passed == verified.total, time.Now()) {
+				expired = append(expired, m.strat[i].Name)
+			}
+			if err := saveJSON("zapret2.json", m.strat); err != nil {
+				Log("ERROR", "zapret2: %v", err)
+			}
+		}
+		if reason == "" && !final && verified.passed < verified.total {
+			scores[i] = verified.passed
+			partial = append(partial, i)
+			reason = "Есть улучшение, сравниваются остальные стратегии"
+		}
+		if reason == "" && final && len(partial) > 0 && verified.passed < scores[partial[0]] {
+			scores[i] = verified.passed
+			partial = append(partial, i)
+			reason = "Результат снизился, повторяется сравнение"
+		}
 		if reason == "" {
 			attempt.Result = "Улучшение подтверждено дважды"
 			if err := record.save("Резерв принят", m.strat[i].Name); err == nil {

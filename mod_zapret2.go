@@ -16,6 +16,8 @@ import (
 
 type zStrategy struct {
 	Name, Args, Last string
+	FailureSince     int64         `json:",omitempty"`
+	FailureKey       string        `json:",omitempty"`
 	Proof            *reserveProof `json:",omitempty"`
 	Qualified        bool          `json:",omitempty"`
 }
@@ -282,6 +284,8 @@ func (m *zapret2) pick() bool {
 		return false
 	}
 	previous := m.index(m.running)
+	var expired []string
+	defer func() { m.pruneExpired(expired) }()
 	scores := make([]int, len(m.strat))
 	for i := range m.strat {
 		if !m.apply(i) {
@@ -297,6 +301,9 @@ func (m *zapret2) pick() bool {
 			}
 			m.startErr = check.setupError
 			return false
+		}
+		if check.total > 0 && active(zUnit) && m.strat[i].failedForThreeDays(m.poolKey(m.strat[i].Args), check.passed == check.total, time.Now()) {
+			expired = append(expired, m.strat[i].Name)
 		}
 		n := check.passed
 		if n < check.total {
@@ -320,6 +327,9 @@ func (m *zapret2) pick() bool {
 			verified = m.check()
 			if verified.setupError != "" {
 				break
+			}
+			if verified.total > 0 && active(zUnit) && m.strat[best].failedForThreeDays(m.poolKey(m.strat[best].Args), verified.passed == verified.total, time.Now()) {
+				expired = append(expired, m.strat[best].Name)
 			}
 			m.strat[best].Last = verified.summary()
 			scores[best] = min(scores[best], verified.passed)
@@ -461,6 +471,12 @@ func (m *zapret2) recoveryWait(mode string) string {
 
 func (m *zapret2) recordHealth(check siteCheck, decision string) {
 	n, all := check.passed, check.total
+	if i := m.index(m.running); i >= 0 && n == all && all > 0 && m.strat[i].FailureSince != 0 && active(zUnit) {
+		m.strat[i].failedForThreeDays("", true, time.Now())
+		if err := saveJSON("zapret2.json", m.strat); err != nil {
+			Log("ERROR", "zapret2: %v", err)
+		}
+	}
 	if n < all || !active(zUnit) {
 		m.invalidateProof(m.index(m.running))
 	}

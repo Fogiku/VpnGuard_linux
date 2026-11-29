@@ -39,3 +39,14 @@ func TestPoolWorkerProfileLanguage(t *testing.T) {
 		t.Fatal("profile validation")
 	}
 }
+
+func TestProfileFailureRetention(t *testing.T) {
+	var s zStrategy
+	now := time.Unix(1700000000, 0)
+	if s.failedForThreeDays("a", false, now) || s.failedForThreeDays("a", false, now.Add(72*time.Hour)) || !s.failedForThreeDays("a", false, now.Add(73*time.Hour)) {
+		t.Fatal("failure window")
+	}
+	if s.failedForThreeDays("b", false, now.Add(74*time.Hour)) || s.failedForThreeDays("b", true, now.Add(75*time.Hour)) || s.failedForThreeDays("b", false, now.Add(80*time.Hour)) {
+		t.Fatal("changed targets or successful check must reset window")
+	}
+}

@@ -31,3 +31,15 @@ func TestFallbackOrderUsesComparableScores(t *testing.T) {
 		t.Fatal("accepted incomparable result")
 	}
 }
+
+func TestRecoveryIncludesProfilesOutsideDisplayedReserves(t *testing.T) {
+	setup(t)
+	if err := setCfg("zapret.reservePool", "false"); err != nil {
+		t.Fatal(err)
+	}
+	m := zapret2{strat: builtinZapretStrategies()}
+	m.strat = append(m.strat, zStrategy{Name: "additional", Args: "unique"})
+	if slots, candidates := m.reserveIndices(0), m.recoveryIndices(0); len(slots) != 3 || len(candidates) != 4 || candidates[3] != 4 {
+		t.Fatalf("slots %v, candidates %v", slots, candidates)
+	}
+}

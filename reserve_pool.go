@@ -39,6 +39,11 @@ func (m *zapret2) poolKey(args string) string {
 }
 
 func (m *zapret2) poolSlots(current int, now time.Time) []int {
+	slots := m.provenIndices(current, now)
+	return slots[:min(len(slots), reservePoolTarget)]
+}
+
+func (m *zapret2) provenIndices(current int, now time.Time) []int {
 	var slots []int
 	seen := map[string]bool{}
 	if current >= 0 {
@@ -50,9 +55,6 @@ func (m *zapret2) poolSlots(current int, now time.Time) []int {
 		}
 		slots = append(slots, i)
 		seen[s.Args] = true
-		if len(slots) == reservePoolTarget {
-			break
-		}
 	}
 	return slots
 }
@@ -97,7 +99,9 @@ func (m *zapret2) maintainPool(current int) {
 		return
 	}
 	now := time.Now()
-	if len(m.poolSlots(current, now)) == reservePoolTarget && len(m.poolSlots(current, now.Add(time.Hour))) == reservePoolTarget {
+	if !slices.ContainsFunc(m.strat, func(s zStrategy) bool {
+		return s.FailureSince != 0 && s.Args != m.strat[current].Args && eligiblePoolArgs(s.Args)
+	}) && len(m.poolSlots(current, now)) == reservePoolTarget && len(m.poolSlots(current, now.Add(time.Hour))) == reservePoolTarget {
 		m.poolStatus = "Три резерва подтверждены"
 		return
 	}
@@ -177,7 +181,7 @@ func (m *zapret2) maintainPool(current int) {
 		next := slices.Clone(m.strat)
 		i := slices.IndexFunc(next, func(s zStrategy) bool { return s.Args == candidate.Args })
 		if i < 0 {
-			if stored {
+			if stored || !passed {
 				return
 			} // Deleted while the test was running.
 			if slices.ContainsFunc(next, func(s zStrategy) bool { return s.Name == candidate.Name }) {
@@ -188,6 +192,10 @@ func (m *zapret2) maintainPool(current int) {
 		}
 		next[i].Proof = &reserveProof{Key: key, Checked: time.Now().UTC(), Passed: passed}
 		next[i].Last = status
+		if next[i].failedForThreeDays(key, passed, time.Now()) && m.canPrune(next[i]) {
+			next = slices.Delete(next, i, i+1)
+			m.poolStatus = "Удалена стратегия после трёх дней неудачных проверок: " + candidate.Name
+		}
 		if err := saveJSON("zapret2.json", next); err != nil {
 			m.poolStatus = "Ошибка сохранения результата"
 			return
@@ -310,4 +318,36 @@ func (m *zapret2) draftTable() Table {
 	}
 	t.Rows = [][]string{{"ИИ " + d.SHA256[:12], strings.Join(d.Steps, " + "), d.Created, d.Base, state}}
 	return t
+}
+
+func (s *zStrategy) failedForThreeDays(key string, passed bool, now time.Time) bool {
+	if passed {
+		s.FailureSince = 0
+		s.FailureKey = ""
+		return false
+	}
+	if s.FailureKey != key || s.FailureSince == 0 || now.Unix() < s.FailureSince {
+		s.FailureKey = key
+		s.FailureSince = now.Unix()
+		return false
+	}
+	return now.Unix()-s.FailureSince > int64(72*time.Hour/time.Second)
+}
+func (m *zapret2) canPrune(s zStrategy) bool {
+	return len(m.strat) > 1 && s.Name != m.running && s.Name != m.want() && s.Name != cfg("zapret.picked", "")
+}
+func (m *zapret2) pruneExpired(names []string) {
+	for _, name := range names {
+		i := m.index(name)
+		if i < 0 || m.strat[i].FailureSince == 0 || !m.canPrune(m.strat[i]) {
+			continue
+		}
+		next := slices.Delete(slices.Clone(m.strat), i, i+1)
+		if err := saveJSON("zapret2.json", next); err != nil {
+			Log("ERROR", "zapret2: %v", err)
+			return
+		}
+		m.strat = next
+		Decide("INFO", "zapret2: удалена стратегия после трёх дней неудачных проверок: %s", name)
+	}
 }
