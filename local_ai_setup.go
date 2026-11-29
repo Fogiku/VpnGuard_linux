@@ -27,16 +27,28 @@ func aiModel() string {
 
 func aiSetupTable() Table {
 	aiSetup.Lock()
-	defer aiSetup.Unlock()
+	state := aiSetup.status
+	aiSetup.Unlock()
 	model := aiModel()
 	if model == "" {
 		model = "не выбрана"
 	}
-	state := aiSetup.status
 	if state == "" {
-		state = "Ожидание"
+		state = "Установка сейчас не выполняется"
 	}
-	return Table{Title: "Локальный ИИ", Cols: []string{"Выбранная модель", "Настройка"}, Rows: [][]string{{model, state}}}
+	draftActivity.Lock()
+	running, last, at := draftActivity.running, draftActivity.last, draftActivity.at
+	draftActivity.Unlock()
+	generation := "Сейчас нет запроса"
+	if running != "" {
+		generation = "Генерация · " + running
+	}
+	if at.IsZero() {
+		last = "После запуска агента завершённых запросов нет"
+	} else {
+		last = at.UTC().Format(time.RFC3339) + " · " + last
+	}
+	return Table{Title: "Локальный ИИ", Cols: []string{"Выбранная модель", "Установка", "Генерация сейчас", "Последний результат (UTC)"}, Rows: [][]string{{model, state, generation, last}}}
 }
 
 func setupLocalAI(model string) (string, error) {

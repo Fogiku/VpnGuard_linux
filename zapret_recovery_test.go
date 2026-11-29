@@ -95,3 +95,24 @@ func TestInterruptedReserveUsesCommittedProfile(t *testing.T) {
 		t.Fatal(last)
 	}
 }
+
+func TestEmptyReserveExplainsWaitWithoutAttempt(t *testing.T) {
+	sim := setup(t)
+	if err := setConfigValues(map[string]string{"zapret.reservePool": "true", "zapret.targets": "youtube.com", "zapret.videoCheck": "false", "zapret.picked": "fake + multisplit", "zapret.recoveryFailures": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	sim.SetFault("zapret.dpi", true)
+	m := &zapret2{}
+	before := len(limits["zapret.pick"])
+	m.Tick()
+	fields := map[string]string{}
+	for _, kv := range m.Status().KV {
+		fields[kv[0]] = kv[1]
+	}
+	if fields["Решение автоматики"] != "Нет подходящего резерва для переключения" || fields["Не прошли"] != "Своя цель №1" || fields["Плановая проверка не раньше (UTC)"] == "" {
+		t.Fatal(fields)
+	}
+	if latestReserveRecovery() != nil || len(limits["zapret.pick"]) != before {
+		t.Fatal("empty reserve recorded an attempt")
+	}
+}

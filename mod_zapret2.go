@@ -359,7 +359,7 @@ func (m *zapret2) pick() bool {
 		return false
 	}
 	m.checkedAt = time.Now()
-	m.recordHealth(verified)
+	m.recordHealth(verified, "Профиль выбран после повторной проверки")
 	Decide("INFO", "zapret2: подобрана стратегия «%s» (%s сайтов)", m.strat[best].Name, m.strat[best].Last)
 	return true
 }
@@ -422,30 +422,63 @@ func (m *zapret2) Tick() {
 		return
 	}
 	m.checkedAt = time.Now()
-	m.recordHealth(check)
 	if check.passed == check.total {
 		m.fails = 0
+		m.recordHealth(check, "Все цели доступны")
 		return
 	}
-	if !m.recoveryDue(mode, check) {
+	due := m.recoveryDue(mode, check)
+	if !due {
+		m.recordHealth(check, m.recoveryWait(mode))
+		return
+	}
+	if len(m.reserveIndices(m.index(m.running))) == 0 {
+		m.recordHealth(check, "Нет подходящего резерва для переключения")
 		return
 	}
 	if !allow("zapret.pick", cfgInt("zapret.recoveryLimit", 3), time.Hour) {
-		status := m.Status()
-		m.setSt(status.Level, status.Up, status.State, "Достигнут часовой лимит автоподбора", status.KV...)
+		m.recordHealth(check, "Достигнут часовой лимит автоподбора")
 		return
 	}
+	m.recordHealth(check, "Начата проверка резерва")
 	Decide("WARN", "zapret2: условие восстановления выполнено %d проверок подряд → переподбор стратегии", m.fails)
 	m.fails = 0
 	m.recoverReserve(check)
 }
 
-func (m *zapret2) recordHealth(check siteCheck) {
+func (m *zapret2) recoveryWait(mode string) string {
+	switch {
+	case cfg("zapret.strategy", "") != "":
+		return "Профиль выбран вручную"
+	case mode == "observe":
+		return "Включено только наблюдение"
+	case mode == "all" && m.fails == 0:
+		return "Переключение настроено на сбой всех целей"
+	default:
+		return fmt.Sprintf("Проверки подряд с условием сбоя: %d из %d", m.fails, cfgInt("zapret.recoveryFailures", 2))
+	}
+}
+
+func (m *zapret2) recordHealth(check siteCheck, decision string) {
 	n, all := check.passed, check.total
 	if n < all || !active(zUnit) {
 		m.invalidateProof(m.index(m.running))
 	}
 	kv := [][2]string{{"Стратегия", m.running}, {"Сайты", fmt.Sprintf("%d из %d открываются", n, all)}, {"Служба", zUnit}}
+	var failed []string
+	for i, target := range m.targets() {
+		if ok, seen := check.results[target]; seen && !ok {
+			failed = append(failed, reportTarget(target, i))
+		}
+	}
+	if len(failed) > 0 {
+		kv = append(kv, [2]string{"Не прошли", strings.Join(failed, ", ")})
+	}
+	kv = append(kv, [2]string{"Решение автоматики", decision})
+	if !m.checkedAt.IsZero() {
+		next := m.checkedAt.Add(time.Duration(max(1, cfgInt("zapret.healthCheckMin", 10))) * time.Minute)
+		kv = append(kv, [2]string{"Плановая проверка не раньше (UTC)", next.UTC().Format(time.RFC3339)})
+	}
 	if !active(zUnit) {
 		m.setSt(2, false, "nfqws2 не запущен", "", kv...)
 		return

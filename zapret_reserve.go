@@ -159,7 +159,7 @@ func (m *zapret2) recoverReserve(base siteCheck) {
 			attempt.Result = "Улучшение подтверждено дважды"
 			if err := record.save("Резерв принят", m.strat[i].Name); err == nil {
 				m.checkedAt = time.Now()
-				m.recordHealth(verified)
+				m.recordHealth(verified, "Резерв принят после двух успешных проверок")
 				Decide("INFO", "zapret2: резерв «%s» заменил «%s», %s", m.running, original.Name, verified.summary())
 				return
 			}
@@ -189,7 +189,7 @@ func (m *zapret2) recoverReserve(base siteCheck) {
 		status = "Исходный профиль запущен, итоговая проверка недоступна"
 		m.setSt(1, false, "Проверка после возврата недоступна", result.setupError)
 	} else {
-		m.recordHealth(result)
+		m.recordHealth(result, "Резерв не подтвердил улучшение, оставлен исходный профиль")
 	}
 	if err := record.save(status, ""); err != nil {
 		Log("ERROR", "zapret2: запись результата: %v", err)
