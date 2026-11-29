@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -205,10 +207,10 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 	input, _ := json.Marshal(context)
 	const instruction = `Предложи один экспериментальный профиль для указанной проблемы. Верни JSON с полями status, steps и reason. Для status=draft составь новый упорядоченный список из шагов fake, multisplit, multidisorder, hostfakesplit, без повторов. Запрещено копировать готовые списки [fake], [fake,multisplit], [multidisorder], [hostfakesplit]. В reason кратко по-русски опиши гипотезу и что измерить на устройстве. Это гипотеза без измерения эффективности. Если данных мало, верни status=need_data, пустой steps и укажи недостающий замер.`
 	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 2048, "num_predict": 384, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": instruction}, {"role": "user", "content": string(input)}}})
-	client := http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Post(endpoint, "application/json", bytes.NewReader(payload))
 	if err != nil {
-		return draft, errors.New("локальный Ollama недоступен или истекло время ожидания")
+		return draft, ollamaRequestError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -219,7 +221,10 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 		Done    bool
 		Message struct{ Content string }
 	}
-	if err != nil || len(raw) > 16384 || json.Unmarshal(raw, &envelope) != nil || !envelope.Done || json.Unmarshal([]byte(envelope.Message.Content), &draft.zapretProposal) != nil {
+	if err != nil {
+		return draft, ollamaRequestError(err)
+	}
+	if len(raw) > 16384 || json.Unmarshal(raw, &envelope) != nil || !envelope.Done || json.Unmarshal([]byte(envelope.Message.Content), &draft.zapretProposal) != nil {
 		return draft, errors.New("модель вернула неполный или некорректный JSON")
 	}
 	draft.Reason = strings.TrimSpace(draft.Reason)
@@ -253,4 +258,15 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 		return draft, fmt.Errorf("не удалось сохранить черновик: %w", err)
 	}
 	return draft, nil
+}
+
+func ollamaRequestError(err error) error {
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return errors.New("Ollama отклонил соединение: проверьте службу ollama на шлюзе")
+	}
+	var e net.Error
+	if errors.As(err, &e) && e.Timeout() {
+		return errors.New("Истекло время ожидания ответа Ollama при генерации (лимит запроса 10 минут)")
+	}
+	return fmt.Errorf("Ошибка обмена с Ollama: %w", err)
 }
