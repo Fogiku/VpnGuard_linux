@@ -159,10 +159,21 @@ func startWeb(listen string) error {
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(webFS, "web")
 	files := http.FileServer(http.FS(sub))
+	index, err := fs.ReadFile(sub, "index.html")
+	if err != nil {
+		return err
+	}
+	page := strings.ReplaceAll(string(index), "{{VERSION}}", Version)
 	// удалённая диагностика: запросы с заголовком X-Token (корень — список отчётов), веб-интерфейс — без него
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" && r.Header.Get("X-Token") != "" {
 			remoteServe(w, r)
+			return
+		}
+		if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			http.ServeContent(w, r, "index.html", time.Time{}, strings.NewReader(page))
 			return
 		}
 		files.ServeHTTP(w, r)
