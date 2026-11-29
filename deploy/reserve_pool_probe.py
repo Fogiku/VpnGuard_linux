@@ -67,12 +67,13 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
         def client(cmd, data, timeout):
             return subprocess.run(cmd, input=data, text=True, capture_output=True, timeout=timeout,
                                   user=user.pw_uid, group=user.pw_gid, extra_groups=[], env=env, cwd=home)
-        ready = client([python, '-c', 'from playwright.sync_api import sync_playwright\n'
-                        'with sync_playwright() as p: p.chromium.launch(chromium_sandbox=True).close()'], '', 35)
-        if ready.returncode:
-            if 'No usable sandbox' in ready.stderr or 'Chromium sandboxing failed' in ready.stderr:
-                raise ValueError('Chromium не смог включить песочницу для nobody. Повторите установку испытательного браузера.')
-            raise ValueError('Playwright и Chromium должны быть доступны пользователю nobody')
+        if not job.get('compare'):
+            ready = client([python, '-c', 'from playwright.sync_api import sync_playwright\n'
+                            'with sync_playwright() as p: p.chromium.launch(chromium_sandbox=True).close()'], '', 35)
+            if ready.returncode:
+                if 'No usable sandbox' in ready.stderr or 'Chromium sandboxing failed' in ready.stderr:
+                    raise ValueError('Chromium не смог включить песочницу для nobody. Повторите установку испытательного браузера.')
+                raise ValueError('Playwright и Chromium должны быть доступны пользователю nobody')
         queues = Path('/proc/net/netfilter/nfnetlink_queue')
         if queues.exists() and any(line.split()[:1] == ['200'] for line in queues.read_text().splitlines()):
             raise ValueError('очередь 200 испытательной сети уже занята')
@@ -90,6 +91,13 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     raise ValueError('нет подтверждения владения испытательной очередью')
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
+                    if job.get('compare'):
+                        sites = client([job['exe'], '--reserve-target-check', address, '--reserve-score'],
+                                       json.dumps(job['targets']), 400)
+                        final = queue(proc.pid)
+                        if sites.returncode or not final or final[:2] != initial[:2] or final[2] == initial[2]:
+                            raise ValueError('Нет подтверждённых результатов из испытательной сети')
+                        return json.loads(sites.stdout)
                     sites = client([job['exe'], '--reserve-target-check', address], json.dumps(job['targets']), 400)
                     if sites.returncode:
                         return result(False, sites.stdout.strip() == 'FAILED', 'Проверка целей шлюза не пройдена')

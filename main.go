@@ -29,6 +29,7 @@ func main() {
 	version := flag.Bool("version", false, "показать версию и выйти")
 	networkCheck := flag.Bool("check-network-settings", false, "проверить сетевые настройки без запуска служб")
 	reserveAddr := flag.String("reserve-target-check", "", "проверка целей из испытательной сети")
+	scoreTargets := flag.Bool("reserve-score", false, "вернуть результаты проверки каждой цели")
 	flag.Parse()
 	if *reserveAddr != "" {
 		ip, err := netip.ParseAddr(*reserveAddr)
@@ -37,7 +38,12 @@ func main() {
 			os.Exit(2)
 		}
 		S = realSys{}
-		if !reserveTargetChecks(targets, ip.String()) {
+		r := reserveTargetChecks(targets, ip.String())
+		if *scoreTargets {
+			json.NewEncoder(os.Stdout).Encode(r)
+			return
+		}
+		if !r.Passed {
 			fmt.Println("FAILED")
 			os.Exit(1)
 		}

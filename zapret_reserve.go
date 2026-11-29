@@ -178,7 +178,7 @@ func (m *zapret2) recoverReserve(base siteCheck) {
 		verified, reason := m.verifyReserve(i, base)
 		if verified.setupError == "" && verified.total > 0 && active(zUnit) {
 			m.strat[i].Last = verified.summary()
-			if m.strat[i].failedForThreeDays(m.poolKey(m.strat[i].Args), verified.passed == verified.total, time.Now()) {
+			if m.strat[i].failureExpired(m.poolKey(m.strat[i].Args), verified.passed == verified.total, time.Now()) {
 				expired = append(expired, m.strat[i].Name)
 			}
 			if err := saveJSON("zapret2.json", m.strat); err != nil {

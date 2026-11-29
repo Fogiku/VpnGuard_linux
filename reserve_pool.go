@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -126,7 +127,7 @@ func (m *zapret2) maintainPool(current int) {
 			continue
 		}
 		if p := s.Proof; p != nil && p.Key == m.poolKey(s.Args) && !p.Checked.After(now) &&
-			((p.Passed && now.Sub(p.Checked) < 23*time.Hour) || (!p.Passed && now.Sub(p.Checked) < 6*time.Hour)) {
+			((p.Passed && now.Sub(p.Checked) < 23*time.Hour) || (!p.Passed && now.Sub(p.Checked) < min(6*time.Hour, s.failureWindow()))) {
 			continue
 		}
 		candidate = s
@@ -178,6 +179,9 @@ func (m *zapret2) maintainPool(current int) {
 		if !measured || !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) {
 			return
 		}
+		if candidate.failureWindow() == time.Hour {
+			m.updateDraftFailure(candidate, key, passed)
+		}
 		next := slices.Clone(m.strat)
 		i := slices.IndexFunc(next, func(s zStrategy) bool { return s.Args == candidate.Args })
 		if i < 0 {
@@ -192,9 +196,9 @@ func (m *zapret2) maintainPool(current int) {
 		}
 		next[i].Proof = &reserveProof{Key: key, Checked: time.Now().UTC(), Passed: passed}
 		next[i].Last = status
-		if next[i].failedForThreeDays(key, passed, time.Now()) && m.canPrune(next[i]) {
+		if next[i].failureExpired(key, passed, time.Now()) && m.canPrune(next[i]) {
 			next = slices.Delete(next, i, i+1)
-			m.poolStatus = "Удалена стратегия после трёх дней неудачных проверок: " + candidate.Name
+			m.poolStatus = "Удалена стратегия после повторной неудачной проверки: " + candidate.Name
 		}
 		if err := saveJSON("zapret2.json", next); err != nil {
 			m.poolStatus = "Ошибка сохранения результата"
@@ -206,12 +210,24 @@ func (m *zapret2) maintainPool(current int) {
 }
 
 func runReserveProbe(args string, targets []string, video string) (bool, bool, string) {
+	r := isolatedProbe(args, targets, video, false)
+	return r.Passed, r.Measured, r.Detail
+}
+
+type isolatedResult struct {
+	Passed, Measured bool
+	Detail           string
+	Rows             [][]string
+	Outcomes         []bool
+}
+
+func isolatedProbe(args string, targets []string, video string, compare bool) isolatedResult {
 	parent, err := os.Readlink("/proc/self/ns/net")
 	exe, exeErr := os.Executable()
 	if err != nil || exeErr != nil {
-		return false, false, "Не удалось определить окружение агента"
+		return isolatedResult{Detail: "Не удалось определить окружение агента"}
 	}
-	job := map[string]any{"args": strings.Fields(args), "targets": targets, "video": video, "browserProbe": reservePlaybackProbe, "exe": exe, "parent": parent}
+	job := map[string]any{"args": strings.Fields(args), "targets": targets, "video": video, "browserProbe": reservePlaybackProbe, "exe": exe, "parent": parent, "compare": compare}
 	command := "ip"
 	cmdArgs := []string{"netns", "exec", "vpnguard-reserve", "unshare", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reservePoolWorker}
 	if _, err := os.Stat("/run/netns/vpnguard-reserve"); os.IsNotExist(err) {
@@ -223,28 +239,27 @@ func runReserveProbe(args string, targets []string, video string) (bool, bool, s
 	}
 	input, _ := json.Marshal(job)
 	out, code := S.Run(10*time.Minute, string(input), command, cmdArgs...)
-	var result struct {
-		Passed, Measured bool
-		Detail           string
-	}
+	var result isolatedResult
 	if code != 0 || json.Unmarshal([]byte(out), &result) != nil {
-		return false, false, "Испытательная сеть, Python или изоляция процессов недоступны"
+		return isolatedResult{Detail: "Испытательная сеть, Python или изоляция процессов недоступны"}
 	}
-	return result.Passed, result.Measured, result.Detail
+	return result
 }
 
 // Invoked only by the pool worker inside its network namespace.
-func reserveTargetChecks(targets []string, address string) bool {
+func reserveTargetChecks(targets []string, address string) isolatedResult {
+	r := isolatedResult{Passed: len(targets) > 0, Measured: len(targets) > 0}
 	m := &zapret2{}
 	if slices.Contains(targets, "ytvideo") || slices.Contains(targets, "ytspeed") {
 		m.discoverVideo(address)
 	}
 	for _, target := range targets {
-		if _, _, ok := m.checkTarget(address, target); !ok {
-			return false
-		}
+		row, _, ok := m.checkTarget(address, target)
+		r.Rows = append(r.Rows, row)
+		r.Outcomes = append(r.Outcomes, ok)
+		r.Passed = r.Passed && ok
 	}
-	return len(targets) > 0
+	return r
 }
 
 func (m *zapret2) invalidateProof(i int) {
@@ -320,7 +335,7 @@ func (m *zapret2) draftTable() Table {
 	return t
 }
 
-func (s *zStrategy) failedForThreeDays(key string, passed bool, now time.Time) bool {
+func (s *zStrategy) failureExpired(key string, passed bool, now time.Time) bool {
 	if passed {
 		s.FailureSince = 0
 		s.FailureKey = ""
@@ -331,7 +346,7 @@ func (s *zStrategy) failedForThreeDays(key string, passed bool, now time.Time) b
 		s.FailureSince = now.Unix()
 		return false
 	}
-	return now.Unix()-s.FailureSince > int64(72*time.Hour/time.Second)
+	return now.Unix()-s.FailureSince > int64(s.failureWindow()/time.Second)
 }
 func (m *zapret2) canPrune(s zStrategy) bool {
 	return len(m.strat) > 1 && s.Name != m.running && s.Name != m.want() && s.Name != cfg("zapret.picked", "")
@@ -348,6 +363,34 @@ func (m *zapret2) pruneExpired(names []string) {
 			return
 		}
 		m.strat = next
-		Decide("INFO", "zapret2: удалена стратегия после трёх дней неудачных проверок: %s", name)
+		Decide("INFO", "zapret2: удалена стратегия после повторной неудачной проверки: %s", name)
+	}
+}
+
+func (s zStrategy) failureWindow() time.Duration {
+	if s.Name == "ИИ "+draftHash(s.Args)[:12] {
+		return time.Hour
+	}
+	return 72 * time.Hour
+}
+
+func (m *zapret2) updateDraftFailure(candidate zStrategy, key string, passed bool) {
+	if !draftRequest.TryLock() {
+		return
+	}
+	defer draftRequest.Unlock()
+	d, err := readLatestDraft()
+	if err != nil || d.Args != candidate.Args || d.SHA256 != draftHash(candidate.Args) {
+		return
+	}
+	candidate.FailureSince, candidate.FailureKey = d.FailureSince, d.FailureKey
+	if candidate.failureExpired(key, passed, time.Now()) && (m.index(candidate.Name) < 0 || m.canPrune(candidate)) {
+		err = os.Remove(filepath.Join(DataDir, latestDraftFile))
+	} else {
+		d.FailureSince, d.FailureKey = candidate.FailureSince, candidate.FailureKey
+		err = saveJSON(latestDraftFile, d)
+	}
+	if err != nil {
+		Log("ERROR", "zapret2: сохранение результата черновика: %v", err)
 	}
 }

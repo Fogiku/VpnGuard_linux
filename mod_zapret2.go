@@ -15,6 +15,7 @@ import (
 )
 
 type strategyReport struct {
+	Key     string `json:",omitempty"`
 	Sites   [][]string
 	History [][]string
 }
@@ -28,6 +29,9 @@ type zStrategy struct {
 	Qualified        bool          `json:",omitempty"`
 }
 type zapret2 struct {
+	compareBusy           bool
+	compareNext           time.Time
+	compareStatus         string
 	poolDraftStatus       string
 	poolCursor            string
 	poolSetupBusy         bool
@@ -182,13 +186,10 @@ func (m *zapret2) check() (result siteCheck) {
 		if i < 0 {
 			return
 		}
-		report := &strategyReport{Sites: rows}
-		if previous := m.strat[i].Report; previous != nil {
-			report.History = previous.History[:min(15, len(previous.History))]
+		m.storeReport(i, rows, result)
+		if result.setupError == "" && result.total > 0 && result.passed == result.total && active(zUnit) {
+			m.strat[i].failureExpired("", true, time.Now())
 		}
-		entry := []string{time.Now().UTC().Format(time.RFC3339), result.summary()}
-		report.History = append([][]string{entry}, report.History...)
-		m.strat[i].Report = report
 		if err := saveJSON("zapret2.json", m.strat); err != nil {
 			Log("ERROR", "zapret2: сохранение отчёта: %v", err)
 		}
@@ -265,6 +266,15 @@ func (m *zapret2) check() (result siteCheck) {
 	}
 	return
 }
+func (m *zapret2) storeReport(i int, rows [][]string, result siteCheck) {
+	report := &strategyReport{Sites: rows, Key: m.poolKey(m.strat[i].Args)}
+	if previous := m.strat[i].Report; previous != nil {
+		report.History = previous.History[:min(15, len(previous.History))]
+	}
+	entry := []string{time.Now().UTC().Format(time.RFC3339), result.summary()}
+	report.History = append([][]string{entry}, report.History...)
+	m.strat[i].Report = report
+}
 func (m *zapret2) index(name string) int {
 	for i, s := range m.strat {
 		if s.Name == name {
@@ -315,7 +325,7 @@ func (m *zapret2) pick() bool {
 			m.startErr = check.setupError
 			return false
 		}
-		if check.total > 0 && active(zUnit) && m.strat[i].failedForThreeDays(m.poolKey(m.strat[i].Args), check.passed == check.total, time.Now()) {
+		if check.total > 0 && active(zUnit) && m.strat[i].failureExpired(m.poolKey(m.strat[i].Args), check.passed == check.total, time.Now()) {
 			expired = append(expired, m.strat[i].Name)
 		}
 		n := check.passed
@@ -341,7 +351,7 @@ func (m *zapret2) pick() bool {
 			if verified.setupError != "" {
 				break
 			}
-			if verified.total > 0 && active(zUnit) && m.strat[best].failedForThreeDays(m.poolKey(m.strat[best].Args), verified.passed == verified.total, time.Now()) {
+			if verified.total > 0 && active(zUnit) && m.strat[best].failureExpired(m.poolKey(m.strat[best].Args), verified.passed == verified.total, time.Now()) {
 				expired = append(expired, m.strat[best].Name)
 			}
 			m.strat[best].Last = verified.summary()
@@ -434,6 +444,10 @@ func (m *zapret2) Tick() {
 			return
 		}
 	}
+	if request := cfg("zapret.compareRequest", ""); request != "" && cfg("zapret.strategy", "") == "" {
+		m.startComparison(request)
+		return
+	}
 	m.maintainPool(m.index(m.running))
 	if !m.checkedAt.IsZero() && time.Since(m.checkedAt) < time.Duration(max(1, cfgInt("zapret.healthCheckMin", 10)))*time.Minute && m.Status().State != "" {
 		return
@@ -485,7 +499,7 @@ func (m *zapret2) recoveryWait(mode string) string {
 func (m *zapret2) recordHealth(check siteCheck, decision string) {
 	n, all := check.passed, check.total
 	if i := m.index(m.running); i >= 0 && n == all && all > 0 && m.strat[i].FailureSince != 0 && active(zUnit) {
-		m.strat[i].failedForThreeDays("", true, time.Now())
+		m.strat[i].failureExpired("", true, time.Now())
 		if err := saveJSON("zapret2.json", m.strat); err != nil {
 			Log("ERROR", "zapret2: %v", err)
 		}
@@ -615,8 +629,16 @@ func (m *zapret2) setLocked(k, v string) error {
 		}
 	}
 	values := map[string]string{k: v}
-	if k == "zapret.strategy" && v == "" && cfg(k, "") != "" && cfg("zapret.recoveryMode", "any") != "observe" {
-		values["zapret.picked"] = "" // Re-evaluate on explicit return to automatic selection.
+	if k == "zapret.strategy" && v == "" && cfg(k, "") != "" {
+		previous := m.running
+		if previous == "" {
+			previous = cfg(k, "")
+		}
+		values["zapret.picked"] = previous
+		values["zapret.compareRequest"] = time.Now().UTC().Format(time.RFC3339Nano)
+		m.compareNext = time.Time{}
+	} else if k == "zapret.strategy" || k == "zapret.recoveryMode" && v == "observe" {
+		values["zapret.compareRequest"] = ""
 	}
 	if err := setConfigValues(values); err != nil {
 		return err
@@ -661,7 +683,7 @@ func (m *zapret2) Actions() []Action {
 			{Key: "mode", Title: "Что проверить", Type: "select", Value: "http",
 				Options: []Opt{{"http", "Запуск и локальный HTTP-обмен"}, {"startup", "Только запуск"}}},
 		}},
-		{ID: "pick", Title: "Подобрать стратегию", Confirm: "Во время подбора YouTube и Discord могут не открываться. Начать?"},
+		{ID: "pick", Title: "Подобрать стратегию", Confirm: "В режиме авто действующий профиль работает до выбора победителя. При ручном выборе подбор временно переключает профили. Начать?"},
 		{ID: "check", Title: "Проверить сайты сейчас"},
 		{ID: "add", Title: "Добавить стратегию", Args: []Field{{Key: "name", Title: "Название", Type: "text"}, {Key: "args", Title: "Параметры nfqws2", Type: "textarea"}}},
 		{ID: "restart", Title: "Перезапустить nfqws2"}}
@@ -682,6 +704,14 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 	i := m.index(a["row"])
 	switch id {
 	case "pick":
+		if cfg("zapret.strategy", "") == "" && m.index(m.running) >= 0 {
+			if err := setConfigValues(map[string]string{"zapret.picked": m.running, "zapret.compareRequest": time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+				return "", err
+			}
+			m.compareNext = time.Time{}
+			m.startComparison(cfg("zapret.compareRequest", ""))
+			return "Запрошено сравнение с сохранением действующей стратегии", nil
+		}
 		go func() { m.tk.Lock(); m.retryAt = time.Time{}; m.pick(); m.tk.Unlock(); m.Tick() }()
 		return "Подбор запущен, результаты появятся в таблице", nil
 	case "check":
@@ -737,9 +767,10 @@ func (m *zapret2) Tables() []Table {
 		if s.Name == m.running {
 			st = "запущена"
 		}
-		rows = append(rows, []string{s.Name, s.Args, s.Last, st})
+		working := s.workingLabel(m.poolKey(s.Args), len(m.targets()), time.Now())
+		rows = append(rows, []string{s.Name, s.Args, s.Last, st, working})
 	}
-	return []Table{{Title: "Стратегии", StrategyReports: reports, Note: m.poolNote(m.index(m.running)), Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние"}, Rows: rows,
+	return []Table{{Title: "Стратегии", StrategyReports: reports, Note: strings.TrimSpace(m.compareStatus + " " + m.poolNote(m.index(m.running))), Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние", "Проверка"}, Rows: rows,
 		Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, m.draftTable(), aiSetupTable(), reserveRecoveryTable()}
 }
 func (m *zapret2) Checks() []Check {
@@ -772,4 +803,19 @@ func (m *zapret2) Checks() []Check {
 				return "", errors.New("ни одна стратегия не подошла")
 			}},
 	}
+}
+
+func (s zStrategy) workingLabel(key string, total int, now time.Time) string {
+	if s.FailureSince == 0 {
+		if p := s.Proof; p != nil && p.Key == key && p.Passed && !p.Checked.After(now) && now.Sub(p.Checked) < 24*time.Hour {
+			return "Рабочая · резерв проверен"
+		}
+		if r := s.Report; r != nil && (r.Key == "" || r.Key == key) && len(r.History) > 0 && len(r.History[0]) == 2 && total > 0 && gatewayScore(r.History[0][1], total) == total {
+			at, err := time.Parse(time.RFC3339, r.History[0][0])
+			if err == nil && !at.After(now) && now.Sub(at) < 24*time.Hour {
+				return "Рабочая · все цели доступны"
+			}
+		}
+	}
+	return "Нет подтверждения"
 }

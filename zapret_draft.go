@@ -29,8 +29,10 @@ type draftTrial struct {
 }
 
 type zapretDraft struct {
-	FlowSamples []discordSample `json:"flowSamples,omitempty"`
-	Trial       *draftTrial     `json:"trial,omitempty"`
+	FailureSince int64           `json:"failureSince,omitempty"`
+	FailureKey   string          `json:"failureKey,omitempty"`
+	FlowSamples  []discordSample `json:"flowSamples,omitempty"`
+	Trial        *draftTrial     `json:"trial,omitempty"`
 	zapretProposal
 	Base       string `json:"base,omitempty"`
 	Scenario   string `json:"scenario,omitempty"`
