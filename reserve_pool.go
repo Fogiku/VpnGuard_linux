@@ -57,7 +57,18 @@ func (m *zapret2) poolSlots(current int, now time.Time) []int {
 	return slots
 }
 
+// Independent transport profiles may enter the pool only after the normal measured trial.
+var transportReserve = zStrategy{
+	Name: "TLS fakedsplit + QUIC Initial",
+	Args: "--qnum=200 --lua-init=@lua/zapret-lib.lua --lua-init=@lua/zapret-antidpi.lua " +
+		"--filter-tcp=443 --payload=tls_client_hello --lua-desync=fakedsplit:pos=midsld:tcp_md5 " +
+		"--new --filter-udp=443 --payload=quic_initial --lua-desync=fake:blob=fake_default_quic:repeats=2",
+}
+
 func eligiblePoolArgs(args string) bool {
+	if args == transportReserve.Args {
+		return true
+	}
 	for _, base := range builtinZapretStrategies() {
 		if args == base.Args {
 			return true
@@ -95,6 +106,9 @@ func (m *zapret2) maintainPool(current int) {
 	var candidate zStrategy
 	pending := false
 	candidates := slices.Clone(m.strat)
+	if !slices.ContainsFunc(candidates, func(s zStrategy) bool { return s.Args == transportReserve.Args || s.Name == transportReserve.Name }) {
+		candidates = append(candidates, transportReserve)
+	}
 	if d, err := readLatestDraft(); err == nil && d.Original == activeArgs {
 		if !slices.ContainsFunc(candidates, func(s zStrategy) bool { return s.Args == d.Args }) {
 			candidates = append(candidates, zStrategy{Name: "ИИ " + d.SHA256[:12], Args: d.Args})

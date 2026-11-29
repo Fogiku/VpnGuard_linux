@@ -64,6 +64,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
         ready = client([python, '-c', 'from playwright.sync_api import sync_playwright\n'
                         'with sync_playwright() as p: p.chromium.launch(chromium_sandbox=True).close()'], '', 35)
         if ready.returncode:
+            if 'No usable sandbox' in ready.stderr or 'Chromium sandboxing failed' in ready.stderr:
+                raise ValueError('Chromium не смог включить песочницу для nobody. Повторите установку испытательного браузера.')
             raise ValueError('Playwright и Chromium должны быть доступны пользователю nobody')
         queues = Path('/proc/net/netfilter/nfnetlink_queue')
         if queues.exists() and any(line.split()[:1] == ['200'] for line in queues.read_text().splitlines()):
@@ -98,7 +100,11 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         raise ValueError('прохождение испытательной очереди не подтверждено')
                     ok = len(samples) == 2 and all(sample_ok(s) for s in samples)
                     detail = ('Все цели шлюза, YouTube и Discord подтверждены' if ok
-                              else 'Не подтверждены две серии YouTube, Discord и HTTPS-контроля')
+                              else 'Успешные проверки из двух: HTTPS %d, Discord Hello %d, видео ≥5 с с адресом CDN %d' % (
+                                  sum(200 <= (s.get('control_http') or 0) < 300 for s in samples),
+                                  sum(s.get('discord_gateway') == 'hello' for s in samples),
+                                  sum(s.get('playback') == 'playing' and s.get('continuous_seconds', 0) >= 5
+                                      and bool(s.get('media_network', {}).get('peers')) for s in samples)))
                     return result(ok, True, detail)
                 finally:
                     subprocess.run(['nft','delete','table','inet',table],check=True)
