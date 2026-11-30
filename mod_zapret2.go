@@ -81,7 +81,11 @@ func (m *zapret2) load() {
 
 const zapretBaseArgs = "--qnum=200 --lua-init=@lua/zapret-lib.lua --lua-init=@lua/zapret-antidpi.lua --payload=tls_client_hello"
 
+const quicStepArgs = "--new --filter-udp=443 --payload=quic_initial --lua-desync=fake:blob=fake_default_quic:repeats=2"
+
 var zapretStepArgs = map[string]string{
+	"fakedsplit":    "--lua-desync=fakedsplit:pos=midsld:tcp_md5",
+	"quic_initial":  quicStepArgs,
 	"fake":          "--lua-desync=fake:blob=fake_default_tls:tcp_md5",
 	"multisplit":    "--lua-desync=multisplit:pos=midsld",
 	"multidisorder": "--lua-desync=multidisorder:pos=1,midsld",

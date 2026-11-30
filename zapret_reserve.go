@@ -24,7 +24,7 @@ func (m *zapret2) recoveryIndices(current int) []int {
 	}
 	seen := map[string]bool{}
 	if current >= 0 {
-		seen[m.strat[current].Args] = true
+		seen[reserveFamily(m.strat[current].Args)] = true
 	}
 	var order []int
 	for i := len(m.strat) - 1; i >= 0; i-- {
@@ -43,7 +43,7 @@ func (m *zapret2) recoveryIndices(current int) []int {
 	})
 	var slots []int
 	for _, i := range order {
-		args := m.strat[i].Args
+		args := reserveFamily(m.strat[i].Args)
 		if seen[args] {
 			continue
 		}

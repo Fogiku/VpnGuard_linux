@@ -50,3 +50,23 @@ func TestProfileFailureRetention(t *testing.T) {
 		t.Fatal("changed targets or successful check must reset window")
 	}
 }
+
+func TestDistinctReserveFamilies(t *testing.T) {
+	a, _ := compileDraftSteps([]string{"fake", "multisplit"})
+	b, _ := compileDraftSteps([]string{"multisplit", "fake"})
+	c, err := compileDraftSteps([]string{"fakedsplit", "quic_initial"})
+	if err != nil || c != transportReserve.Args || strategySteps(c) != "fakedsplit+quic_initial" || reserveFamily(a) != reserveFamily(b) || reserveFamily(a) == reserveFamily(c) {
+		t.Fatal(a, b, c, err)
+	}
+	if _, err := compileDraftSteps([]string{"quic_initial", "fake"}); err == nil {
+		t.Fatal("QUIC accepted before TLS")
+	}
+	now := time.Now()
+	m := zapret2{strat: []zStrategy{{Args: a}, {Args: b}, {Args: c}}}
+	for i := range m.strat {
+		m.strat[i].Proof = &reserveProof{Key: m.poolKey(m.strat[i].Args), Checked: now, Passed: true}
+	}
+	if got := m.poolSlots(0, now); !slices.Equal(got, []int{2}) {
+		t.Fatal(got)
+	}
+}

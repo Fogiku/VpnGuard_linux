@@ -36,6 +36,9 @@ type reserveProof struct {
 
 func (m *zapret2) poolKey(args string) string {
 	data, _ := json.Marshal([]any{args, m.targets(), cfg("zapret.reserveVideo", "jNQXAC9IVRw"), cfg("net.wan", ""), cfg("zapret.reserveDNS", "")})
+	if args != "" {
+		return draftHash("reserve-90s-v1:" + string(data))
+	}
 	return draftHash(string(data))
 }
 
@@ -44,18 +47,29 @@ func (m *zapret2) poolSlots(current int, now time.Time) []int {
 	return slots[:min(len(slots), reservePoolTarget)]
 }
 
+// Different orders of the same mechanisms share a reserve slot.
+func reserveFamily(args string) string {
+	steps := strategySteps(args)
+	if steps == "" {
+		return strings.Join(strings.Fields(args), " ")
+	}
+	names := strings.Split(steps, "+")
+	slices.Sort(names)
+	return strings.Join(names, "+")
+}
+
 func (m *zapret2) provenIndices(current int, now time.Time) []int {
 	var slots []int
 	seen := map[string]bool{}
 	if current >= 0 {
-		seen[m.strat[current].Args] = true
+		seen[reserveFamily(m.strat[current].Args)] = true
 	}
 	for i, s := range m.strat {
-		if s.Proof == nil || !s.Proof.Passed || seen[s.Args] || s.Proof.Key != m.poolKey(s.Args) || s.Proof.Checked.After(now) || now.Sub(s.Proof.Checked) >= 24*time.Hour {
+		if s.Proof == nil || !s.Proof.Passed || seen[reserveFamily(s.Args)] || s.Proof.Key != m.poolKey(s.Args) || s.Proof.Checked.After(now) || now.Sub(s.Proof.Checked) >= 24*time.Hour {
 			continue
 		}
 		slots = append(slots, i)
-		seen[s.Args] = true
+		seen[reserveFamily(s.Args)] = true
 	}
 	return slots
 }
@@ -77,22 +91,8 @@ func eligiblePoolArgs(args string) bool {
 			return true
 		}
 	}
-	// Only run the same bounded step language accepted for AI drafts.
-	tail, ok := strings.CutPrefix(args, zapretBaseArgs+" ")
-	if !ok {
-		return false
-	}
-	var steps []string
-	for _, part := range strings.Fields(tail) {
-		for name, allowed := range zapretStepArgs {
-			if part == allowed {
-				steps = append(steps, name)
-				break
-			}
-		}
-	}
-	v, err := compileDraftSteps(steps)
-	return err == nil && v == args
+	return strategySteps(args) != ""
+
 }
 
 func (m *zapret2) maintainPool(current int) {
@@ -222,7 +222,7 @@ func (m *zapret2) maintainPool(current int) {
 		if passed {
 			full = 1
 		}
-		m.learnResult(candidate.Args, "reserve_browser", full, 1)
+		m.learnResult(candidate.Args, "reserve_browser_90s", full, 1, status)
 		if candidate.failureWindow() == time.Hour {
 			m.updateDraftFailure(candidate, key, passed)
 		}
@@ -282,7 +282,7 @@ func isolatedProbe(args string, targets []string, video string, compare bool) is
 		cmdArgs = []string{"--mount", "--propagation", "private", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reserveNetworkWorker}
 	}
 	input, _ := json.Marshal(job)
-	out, code := S.Run(10*time.Minute, string(input), command, cmdArgs...)
+	out, code := S.Run(14*time.Minute, string(input), command, cmdArgs...)
 	var result isolatedResult
 	if code != 0 || json.Unmarshal([]byte(out), &result) != nil {
 		return isolatedResult{Detail: "Испытательная сеть, Python или изоляция процессов недоступны"}

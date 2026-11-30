@@ -12,6 +12,7 @@ type strategyObservation struct {
 	Steps         string
 	Test          string
 	Passed, Total int
+	Detail        string `json:",omitempty"`
 }
 type strategyExperience struct {
 	Key    string
@@ -21,7 +22,11 @@ type strategyExperience struct {
 const experienceFile = "zapret-experience.json"
 
 func strategySteps(args string) string {
-	tail, ok := strings.CutPrefix(args, zapretBaseArgs+" ")
+	tls, quic := strings.CutSuffix(args, " "+quicStepArgs)
+	if quic {
+		tls = strings.Replace(tls, "--filter-tcp=443 ", "", 1)
+	}
+	tail, ok := strings.CutPrefix(tls, zapretBaseArgs+" ")
 	if !ok {
 		return ""
 	}
@@ -34,6 +39,9 @@ func strategySteps(args string) string {
 			}
 		}
 	}
+	if quic {
+		steps = append(steps, "quic_initial")
+	}
 	canonical, err := compileDraftSteps(steps)
 	if err != nil || canonical != args {
 		return ""
@@ -41,7 +49,7 @@ func strategySteps(args string) string {
 	return strings.Join(steps, "+")
 }
 
-func (m *zapret2) learnResult(args, test string, passed, total int) {
+func (m *zapret2) learnResult(args, test string, passed, total int, detail ...string) {
 	steps := strategySteps(args)
 	if steps == "" || total <= 0 || passed < 0 || passed > total {
 		return
@@ -52,7 +60,11 @@ func (m *zapret2) learnResult(args, test string, passed, total int) {
 	if memory.Key != key {
 		memory = strategyExperience{Key: key}
 	}
-	memory.Trials = append(memory.Trials, strategyObservation{steps, test, passed, total})
+	observation := strategyObservation{Steps: steps, Test: test, Passed: passed, Total: total}
+	if len(detail) > 0 {
+		observation.Detail = detail[0]
+	}
+	memory.Trials = append(memory.Trials, observation)
 	if len(memory.Trials) > 256 {
 		memory.Trials = memory.Trials[len(memory.Trials)-256:]
 	}
@@ -67,6 +79,7 @@ type learnedProfile struct {
 	Runs       int    `json:"runs"`
 	Full       int    `json:"full_passes"`
 	LastPassed int    `json:"last_passed"`
+	LastDetail string `json:"last_detail,omitempty"`
 	LastTotal  int    `json:"last_total"`
 }
 
@@ -84,6 +97,7 @@ func learnedProfiles(key string) []learnedProfile {
 		}
 		p := &profiles[i]
 		p.Runs++
+		p.LastDetail = t.Detail
 		p.LastPassed = t.Passed
 		p.LastTotal = t.Total
 		if t.Passed == t.Total {

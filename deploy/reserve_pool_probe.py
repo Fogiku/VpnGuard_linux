@@ -48,7 +48,7 @@ def verify(job):
     table = 'vg_reserve_' + secrets.token_hex(5)
     rules = f'''create table inet {table}
 add set inet {table} users {{ type uid; flags timeout; }}
-add element inet {table} users {{ {user.pw_uid} timeout 10m }}
+add element inet {table} users {{ {user.pw_uid} timeout 14m }}
 add chain inet {table} test {{ type filter hook output priority mangle; policy accept; }}
 add rule inet {table} test meta mark & 0x40000000 != 0 return
 add rule inet {table} test meta skuid @users meta nfproto ipv6 reject
@@ -121,6 +121,23 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                   sum(s.get('discord_gateway') == 'hello' for s in samples),
                                   sum(s.get('playback') == 'playing' and s.get('continuous_seconds', 0) >= 5
                                       and bool(s.get('media_network', {}).get('peers')) for s in samples)))
+                    if ok:
+                        endurance = client([python, '-', '--video-id', 'aqz-KE-bpKQ', '--discord', '--control',
+                                            'https://example.com', '--path-label', 'reserve', '--runs', '1',
+                                            '--continuous-seconds', '90', '--browser-sandbox'], job['browserProbe'], 155)
+                        if endurance.returncode:
+                            raise ValueError('Длительная проверка браузера не завершена')
+                        sample, = json.loads(endurance.stdout)['samples']
+                        end = queue(proc.pid)
+                        if not end or end[:2] != final[:2] or end[2] == final[2]:
+                            raise ValueError('Длительная проверка не подтверждена испытательной очередью')
+                        if not 200 <= (sample.get('control_http') or 0) < 300:
+                            return result(False, False, 'Недоступен независимый HTTPS-контроль длительной проверки')
+                        seconds = sample.get('continuous_seconds', 0)
+                        ok = sample_ok(sample) and seconds >= 90
+                        detail = (f"Длительная проверка: видео {seconds:g}/90 с, "
+                                  f"CDN {'есть' if sample.get('media_network', {}).get('peers') else 'нет'}, "
+                                  f"Discord {sample.get('discord_gateway')}, HTTPS {sample.get('control_http')}")
                     return result(ok, True, detail)
                 finally:
                     subprocess.run(['nft','delete','table','inet',table],check=True)

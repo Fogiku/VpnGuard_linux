@@ -119,7 +119,13 @@ func compileDraftSteps(steps []string) (string, error) {
 	}
 	args := []string{zapretBaseArgs}
 	seen := map[string]bool{}
-	for _, step := range steps {
+	for i, step := range steps {
+		if step == "quic_initial" {
+			if i == 0 || i != len(steps)-1 {
+				return "", errors.New("шаг QUIC должен идти последним после TLS")
+			}
+			args[0] = strings.Replace(zapretBaseArgs, "--payload=", "--filter-tcp=443 --payload=", 1)
+		}
 		arg, ok := zapretStepArgs[step]
 		if !ok || seen[step] {
 			return "", errors.New("неизвестный или повторный шаг профиля")
@@ -217,13 +223,13 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 		var used []string
 		for _, profile := range profiles {
 			if eligiblePoolArgs(profile.Args) {
-				used = append(used, profile.Args)
-				existing[profile.Args] = true
+				used = append(used, strategySteps(profile.Args))
+				existing[reserveFamily(profile.Args)] = true
 			}
 		}
-		if last, err := readLatestDraft(); err == nil && last.FailureSince > 0 && last.FailureKey == (&zapret2{}).poolKey(last.Args) && !existing[last.Args] {
-			used = append(used, last.Args)
-			existing[last.Args] = true
+		if last, err := readLatestDraft(); err == nil && last.FailureSince > 0 && last.FailureKey == (&zapret2{}).poolKey(last.Args) && !existing[reserveFamily(last.Args)] {
+			used = append(used, strategySteps(last.Args))
+			existing[reserveFamily(last.Args)] = true
 		}
 		context["existing_profiles_to_exclude"] = used
 	}
@@ -232,7 +238,7 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 		context["measured_profile_history"] = experience
 	}
 	input, _ := json.Marshal(context)
-	const instruction = `Предложи один экспериментальный профиль для указанной проблемы. Верни JSON с полями status, steps и reason. Для status=draft составь новый упорядоченный список из шагов fake, multisplit, multidisorder, hostfakesplit, без повторов. Запрещено копировать готовые списки [fake], [fake,multisplit], [multidisorder], [hostfakesplit]. В reason кратко по-русски опиши гипотезу и что измерить на устройстве. Если есть measured_profile_history, используй опыт измерений шлюза: учитывай число полных успехов и попыток, отличай проверку сайтов от испытания резерва с браузером. Предложи новую комбинацию и поясни, какое наблюдение привело к выбору. Это гипотеза без измерения эффективности. Если данных мало, верни status=need_data, пустой steps и укажи недостающий замер.`
+	const instruction = `Предложи один экспериментальный профиль для указанной проблемы. Верни JSON с полями status, steps и reason. Для status=draft составь новый упорядоченный список из шагов fake, multisplit, multidisorder, hostfakesplit, fakedsplit, quic_initial, без повторов. quic_initial допустим только последним после TLS и добавляет отдельную обработку UDP. Для резерва выбери иной набор механизмов: перестановка тех же шагов не занимает отдельный слот. Запрещено копировать готовые списки [fake], [fake,multisplit], [multidisorder], [hostfakesplit]. В reason кратко по-русски опиши гипотезу и что измерить на устройстве. Если есть measured_profile_history, используй опыт измерений шлюза: учитывай число полных успехов и попыток, отличай проверку сайтов от испытания резерва с браузером. Предложи новую комбинацию и поясни, какое наблюдение привело к выбору. Это гипотеза без измерения эффективности. Если данных мало, верни status=need_data, пустой steps и укажи недостающий замер.`
 	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 2048, "num_predict": 384, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": instruction}, {"role": "user", "content": string(input)}}})
 	client := http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	updateAI(id, func(e *aiEntry) { e.Request = payload; e.State = "Ожидание ответа Ollama" })
@@ -270,7 +276,7 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 	if err != nil {
 		return draft, err
 	}
-	if existing[args] {
+	if existing[reserveFamily(args)] {
 		return draft, errors.New("ИИ повторил известный профиль. Для автопополнения следующая генерация разрешена через минуту")
 	}
 	for _, p := range draftBaselines() {

@@ -57,7 +57,7 @@ def run(job):
             subprocess.run(['ip','link','add','link',job['wan'],'name','reserve0',
                             'address',mac,'netns',str(child.pid),'type','macvlan','mode','bridge'],
                            check=True,stderr=subprocess.DEVNULL)
-            output,_=child.communicate(json.dumps(job),timeout=570)
+            output,_=child.communicate(json.dumps(job),timeout=810)
             if child.returncode:
                 raise ValueError('Испытательный WAN не готов: проверьте udhcpc и отдельную аренду DHCP или настройте сеть vpnguard-reserve')
             return json.loads(output)

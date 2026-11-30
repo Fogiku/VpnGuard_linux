@@ -32,7 +32,7 @@ SAMPLE = """() => {
 }"""
 
 
-def playback(page, seconds):
+def playback(page, seconds, required=5):
     start = time.monotonic()
     previous = None
     continuous = longest = 0.0
@@ -49,7 +49,7 @@ def playback(page, seconds):
                     sample["frames"] > previous["frames"] and 0 < delta <= elapsed + 0.5):
                 continuous += min(delta, elapsed)
                 longest = max(longest, continuous)
-                if longest >= 5:
+                if longest >= required:
                     return "playing", round(longest, 1)
             else:
                 continuous = 0
@@ -148,7 +148,7 @@ def record_media_peer(event, summary):
         summary["peers"].append(peer)
 
 
-def measure(browser, target, control, discord=False, egress=None):
+def measure(browser, target, control, discord=False, egress=None, required=5):
     context = browser.new_context()
     try:
         control_page = context.new_page()
@@ -176,7 +176,7 @@ def measure(browser, target, control, discord=False, egress=None):
             state, duration = "page_failed", 0
             if page_status is not None and 200 <= page_status < 300:
                 try:
-                    state, duration = playback(page, 20)
+                    state, duration = playback(page, required + 15, required)
                 except Error:
                     state = "observation_interrupted"
             sample.update(page_http=page_status, playback=state, continuous_seconds=duration, media_network=media)
@@ -201,6 +201,7 @@ def conclusion(samples):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--video-id")
+    parser.add_argument("--continuous-seconds", type=int, choices=(5, 90), default=5)
     parser.add_argument("--discord", action="store_true", help="Check Discord Gateway WebSocket Hello")
     parser.add_argument("--control", required=True, help="Independent HTTPS URL expected to return 2xx")
     parser.add_argument("--path-label", required=True, help="Operator label for the configured client path")
@@ -244,7 +245,7 @@ def main():
                 except (OSError, ValueError) as exc:
                     parser.error(str(exc))
             target = "https://www.youtube.com/watch?v=" + args.video_id if args.video_id else None
-            samples = [measure(browser, target, args.control, args.discord, egress) for _ in range(args.runs)]
+            samples = [measure(browser, target, args.control, args.discord, egress, args.continuous_seconds) for _ in range(args.runs)]
             if args.profile_file:
                 try:
                     if profile_digest(args.profile_file) != revision:
