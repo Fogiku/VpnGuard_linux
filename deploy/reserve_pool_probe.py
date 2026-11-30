@@ -91,19 +91,17 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     raise ValueError('нет подтверждения владения испытательной очередью')
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
-                    if job.get('compare'):
-                        sites = client([job['exe'], '--reserve-target-check', address, '--reserve-score'],
-                                       json.dumps(job['targets']), 400)
-                        final = queue(proc.pid)
-                        if sites.returncode or not final or final[:2] != initial[:2] or final[2] == initial[2]:
-                            raise ValueError('Нет подтверждённых результатов из испытательной сети')
-                        return json.loads(sites.stdout)
-                    sites = client([job['exe'], '--reserve-target-check', address], json.dumps(job['targets']), 400)
-                    if sites.returncode:
-                        return result(False, sites.stdout.strip() == 'FAILED', 'Проверка целей шлюза не пройдена')
+                    query = [job['exe'], '--reserve-target-check', address, '--reserve-score',
+                             '--reserve-video', job['video'], '--reserve-cdn', job.get('cdn', ''),
+                             '--reserve-player', job.get('player', '')]
+                    sites = client(query, json.dumps(job['targets']), 400)
                     before_browser = queue(proc.pid)
-                    if before_browser is None or before_browser[2] == initial[2]:
-                        raise ValueError('прохождение проверок шлюза через очередь не подтверждено')
+                    if (sites.returncode or not before_browser or before_browser[:2] != initial[:2]
+                            or before_browser[2] == initial[2]):
+                        raise ValueError('Нет подтверждённых результатов проверки целей в испытательной сети')
+                    score = json.loads(sites.stdout)
+                    if job.get('compare') or not score['Passed']:
+                        return score
                     browser = client([python,'-','--video-id',job['video'],'--discord','--control',
                                       'https://example.com','--path-label','reserve','--runs','2','--browser-sandbox'],job['browserProbe'],160)
                     if browser.returncode:
@@ -149,9 +147,38 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     proc.kill()
 
 
+def qualify(job, probe=verify):
+    first = probe(job)
+    if job.get('compare') or not first.get('Outcomes') or first['Passed']:
+        return first
+    failed = [(target, reason) for target, ok, reason in
+              zip(job['targets'], first['Outcomes'], first['Reasons']) if not ok]
+    detail = 'Кандидат: ' + '; '.join(reason for _, reason in failed)
+    targets = [target for target, _ in failed if target in ('ytvideo', 'ytspeed')]
+    if not targets:
+        return result(False, not any('DNS' in reason for _, reason in failed), detail)
+    if not job.get('baseline'):
+        return result(False, False, detail + '. Сравнение с активным профилем недоступно.')
+    paired = dict(job, compare=True, targets=targets, cdn=first.get('CDN', ''), player=first.get('Player', ''))
+    base = probe(dict(paired, args=job['baseline']))
+    if not base.get('Outcomes'):
+        return result(False, False, detail + '. Нет измерения активного профиля.')
+    # If discovery initially failed, reuse the endpoints discovered by the baseline.
+    paired.update(cdn=base.get('CDN', ''), player=base.get('Player', ''))
+    repeat = probe(paired)
+    if not repeat.get('Outcomes'):
+        return result(False, False, detail + '. Нет повторного измерения кандидата.')
+    detail += '. Активный: ' + '; '.join(base['Reasons']) + '. Повтор кандидата: ' + '; '.join(repeat['Reasons'])
+    negative = any(b and not c and 'DNS' not in reason for b, c, reason in
+                   zip(base['Outcomes'], repeat['Outcomes'], repeat['Reasons']))
+    if not negative:
+        detail += '. Различие не подтверждено; требуется повторное испытание.'
+    return result(False, negative, detail)
+
+
 if __name__ == '__main__':
     try:
-        outcome = verify(json.load(sys.stdin))
+        outcome = qualify(json.load(sys.stdin))
     except (ValueError, OSError, KeyError, IndexError, subprocess.SubprocessError) as exc:
         detail = str(exc) if isinstance(exc, ValueError) else 'Проверьте доступность испытательной сети и её программ'
         outcome = result(False, False, detail)

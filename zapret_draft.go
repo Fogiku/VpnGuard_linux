@@ -233,6 +233,14 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 		}
 		context["existing_profiles_to_exclude"] = used
 	}
+	if last, err := readLatestDraft(); err == nil && last.Original == draft.Original {
+		m := mod("zapret").(*zapret2)
+		m.tk.Lock()
+		if m.poolDraftAttempt == last.SHA256+last.Created && m.poolDraftResult != "" {
+			context["latest_trial"] = map[string]any{"steps": last.Steps, "result": m.poolDraftResult}
+		}
+		m.tk.Unlock()
+	}
 	experience := learnedProfiles((&zapret2{}).poolKey(""))
 	if len(experience) > 0 {
 		context["measured_profile_history"] = experience

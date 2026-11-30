@@ -113,6 +113,7 @@ func (m *zapret2) maintainPool(current int) {
 	}
 	m.poolNext = now.Add(10 * time.Minute)
 	activeArgs := m.strat[current].Args
+	activeName := m.strat[current].Name
 	var candidate zStrategy
 	pending := false
 	candidates := slices.Clone(m.strat)
@@ -126,7 +127,8 @@ func (m *zapret2) maintainPool(current int) {
 		}
 	}
 	last := slices.IndexFunc(candidates, func(s zStrategy) bool { return draftHash(s.Args) == m.poolCursor })
-	if fresh {
+	if fresh || (draftErr == nil && d.Original == activeArgs && d.SHA256+d.Created == m.poolDraftRetry && !m.poolRetryAt.IsZero() && !now.Before(m.poolRetryAt)) {
+		m.poolRetryAt = time.Time{}
 		candidate = zStrategy{Name: "ИИ " + d.SHA256[:12], Args: d.Args}
 	} else {
 		for offset := range len(candidates) {
@@ -200,7 +202,7 @@ func (m *zapret2) maintainPool(current int) {
 		if candidate.failureWindow() == time.Hour {
 			event = beginAI("", candidate.Name, "Испытание резерва")
 		}
-		passed, measured, status := runReserveProbe(candidate.Args, targets, video)
+		passed, measured, status := runReserveProbe(candidate.Args, activeArgs, targets, video)
 		m.tk.Lock()
 		defer m.tk.Unlock()
 		m.poolBusy = false
@@ -215,7 +217,15 @@ func (m *zapret2) maintainPool(current int) {
 		if event != 0 {
 			finishAIEvent(event, status)
 		}
-		if !measured || !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) {
+		if !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) || m.running != "" && m.running != activeName {
+			return
+		}
+		if !measured {
+			if draftID != "" && m.poolDraftRetry != draftID {
+				m.poolDraftRetry = draftID
+				m.poolRetryAt = time.Now().Add(time.Minute)
+				m.poolNext = time.Now().Add(time.Minute)
+			}
 			return
 		}
 		full := 0
@@ -253,8 +263,8 @@ func (m *zapret2) maintainPool(current int) {
 	}()
 }
 
-func runReserveProbe(args string, targets []string, video string) (bool, bool, string) {
-	r := isolatedProbe(args, targets, video, false)
+func runReserveProbe(args, baseline string, targets []string, video string) (bool, bool, string) {
+	r := isolatedProbe(args, targets, video, false, baseline)
 	return r.Passed, r.Measured, r.Detail
 }
 
@@ -263,15 +273,20 @@ type isolatedResult struct {
 	Detail           string
 	Rows             [][]string
 	Outcomes         []bool
+	Reasons          []string `json:",omitempty"`
+	CDN, Player      string   `json:",omitempty"`
 }
 
-func isolatedProbe(args string, targets []string, video string, compare bool) isolatedResult {
+func isolatedProbe(args string, targets []string, video string, compare bool, baseline ...string) isolatedResult {
 	parent, err := os.Readlink("/proc/self/ns/net")
 	exe, exeErr := os.Executable()
 	if err != nil || exeErr != nil {
 		return isolatedResult{Detail: "Не удалось определить окружение агента"}
 	}
 	job := map[string]any{"args": strings.Fields(args), "targets": targets, "video": video, "browserProbe": reservePlaybackProbe, "exe": exe, "parent": parent, "compare": compare}
+	if len(baseline) == 1 && eligiblePoolArgs(baseline[0]) {
+		job["baseline"] = strings.Fields(baseline[0])
+	}
 	command := "ip"
 	cmdArgs := []string{"netns", "exec", "vpnguard-reserve", "unshare", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reservePoolWorker}
 	if _, err := os.Stat("/run/netns/vpnguard-reserve"); os.IsNotExist(err) {
@@ -291,14 +306,24 @@ func isolatedProbe(args string, targets []string, video string, compare bool) is
 }
 
 // Invoked only by the pool worker inside its network namespace.
-func reserveTargetChecks(targets []string, address string) isolatedResult {
+func reserveTargetChecks(targets []string, address, video, host, player string) isolatedResult {
 	r := isolatedResult{Passed: len(targets) > 0, Measured: len(targets) > 0}
 	m := &zapret2{}
 	if slices.Contains(targets, "ytvideo") || slices.Contains(targets, "ytspeed") {
-		m.discoverVideo(address)
+		if (slices.Contains(targets, "ytvideo") && host == "") || (slices.Contains(targets, "ytspeed") && player == "") {
+			m.discoverVideoFor(address, video)
+		}
+		if host != "" {
+			m.videoHost = host
+		}
+		if player != "" {
+			m.videoJS = player
+		}
+		r.CDN, r.Player = m.videoHost, m.videoJS
 	}
-	for _, target := range targets {
-		row, _, ok := m.checkTarget(address, target)
+	for i, target := range targets {
+		row, detail, ok := m.checkTarget(address, target)
+		r.Reasons = append(r.Reasons, reportTarget(target, i)+" · "+detail)
 		r.Rows = append(r.Rows, row)
 		r.Outcomes = append(r.Outcomes, ok)
 		r.Passed = r.Passed && ok

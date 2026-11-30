@@ -91,7 +91,8 @@ func parseZProbe(text string, exit int, speed bool) zProbeResult {
 func zCurlArgs(address string) []string {
 	return []string{"-q", "-4", "--http1.1", "-s", "--local-port", "42000-42099", "--interface", address, "--connect-timeout", "5", "--max-time", "12"}
 }
-func (m *zapret2) discoverVideo(address string) {
+func (m *zapret2) discoverVideo(address string) { m.discoverVideoFor(address, "jNQXAC9IVRw") }
+func (m *zapret2) discoverVideoFor(address, video string) {
 	if time.Since(m.videoAt) < 6*time.Hour && m.videoHost != "" && m.videoJS != "" {
 		return
 	}
@@ -128,7 +129,7 @@ func (m *zapret2) discoverVideo(address string) {
 		}
 	}
 	if m.videoHost == "" {
-		args = append(zCurlArgs(address), "-L", "--compressed", "--max-filesize", "8388608", "https://www.youtube.com/watch?v=jNQXAC9IVRw")
+		args = append(zCurlArgs(address), "-L", "--compressed", "--max-filesize", "8388608", "https://www.youtube.com/watch?v="+video)
 		page, code = S.Run(18*time.Second, "", "curl", args...)
 		if code == 0 {
 			m.videoHost = zVideoHostname.FindString(page)
@@ -182,6 +183,9 @@ func (m *zapret2) checkTarget(address, target string) ([]string, string, bool) {
 	args = append(args, "-o", "/dev/null", "-w", "%{http_code} %{size_download} %{time_total} %{time_connect} %{time_appconnect}", url)
 	out, code := S.Run(22*time.Second, "", "curl", args...)
 	r := parseZProbe(out, code, speed)
+	if target == "ytvideo" {
+		r.OK = r.OK && r.Code == "204"
+	}
 	state := "не проходит"
 	if r.OK {
 		state = "проходит"

@@ -1,5 +1,5 @@
 import unittest
-from reserve_pool_probe import sample_ok
+from reserve_pool_probe import qualify, sample_ok
 
 
 class ReservePlaybackTests(unittest.TestCase):
@@ -12,3 +12,18 @@ class ReservePlaybackTests(unittest.TestCase):
                              ('media_network', {'peers': []})]:
             with self.subTest(field=field):
                 self.assertFalse(sample_ok(dict(sample, **{field: value})))
+
+    def test_compare_same_endpoint_and_require_repeated_failure(self):
+        job = dict(targets=['ytvideo'], args=['candidate'], baseline=['active'])
+        for base, repeat, expected in [(True,False,True),(False,False,False),(True,True,False)]:
+            calls = []
+            def probe(j):
+                calls.append(j)
+                ok = [False, base, repeat][len(calls)-1]
+                return dict(Outcomes=[ok], Reasons=["HTTP 204" if ok else "HTTP 403"],
+                            Passed=ok, CDN="rr1---sn-example.googlevideo.com")
+            outcome = qualify(job, probe)
+            self.assertEqual(outcome['Measured'], expected)
+            self.assertFalse(outcome['Passed'])
+            self.assertEqual([j['args'] for j in calls], [['candidate'], ['active'], ['candidate']])
+            self.assertEqual(calls[1]['cdn'], calls[2]['cdn'])

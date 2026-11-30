@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 )
 
@@ -30,6 +31,9 @@ func main() {
 	networkCheck := flag.Bool("check-network-settings", false, "проверить сетевые настройки без запуска служб")
 	reserveAddr := flag.String("reserve-target-check", "", "проверка целей из испытательной сети")
 	scoreTargets := flag.Bool("reserve-score", false, "вернуть результаты проверки каждой цели")
+	videoID := flag.String("reserve-video", "jNQXAC9IVRw", "контрольный ролик")
+	videoHost := flag.String("reserve-cdn", "", "адрес ранее измеренного CDN")
+	playerJS := flag.String("reserve-player", "", "ранее измеренный JS плеера")
 	flag.Parse()
 	if *reserveAddr != "" {
 		ip, err := netip.ParseAddr(*reserveAddr)
@@ -38,7 +42,10 @@ func main() {
 			os.Exit(2)
 		}
 		S = realSys{}
-		r := reserveTargetChecks(targets, ip.String())
+		if !validReserveVideo.MatchString(*videoID) || (*videoHost != "" && !videoRouteHost.MatchString(*videoHost)) || (*playerJS != "" && (!strings.HasPrefix(*playerJS, "https://www.youtube.com/s/player/") || strings.Contains(*playerJS, "..") || "https://www.youtube.com"+zPlayerJS.FindString(*playerJS) != *playerJS)) {
+			os.Exit(2)
+		}
+		r := reserveTargetChecks(targets, ip.String(), *videoID, *videoHost, *playerJS)
 		if *scoreTargets {
 			json.NewEncoder(os.Stdout).Encode(r)
 			return
