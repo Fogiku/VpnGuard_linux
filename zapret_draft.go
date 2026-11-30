@@ -79,8 +79,10 @@ func testSavedDraft(revision string) (draftTrial, error) {
 	if revision != draft.SHA256 {
 		return trial, errors.New("черновик изменился, откройте последнюю ревизию")
 	}
+	id := beginAI(draft.Model, draft.Scenario, "Испытание черновика "+draft.SHA256[:12])
 	message, err := trialZapretArgs("ИИ-черновик", draft.Args, "http")
 	if errors.Is(err, errZapretTrialBusy) {
+		finishAIEvent(id, err.Error())
 		return trial, err
 	}
 	trial.Finished = time.Now().UTC().Format(time.RFC3339)
@@ -99,6 +101,7 @@ func testSavedDraft(revision string) (draftTrial, error) {
 		trial.Outcome = "passed"
 		trial.Detail = message
 	}
+	finishAIEvent(id, trial.Detail)
 	draft.Trial = &trial
 	if err := saveJSON(latestDraftFile, draft); err != nil {
 		return trial, fmt.Errorf("не удалось сохранить результат проверки: %w", err)
@@ -130,6 +133,20 @@ func compileDraftSteps(steps []string) (string, error) {
 var draftRequest sync.Mutex
 
 func generateZapretDraft(base, scenario, symptom, model, endpoint string, samples ...discordSample) (draft zapretDraft, failure error) {
+	id := beginAI(model, scenario, symptom)
+	defer func() {
+		updateAI(id, func(e *aiEntry) {
+			e.Finished = time.Now().UTC().Format(time.RFC3339)
+			switch {
+			case failure != nil:
+				e.State = failure.Error()
+			case draft.Status == "draft":
+				e.State = "Сохранён черновик · " + draft.SHA256
+			default:
+				e.State = draft.Reason
+			}
+		})
+	}()
 	for _, p := range draftBaselines() {
 		if p.Name == base {
 			draft.Original = p.Args
@@ -218,6 +235,7 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 	const instruction = `Предложи один экспериментальный профиль для указанной проблемы. Верни JSON с полями status, steps и reason. Для status=draft составь новый упорядоченный список из шагов fake, multisplit, multidisorder, hostfakesplit, без повторов. Запрещено копировать готовые списки [fake], [fake,multisplit], [multidisorder], [hostfakesplit]. В reason кратко по-русски опиши гипотезу и что измерить на устройстве. Если есть measured_profile_history, используй опыт измерений шлюза: учитывай число полных успехов и попыток, отличай проверку сайтов от испытания резерва с браузером. Предложи новую комбинацию и поясни, какое наблюдение привело к выбору. Это гипотеза без измерения эффективности. Если данных мало, верни status=need_data, пустой steps и укажи недостающий замер.`
 	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 2048, "num_predict": 384, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": instruction}, {"role": "user", "content": string(input)}}})
 	client := http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	updateAI(id, func(e *aiEntry) { e.Request = payload; e.State = "Ожидание ответа Ollama" })
 	resp, err := client.Post(endpoint, "application/json", bytes.NewReader(payload))
 	if err != nil {
 		return draft, ollamaRequestError(err)
@@ -227,6 +245,7 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 		return draft, fmt.Errorf("Ollama вернул HTTP %d; проверьте имя и наличие модели", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16385))
+	updateAI(id, func(e *aiEntry) { e.Response = string(raw) })
 	var envelope struct {
 		Done    bool
 		Message struct{ Content string }

@@ -173,11 +173,18 @@ func (m *zapret2) maintainPool(current int) {
 	m.setProgress("reserve", "Испытание резерва · "+candidate.Name, 0, 0)
 	go func() {
 		defer m.setProgress("reserve", "", 0, 0)
+		var event uint64
+		if candidate.failureWindow() == time.Hour {
+			event = beginAI("", candidate.Name, "Испытание резерва")
+		}
 		passed, measured, status := runReserveProbe(candidate.Args, targets, video)
 		m.tk.Lock()
 		defer m.tk.Unlock()
 		m.poolBusy = false
 		m.poolStatus = status
+		if event != 0 {
+			finishAIEvent(event, status)
+		}
 		if !measured || !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) {
 			return
 		}

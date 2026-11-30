@@ -5,7 +5,7 @@ let DIAGNEW = true, S = null, PAGE = location.hash.slice(1) || 'home', DRAG = nu
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const rate = b => b >= 1e6 ? (b / 1e6).toFixed(1).replace('.', ',') + ' Мбит/с' : Math.round((b || 0) / 1e3) + ' кбит/с';
-const FIXED = [['home', 'Главная'], ['routes', 'Маршруты']], TAIL = [['mon', 'Мониторинг'], ['diag', 'Диагностика'], ['logs', 'Журнал'], ['updates', 'Обновления']];
+const FIXED = [['home', 'Главная'], ['routes', 'Маршруты']], TAIL = [['ai', 'Действия ИИ'], ['mon', 'Мониторинг'], ['diag', 'Диагностика'], ['logs', 'Журнал'], ['updates', 'Обновления']];
 let TT = 0;
 function toast(t, bad) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; el.style.color = bad ? 'var(--bad)' : ''; clearTimeout(TT); TT = setTimeout(() => { el.style.display = 'none'; }, bad ? 6000 : 2800); }
 async function get(path) { const r = await fetch('/api/' + path, { cache: 'no-store' }); if (r.status === 401) { login(); throw new Error('нужен пароль'); } const j = await r.json(); if (j.error) throw new Error(j.error); return j.result; }
@@ -306,7 +306,7 @@ function render() {
   if (!S) return;
   const all = FIXED.concat(TAIL).concat(S.modules.map(m => [m.id, m.name]));
   $('title').textContent = (all.find(x => x[0] === PAGE) || ['', 'Главная'])[1];
-  const fn = { home: pHome, routes: pRoutes, mon: pMon, diag: pDiag, logs: pLogs, updates: pUpdates }[PAGE] || (M(PAGE) ? pModule : pHome);
+  const fn = { home: pHome, ai: pAIJournal, routes: pRoutes, mon: pMon, diag: pDiag, logs: pLogs, updates: pUpdates }[PAGE] || (M(PAGE) ? pModule : pHome);
   fn();
 }
 const hero = (lvl, title, text, extra) => `<div class="card hero st${lvl}"><div class="hero"><div><div class="big st${lvl}"><span class="dot ${lvl >= 0 ? 'l' + lvl : ''}"></span>${esc(title)}</div><div class="sub" style="margin-top:6px">${esc(text || '')}</div></div>${extra || ''}</div></div>`;
@@ -948,3 +948,31 @@ async function refreshStrategyProgress() {
   finally { pollingStrategyProgress = false; }
 }
 setInterval(refreshStrategyProgress, 1000);
+
+let loadingAIJournal = false;
+async function pAIJournal() {
+  if (loadingAIJournal) return;
+  loadingAIJournal = true;
+  try {
+    const j = await get('ai-journal');
+    if (PAGE !== 'ai') return;
+    const stages = {reserve_capacity:'Пополнение резервов', failed:'Сбой приложения', intermittent:'Периодический сбой', unknown:'Нужен замер'};
+    const details = (label, value, key) => value ? `<details data-details-key="ai-${key}"><summary>${label}</summary><pre>${esc(value)}</pre></details>` : '';
+    const entries = (j.entries || []).map(e => {
+      const req = e.Request;
+      const messages = req?.messages?.map(m => {
+        let content = m.content;
+        try { content = JSON.stringify(JSON.parse(content), null, 2); } catch {}
+        return m.role + '\n' + content;
+      }).join('\n\n');
+      return `<article class="strategy-card"><strong>${esc(e.State)}</strong><p>${esc(e.Started)} · ${esc(e.Model)} · ${esc(e.Scenario)} · ${esc(stages[e.Trigger] || e.Trigger)}</p>
+        ${details('Данные и инструкции для модели', messages, e.ID+'-input')}
+        ${details('Параметры запроса', req && JSON.stringify({...req,messages:undefined},null,2), e.ID+'-options')}
+        ${details('Ответ Ollama', e.Response, e.ID+'-response')}
+        ${e.Finished ? `<small>Завершено · ${esc(e.Finished)}</small>` : ''}</article>`;
+    });
+    setHtml(blockHtml(j.setup, 0) + `<div class="sec">Наблюдение за потоками</div><div class="card">${esc(j.activity.state)}</div>
+      <div class="sec">История действий</div><p class="sub">Последние 32 события с запуска агента. Время UTC.</p><div class="strategy-list">${entries.join('') || 'Обращений пока не было.'}</div>`);
+  } catch (e) { if (PAGE === 'ai') setHtml(`<div class="card">${esc(e.message)}</div>`); }
+  finally { loadingAIJournal = false; }
+}

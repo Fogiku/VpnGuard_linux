@@ -255,6 +255,9 @@ func startWeb(listen string) error {
 		}
 		return m.locationAction()
 	})
+	api("ai-journal", false, func(_ map[string]json.RawMessage) (any, error) {
+		return map[string]any{"entries": aiEntries(), "activity": zapretActivity(), "setup": aiSetupTable()}, nil
+	})
 	api("zapret-progress", false, func(_ map[string]json.RawMessage) (any, error) {
 		return mod("zapret").(*zapret2).progressSnapshot(), nil
 	})
