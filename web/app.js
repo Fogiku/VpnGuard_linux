@@ -434,13 +434,37 @@ function olcInstallHtml(status) {
     ? '<p class="sub">Предел установки — 30 минут.</p>'
     : `<p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(status.result)}</p>`);
 }
+function zapretPageHtml(m, tests, traffic) {
+  const st = m.status;
+  const groups = {strategies: [], ai: [], settings: []};
+  for (const [index, table] of (m.tables || []).entries()) {
+    if (table.id === 'zapret-tests') continue;
+    const group = table.title === 'Стратегии' || table.title === 'Последнее автоматическое переключение'
+      ? 'strategies' : ['Последний черновик ИИ', 'Локальный ИИ'].includes(table.title) ? 'ai' : 'settings';
+    groups[group].push(blockHtml(table, index));
+  }
+  const buttons = {strategies: [], ai: [], settings: []};
+  for (const [index, action] of (m.actions || []).entries()) {
+    const group = action.id.startsWith('ai-') ? 'ai' : ['trial', 'pick', 'check', 'add'].includes(action.id) ? 'strategies' : 'settings';
+    buttons[group].push(`<button type="button" class="${action.danger ? 'bad' : ''}" data-ma="${index}">${esc(action.title)}</button>`);
+  }
+  const section = (key, title, content) => `<details class="card dev-stage" data-details-key="zapret-section-${key}"><summary><b>${title}</b></summary>${content}</details>`;
+  const contents = key => groups[key].join('') + `<div class="row">${buttons[key].join('')}</div>`;
+  return hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why)
+    + `<section class="card"><h3>Работа шлюза</h3><table class="kv">${st.kv.map(([k,v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></section>`
+    + tests
+    + section('strategies', 'Стратегии и переключения', contents('strategies'))
+    + section('ai', 'Локальный ИИ и черновики', contents('ai'))
+    + traffic
+    + section('settings', 'Настройки и обслуживание', contents('settings') + fieldsHtml(m));
+}
 function pModule() {
   const m = M(PAGE), st = m.status, tb = (m.tables || []).map((t, ti) => [t, ti]);
   const testTable = tb.find(([t]) => t.id === 'zapret-tests')?.[0];
   const tests = testTable ? `<section class="card" id="zapret-tests"><h3>Испытания zapret2</h3>
     <div id="zapret-progress" aria-live="off">Получение статуса…</div>
-    <table class="kv">${testTable.rows.map(([k,v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></section>` : '';
-  const top = tb.filter(x => x[0].top).map(x => blockHtml(x[0], x[1])).join(''), rest = tb.filter(x => !x[0].top && x[0].id !== 'zapret-tests').map(x => blockHtml(x[0], x[1])).join('');
+    <table class="kv">${testTable.rows.map(([k,v]) => `<tr><td>${esc(k === 'Очередь' ? 'История попыток' : k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></section>` : '';
+  const top = m.id === 'zapret' ? '' : tb.filter(x => x[0].top).map(x => blockHtml(x[0], x[1])).join(''), rest = m.id === 'zapret' ? '' : tb.filter(x => !x[0].top && x[0].id !== 'zapret-tests').map(x => blockHtml(x[0], x[1])).join('');
   const traffic = m.id === 'zapret' ? zapretTrafficHtml() : m.id === 'whitelist-bypass' ? `<div class="card"><div class="sec">Клиент Android</div><a href="https://github.com/kulikov0/whitelist-bypass/releases/download/v0.5.2/whitelist-bypass.apk">Скачать APK 0.5.2</a><p>Получите приглашение на этой странице, вставьте его в приложение и подтвердите системный запрос VPN на телефоне.</p></div>` : '';
   const olcExits = m.id === 'olcrtc-server' ? S.modules.filter(exit => exit.id.startsWith('olcrtc-out-')) : [];
   const olcRoutes = m.id === 'olcrtc-server' ? `<div class="card"><div class="sec">Выходы olcRTC для маршрутов</div>
@@ -450,7 +474,7 @@ function pModule() {
     <a href="#${olcExits.length ? 'routes' : 'diag'}">${olcExits.length ? 'Открыть маршруты' : 'Открыть диагностику и настройки Интернета'}</a></div>` : '';
   const install = m.id === 'olcrtc-server' && S.olcInstall
     ? `<div class="card"><div class="sec">Установка olcRTC</div>${olcInstallHtml(S.olcInstall)}</div>` : '';
-  const html = hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why) + tests +
+  const html = m.id === 'zapret' ? zapretPageHtml(m, tests, traffic) : hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why) + tests +
     (st.kv.length ? `<div class="card"><table class="kv">${st.kv.map(k => `<tr><td>${esc(k[0])}</td><td>${esc(k[1])}</td></tr>`).join('')}</table></div>` : '') + traffic + install + top +
     (m.actions && m.actions.length ? `<div class="sec">Управление</div><div class="row">${m.actions.map((a, i) => `<button type="button" class="${a.danger ? 'bad' : ''}" data-ma="${i}">${esc(a.title)}</button>`).join('')}</div>` : '') +
     (m.fieldsTop ? fieldsHtml(m) + rest : rest + fieldsHtml(m)) + olcRoutes;
