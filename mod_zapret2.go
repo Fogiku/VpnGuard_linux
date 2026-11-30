@@ -92,6 +92,7 @@ const zapretBaseArgs = "--qnum=200 --lua-init=@lua/zapret-lib.lua --lua-init=@lu
 const quicStepArgs = "--new --filter-udp=443 --payload=quic_initial --lua-desync=fake:blob=fake_default_quic:repeats=2"
 
 var zapretStepArgs = map[string]string{
+	"fakeddisorder": "--lua-desync=fakeddisorder:pos=midsld:tcp_md5",
 	"fakedsplit":    "--lua-desync=fakedsplit:pos=midsld:tcp_md5",
 	"quic_initial":  quicStepArgs,
 	"fake":          "--lua-desync=fake:blob=fake_default_tls:tcp_md5",

@@ -72,7 +72,7 @@ func (s *reserveSearchState) record(family string, passed, measured bool, now ti
 // one split mechanism at most; fake and the separate UDP profile are optional.
 func searchCatalog(saved []zStrategy) []zStrategy {
 	list := slices.Clone(saved)
-	for _, primary := range []string{"", "multisplit", "multidisorder", "hostfakesplit", "fakedsplit"} {
+	for _, primary := range []string{"", "multisplit", "multidisorder", "hostfakesplit", "fakedsplit", "fakeddisorder"} {
 		for _, fake := range []bool{false, true} {
 			for _, quic := range []bool{false, true} {
 				var steps []string
