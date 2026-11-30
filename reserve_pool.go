@@ -284,6 +284,18 @@ func isolatedProbe(args string, targets []string, video string, compare bool, ba
 		return isolatedResult{Detail: "Не удалось определить окружение агента"}
 	}
 	job := map[string]any{"args": strings.Fields(args), "targets": targets, "video": video, "browserProbe": reservePlaybackProbe, "exe": exe, "parent": parent, "compare": compare}
+	if !compare {
+		if dir, err := os.MkdirTemp("/run", "vpnguard-probe-"); err == nil {
+			defer os.RemoveAll(dir)
+			path := filepath.Join(dir, "progress")
+			m := mod("zapret").(*zapret2)
+			m.mu.Lock()
+			m.reserveProgressPath = path
+			m.mu.Unlock()
+			defer func() { m.mu.Lock(); m.reserveProgressPath = ""; m.mu.Unlock() }()
+			job["progress"] = path
+		}
+	}
 	if len(baseline) == 1 && eligiblePoolArgs(baseline[0]) {
 		job["baseline"] = strings.Fields(baseline[0])
 	}
@@ -306,7 +318,7 @@ func isolatedProbe(args string, targets []string, video string, compare bool, ba
 }
 
 // Invoked only by the pool worker inside its network namespace.
-func reserveTargetChecks(targets []string, address, video, host, player string) isolatedResult {
+func reserveTargetChecks(targets []string, address, video, host, player string, report func(int, string)) isolatedResult {
 	r := isolatedResult{Passed: len(targets) > 0, Measured: len(targets) > 0}
 	m := &zapret2{}
 	if slices.Contains(targets, "ytvideo") || slices.Contains(targets, "ytspeed") {
@@ -322,6 +334,9 @@ func reserveTargetChecks(targets []string, address, video, host, player string) 
 		r.CDN, r.Player = m.videoHost, m.videoJS
 	}
 	for i, target := range targets {
+		if report != nil {
+			report(i, reportTarget(target, i))
+		}
 		row, detail, ok := m.checkTarget(address, target)
 		r.Reasons = append(r.Reasons, reportTarget(target, i)+" · "+detail)
 		r.Rows = append(r.Rows, row)
@@ -347,7 +362,11 @@ func (m *zapret2) poolNote(current int) string {
 	if !cfgBool("zapret.reservePool", false) {
 		return strings.TrimSpace("Поддержание трёх проверенных резервов выключено. " + m.poolSetupStatus)
 	}
-	return strings.TrimSpace(fmt.Sprintf("Подтверждено резервов: %d из 3. %s %s", len(m.poolSlots(current, time.Now())), m.poolStatus, m.poolSetupStatus))
+	wait := ""
+	if !m.poolBusy && m.poolNext.After(time.Now()) && len(m.poolSlots(current, time.Now())) < reservePoolTarget {
+		wait = "Следующая попытка не раньше " + m.poolNext.UTC().Format("15:04:05 UTC") + "."
+	}
+	return strings.TrimSpace(fmt.Sprintf("Подтверждено резервов: %d из 3. %s %s %s", len(m.poolSlots(current, time.Now())), m.poolStatus, wait, m.poolSetupStatus))
 }
 
 func (m *zapret2) installReserveBrowser() (string, error) {

@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import sys
 import time
@@ -32,8 +33,9 @@ SAMPLE = """() => {
 }"""
 
 
-def playback(page, seconds, required=5):
+def playback(page, seconds, required=5, progress_fd=None):
     start = time.monotonic()
+    reported = -1
     previous = None
     continuous = longest = 0.0
     while time.monotonic() - start < seconds:
@@ -55,6 +57,15 @@ def playback(page, seconds, required=5):
                 continuous = 0
         else:
             continuous = 0
+        if progress_fd is not None and int(continuous) != reported:
+            reported = int(continuous)
+            data = json.dumps(dict(Label='YouTube · непрерывное воспроизведение, секунд',
+                                   Done=reported, Total=required)).encode()
+            try:
+                os.pwrite(progress_fd, data, 0)
+                os.ftruncate(progress_fd, len(data))
+            except OSError:
+                progress_fd = None
         if sample:
             sample["at"] = now
         previous = sample
@@ -148,7 +159,7 @@ def record_media_peer(event, summary):
         summary["peers"].append(peer)
 
 
-def measure(browser, target, control, discord=False, egress=None, required=5):
+def measure(browser, target, control, discord=False, egress=None, required=5, progress_fd=None):
     context = browser.new_context()
     try:
         control_page = context.new_page()
@@ -176,7 +187,7 @@ def measure(browser, target, control, discord=False, egress=None, required=5):
             state, duration = "page_failed", 0
             if page_status is not None and 200 <= page_status < 300:
                 try:
-                    state, duration = playback(page, required + 15, required)
+                    state, duration = playback(page, required + 15, required, progress_fd)
                 except Error:
                     state = "observation_interrupted"
             sample.update(page_http=page_status, playback=state, continuous_seconds=duration, media_network=media)
@@ -200,6 +211,7 @@ def conclusion(samples):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reserve-progress-fd", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--video-id")
     parser.add_argument("--continuous-seconds", type=int, choices=(5, 90), default=5)
     parser.add_argument("--discord", action="store_true", help="Check Discord Gateway WebSocket Hello")
@@ -245,7 +257,7 @@ def main():
                 except (OSError, ValueError) as exc:
                     parser.error(str(exc))
             target = "https://www.youtube.com/watch?v=" + args.video_id if args.video_id else None
-            samples = [measure(browser, target, args.control, args.discord, egress, args.continuous_seconds) for _ in range(args.runs)]
+            samples = [measure(browser, target, args.control, args.discord, egress, args.continuous_seconds, args.reserve_progress_fd) for _ in range(args.runs)]
             if args.profile_file:
                 try:
                     if profile_digest(args.profile_file) != revision:

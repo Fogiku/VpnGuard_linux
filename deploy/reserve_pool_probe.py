@@ -1,4 +1,5 @@
 """Check one profile inside the administrator's dedicated, routed test namespace."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,32 @@ def queue(pid):
     return None
 
 
+def progress(job, label, done=0, total=0):
+    path = job.get('progress')
+    if path:
+        try:
+            tmp = Path(path + '.new')
+            tmp.write_text(json.dumps(dict(Label=label, Done=done, Total=total)))
+            tmp.replace(path)
+        except OSError:
+            pass
+
+
+@contextmanager
+def progress_channel(job):
+    stream = None
+    if job.get('progress'):
+        try:
+            stream = open(job['progress'], 'r+b', buffering=0)
+        except OSError:
+            pass
+    try:
+        yield (stream.fileno(),) if stream else ()
+    finally:
+        if stream:
+            stream.close()
+
+
 def verify(job):
     if os.getpid() != 1 or os.readlink('/proc/self/ns/net') == job['parent']:
         raise ValueError('требуется отдельная сеть и PID namespace')
@@ -42,6 +69,8 @@ def verify(job):
             socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
         except socket.gaierror:
             raise ValueError('DNS испытательной сети не разрешает ' + host)
+    phase = job.get('phase', 'Кандидат')
+    progress(job, phase + ' · подготовка браузера и очереди')
     user = pwd.getpwnam('nobody')
     route = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'get', '1.1.1.1']))[0]
     address = route['prefsrc']
@@ -64,9 +93,9 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
             python = 'python3'
         env = dict(PATH='/usr/local/bin:/usr/bin:/bin:/usr/sbin', HOME=home,
                    PLAYWRIGHT_BROWSERS_PATH=os.environ.get('PLAYWRIGHT_BROWSERS_PATH','/opt/vpnguard-reserve/browsers'))
-        def client(cmd, data, timeout):
+        def client(cmd, data, timeout, **options):
             return subprocess.run(cmd, input=data, text=True, capture_output=True, timeout=timeout,
-                                  user=user.pw_uid, group=user.pw_gid, extra_groups=[], env=env, cwd=home)
+                                  user=user.pw_uid, group=user.pw_gid, extra_groups=[], env=env, cwd=home, **options)
         if not job.get('compare'):
             ready = client([python, '-c', 'from playwright.sync_api import sync_playwright\n'
                             'with sync_playwright() as p: p.chromium.launch(chromium_sandbox=True).close()'], '', 35)
@@ -94,7 +123,11 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     query = [job['exe'], '--reserve-target-check', address, '--reserve-score',
                              '--reserve-video', job['video'], '--reserve-cdn', job.get('cdn', ''),
                              '--reserve-player', job.get('player', '')]
-                    sites = client(query, json.dumps(job['targets']), 400)
+                    progress(job, phase + ' · проверка целей', 0, len(job['targets']))
+                    with progress_channel(job) as fds:
+                        if fds:
+                            query.extend(['--reserve-progress-fd', str(fds[0]), '--reserve-phase', phase])
+                        sites = client(query, json.dumps(job['targets']), 400, pass_fds=fds)
                     before_browser = queue(proc.pid)
                     if (sites.returncode or not before_browser or before_browser[:2] != initial[:2]
                             or before_browser[2] == initial[2]):
@@ -102,6 +135,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     score = json.loads(sites.stdout)
                     if job.get('compare') or not score['Passed']:
                         return score
+                    progress(job, 'Короткие пробы · HTTPS, Discord и воспроизведение YouTube', 1, 3)
                     browser = client([python,'-','--video-id',job['video'],'--discord','--control',
                                       'https://example.com','--path-label','reserve','--runs','2','--browser-sandbox'],job['browserProbe'],160)
                     if browser.returncode:
@@ -120,9 +154,14 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                   sum(s.get('playback') == 'playing' and s.get('continuous_seconds', 0) >= 5
                                       and bool(s.get('media_network', {}).get('peers')) for s in samples)))
                     if ok:
-                        endurance = client([python, '-', '--video-id', 'aqz-KE-bpKQ', '--discord', '--control',
-                                            'https://example.com', '--path-label', 'reserve', '--runs', '1',
-                                            '--continuous-seconds', '90', '--browser-sandbox'], job['browserProbe'], 155)
+                        progress(job, 'Длительная проба · 90 секунд непрерывного видео, CDN и Discord', 2, 3)
+                        with progress_channel(job) as fds:
+                            command = [python, '-', '--video-id', 'aqz-KE-bpKQ', '--discord', '--control',
+                                       'https://example.com', '--path-label', 'reserve', '--runs', '1',
+                                       '--continuous-seconds', '90', '--browser-sandbox']
+                            if fds:
+                                command.extend(['--reserve-progress-fd', str(fds[0])])
+                            endurance = client(command, job['browserProbe'], 155, pass_fds=fds)
                         if endurance.returncode:
                             raise ValueError('Длительная проверка браузера не завершена')
                         sample, = json.loads(endurance.stdout)['samples']
@@ -160,12 +199,12 @@ def qualify(job, probe=verify):
     if not job.get('baseline'):
         return result(False, False, detail + '. Сравнение с активным профилем недоступно.')
     paired = dict(job, compare=True, targets=targets, cdn=first.get('CDN', ''), player=first.get('Player', ''))
-    base = probe(dict(paired, args=job['baseline']))
+    base = probe(dict(paired, args=job['baseline'], phase='Действующий профиль'))
     if not base.get('Outcomes'):
         return result(False, False, detail + '. Нет измерения активного профиля.')
     # If discovery initially failed, reuse the endpoints discovered by the baseline.
     paired.update(cdn=base.get('CDN', ''), player=base.get('Player', ''))
-    repeat = probe(paired)
+    repeat = probe(dict(paired, phase='Повтор кандидата'))
     if not repeat.get('Outcomes'):
         return result(False, False, detail + '. Нет повторного измерения кандидата.')
     detail += '. Активный: ' + '; '.join(base['Reasons']) + '. Повтор кандидата: ' + '; '.join(repeat['Reasons'])

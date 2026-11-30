@@ -34,6 +34,8 @@ func main() {
 	videoID := flag.String("reserve-video", "jNQXAC9IVRw", "контрольный ролик")
 	videoHost := flag.String("reserve-cdn", "", "адрес ранее измеренного CDN")
 	playerJS := flag.String("reserve-player", "", "ранее измеренный JS плеера")
+	progressFD := flag.Int("reserve-progress-fd", -1, "дескриптор прогресса испытания")
+	phase := flag.String("reserve-phase", "Кандидат", "этап испытания")
 	flag.Parse()
 	if *reserveAddr != "" {
 		ip, err := netip.ParseAddr(*reserveAddr)
@@ -45,7 +47,20 @@ func main() {
 		if !validReserveVideo.MatchString(*videoID) || (*videoHost != "" && !videoRouteHost.MatchString(*videoHost)) || (*playerJS != "" && (!strings.HasPrefix(*playerJS, "https://www.youtube.com/s/player/") || strings.Contains(*playerJS, "..") || "https://www.youtube.com"+zPlayerJS.FindString(*playerJS) != *playerJS)) {
 			os.Exit(2)
 		}
-		r := reserveTargetChecks(targets, ip.String(), *videoID, *videoHost, *playerJS)
+		var report func(int, string)
+		if *progressFD >= 3 {
+			f := os.NewFile(uintptr(*progressFD), "progress")
+			if f != nil {
+				defer f.Close()
+				report = func(done int, label string) {
+					b, _ := json.Marshal(checkProgress{Label: *phase + " · " + label, Done: done, Total: len(targets)})
+					if _, err := f.WriteAt(b, 0); err == nil {
+						_ = f.Truncate(int64(len(b)))
+					}
+				}
+			}
+		}
+		r := reserveTargetChecks(targets, ip.String(), *videoID, *videoHost, *playerJS, report)
 		if *scoreTargets {
 			json.NewEncoder(os.Stdout).Encode(r)
 			return

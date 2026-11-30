@@ -4,9 +4,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +37,7 @@ type checkProgress struct {
 }
 
 type zapret2 struct {
+	reserveProgressPath   string
 	progress              map[string]checkProgress
 	compareBusy           bool
 	compareNext           time.Time
@@ -208,6 +212,17 @@ func (m *zapret2) progressSnapshot() []checkProgress {
 	var result []checkProgress
 	for _, kind := range []string{"compare", "reserve", "sites"} {
 		if p, ok := m.progress[kind]; ok {
+			if kind == "reserve" && m.reserveProgressPath != "" {
+				if f, err := os.Open(m.reserveProgressPath); err == nil {
+					b, _ := io.ReadAll(io.LimitReader(f, 2048))
+					f.Close()
+					var phase checkProgress
+					if json.Unmarshal(b, &phase) == nil && phase.Label != "" && phase.Done >= 0 && phase.Total >= phase.Done {
+						p.Label += " · " + phase.Label
+						p.Done, p.Total = phase.Done, phase.Total
+					}
+				}
+			}
 			result = append(result, p)
 		}
 	}

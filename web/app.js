@@ -936,7 +936,7 @@ pollResources();
 
 let pollingStrategyProgress = false;
 async function refreshStrategyProgress() {
-  if (PAGE !== 'zapret' || !$('zapret-progress') || pollingStrategyProgress) return;
+  if (!['ai','zapret'].includes(PAGE) || !$('zapret-progress') || pollingStrategyProgress) return;
   pollingStrategyProgress = true;
   try {
     const checks = await get('zapret-progress');
@@ -971,7 +971,8 @@ async function pAIJournal() {
         ${details('Ответ Ollama', e.Response, e.ID+'-response')}
         ${e.Finished ? `<small>Завершено · ${esc(e.Finished)}</small>` : ''}</article>`;
     });
-    setHtml(blockHtml(j.setup, 0) + `<div class="sec">Наблюдение за потоками</div><div class="card">${esc(j.activity.state)}</div>
+    const reserveNote = M('zapret')?.tables?.find(t => t.title === 'Стратегии')?.note || '';
+    setHtml('<div class="sec">Испытания стратегий zapret2</div><div class="card"><div id="zapret-progress"></div><p class="sub">'+esc(reserveNote)+'</p></div>' + blockHtml(j.setup, 0) + `<div class="sec">Наблюдение за потоками</div><div class="card">${esc(j.activity.state)}</div>
       <div class="sec">История действий</div><p class="sub">Последние 32 события с запуска агента. Время UTC.</p><div class="strategy-list">${entries.join('') || 'Обращений пока не было.'}</div>`);
   } catch (e) { if (PAGE === 'ai') setHtml(`<div class="card">${esc(e.message)}</div>`); }
   finally { loadingAIJournal = false; }
