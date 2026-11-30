@@ -195,6 +195,7 @@ func (m *zapret2) maintainPool(current int) {
 		defer m.tk.Unlock()
 		m.poolBusy = false
 		m.poolStatus = status
+		m.poolLastTrial = time.Now().UTC().Format("15:04:05 UTC") + " · " + candidate.Name + " · " + status
 		if draftID != "" {
 			m.poolDraftActive = ""
 			m.poolDraftResult = status
@@ -347,6 +348,23 @@ func (m *zapret2) invalidateProof(i int) {
 	if err := saveJSON("zapret2.json", m.strat); err != nil {
 		Log("ERROR", "zapret2: не удалось сохранить отзыв проверки: %v", err)
 	}
+}
+
+func (m *zapret2) poolTestTable() Table {
+	now := time.Now()
+	rows := [][]string{{"Подтверждено резервов", fmt.Sprintf("%d из %d", len(m.poolSlots(m.index(m.running), now)), reservePoolTarget)}}
+	if m.poolLastTrial != "" {
+		rows = append(rows, []string{"Последнее испытание резерва", m.poolLastTrial})
+	}
+	if !cfgBool("zapret.reservePool", false) {
+		rows = append(rows, []string{"Поиск резервов", "Выключен"})
+	} else if !m.poolBusy && m.poolNext.After(now) && len(m.poolSlots(m.index(m.running), now)) < reservePoolTarget {
+		rows = append(rows, []string{"Следующая попытка не раньше", m.poolNext.UTC().Format("15:04:05 UTC")})
+	}
+	if m.poolSearchMetrics != "" {
+		rows = append(rows, []string{"Очередь", m.poolSearchMetrics})
+	}
+	return Table{ID: "zapret-tests", Title: "Испытания zapret2", Rows: rows}
 }
 
 func (m *zapret2) poolNote(current int) string {

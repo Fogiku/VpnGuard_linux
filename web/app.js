@@ -357,7 +357,7 @@ function strategyReport(table, name) {
     ${section('История проверок', ['Время UTC', 'Результат'], report?.History, 'Проверок ещё не было.')}</details>`;
 }
 function strategyCards(t, ti) {
-  return `<div id="zapret-progress"></div><div class="strategy-list">${t.rows.map(([name, args, last, state, proof]) => {
+  return `<div class="strategy-list">${t.rows.map(([name, args, last, state, proof]) => {
     const actions = (t.actions || []).map((a, i) => `<button type="button" class="sq${a.danger ? ' bad' : ''}" data-ta="${ti}:${i}" data-row="${esc(name)}">${esc(a.title)}</button>`).join('');
     return `<article class="strategy-card${state === 'запущена' ? ' running' : ''}">
       <header><strong>${esc(name)}</strong><span>${esc(state)}</span></header>
@@ -436,7 +436,11 @@ function olcInstallHtml(status) {
 }
 function pModule() {
   const m = M(PAGE), st = m.status, tb = (m.tables || []).map((t, ti) => [t, ti]);
-  const top = tb.filter(x => x[0].top).map(x => blockHtml(x[0], x[1])).join(''), rest = tb.filter(x => !x[0].top).map(x => blockHtml(x[0], x[1])).join('');
+  const testTable = tb.find(([t]) => t.id === 'zapret-tests')?.[0];
+  const tests = testTable ? `<section class="card" id="zapret-tests"><h3>Испытания zapret2</h3>
+    <div id="zapret-progress" aria-live="off">Получение статуса…</div>
+    <table class="kv">${testTable.rows.map(([k,v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></section>` : '';
+  const top = tb.filter(x => x[0].top).map(x => blockHtml(x[0], x[1])).join(''), rest = tb.filter(x => !x[0].top && x[0].id !== 'zapret-tests').map(x => blockHtml(x[0], x[1])).join('');
   const traffic = m.id === 'zapret' ? zapretTrafficHtml() : m.id === 'whitelist-bypass' ? `<div class="card"><div class="sec">Клиент Android</div><a href="https://github.com/kulikov0/whitelist-bypass/releases/download/v0.5.2/whitelist-bypass.apk">Скачать APK 0.5.2</a><p>Получите приглашение на этой странице, вставьте его в приложение и подтвердите системный запрос VPN на телефоне.</p></div>` : '';
   const olcExits = m.id === 'olcrtc-server' ? S.modules.filter(exit => exit.id.startsWith('olcrtc-out-')) : [];
   const olcRoutes = m.id === 'olcrtc-server' ? `<div class="card"><div class="sec">Выходы olcRTC для маршрутов</div>
@@ -446,12 +450,13 @@ function pModule() {
     <a href="#${olcExits.length ? 'routes' : 'diag'}">${olcExits.length ? 'Открыть маршруты' : 'Открыть диагностику и настройки Интернета'}</a></div>` : '';
   const install = m.id === 'olcrtc-server' && S.olcInstall
     ? `<div class="card"><div class="sec">Установка olcRTC</div>${olcInstallHtml(S.olcInstall)}</div>` : '';
-  const html = hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why) +
+  const html = hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why) + tests +
     (st.kv.length ? `<div class="card"><table class="kv">${st.kv.map(k => `<tr><td>${esc(k[0])}</td><td>${esc(k[1])}</td></tr>`).join('')}</table></div>` : '') + traffic + install + top +
     (m.actions && m.actions.length ? `<div class="sec">Управление</div><div class="row">${m.actions.map((a, i) => `<button type="button" class="${a.danger ? 'bad' : ''}" data-ma="${i}">${esc(a.title)}</button>`).join('')}</div>` : '') +
     (m.fieldsTop ? fieldsHtml(m) + rest : rest + fieldsHtml(m)) + olcRoutes;
   if (!setHtml(html, PAGE + JSON.stringify([st, m.tables, m.fields, m.actions, probeProblemsOnly, install, olcRoutes, traffic, traffic && S.networkTelemetry?.counters?.at]))) return;
   bindModule(m);
+  if (tests) refreshStrategyProgress();
   if (traffic) {
     const charts = document.querySelectorAll('[data-ch^="zapret."]');
     get('history').then(h => { for (const cv of charts) if (cv.isConnected) drawRateChart(cv, h.series[cv.dataset.ch] || []); }).catch(() => {});
@@ -941,10 +946,10 @@ async function refreshStrategyProgress() {
   try {
     const checks = await get('zapret-progress');
     const box = $('zapret-progress');
-    if (box) box.innerHTML = (checks || []).map(p =>
+    if (box) box.innerHTML = !checks?.length ? '<p class="sub">Сейчас активных испытаний нет.</p>' : checks.map(p =>
       `<label class="strategy-progress">${esc(p.Label)}${p.Total ? ' · ' + p.Done + ' из ' + p.Total : ''}
       <progress ${p.Total ? `value="${Number(p.Done)}" max="${Number(p.Total)}"` : ''}></progress></label>`).join('');
-  } catch { const box = $('zapret-progress'); if (box) box.textContent = ''; }
+  } catch { const box = $('zapret-progress'); if (box) box.textContent = 'Не удалось получить статус испытания.'; }
   finally { pollingStrategyProgress = false; }
 }
 setInterval(refreshStrategyProgress, 1000);

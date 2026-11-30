@@ -50,6 +50,7 @@ type zapret2 struct {
 	poolGenerateAfter     time.Time
 	poolDraftStatus       string
 	poolAdvice            string
+	poolLastTrial         string
 	poolSearchMetrics     string
 	poolSetupBusy         bool
 	poolSetupStatus       string
@@ -838,7 +839,7 @@ func (m *zapret2) Tables() []Table {
 		rows = append(rows, []string{s.Name, s.Args, s.Last, st, working})
 	}
 	return []Table{{Title: "Стратегии", StrategyReports: reports, Note: strings.TrimSpace(m.compareStatus + " " + m.poolNote(m.index(m.running))), Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние", "Проверка"}, Rows: rows,
-		Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, m.draftTable(), aiSetupTable(), reserveRecoveryTable()}
+		Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, m.draftTable(), aiSetupTable(), reserveRecoveryTable(), m.poolTestTable()}
 }
 func (m *zapret2) Checks() []Check {
 	return []Check{
