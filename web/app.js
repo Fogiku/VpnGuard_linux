@@ -417,16 +417,19 @@ function zapretTrafficHtml() {
   const age = Date.now() / 1000 - (view?.at || 0);
   const traffic = view && !view.error && S.networkTelemetry.countersCurrent && age >= -2 && age <= 20 ? view.zapret : null;
   const total = value => value ? value.packets.toLocaleString('ru-RU') + ' пак. · ' + value.bytes.toLocaleString('ru-RU') + ' Б' : '—';
-  return `<div class="sec">Трафик zapret2</div><div class="card">
-    <div class="kpi"><div class="v">${traffic?.inBps != null ? rate(traffic.inBps) : '—'}</div><div class="sub">Приём из WAN через zapret2</div></div>
+  return `<div class="sec">Трафик соединений с маршрутом zapret2</div><div class="card">
+    <div class="kpi"><div class="sub">Загрузка из интернета к клиентам WireGuard</div><div class="v">${traffic?.inBps != null ? rate(traffic.inBps) : '—'}</div></div>
     <canvas class="chart" data-ch="zapret.in_bps" style="height:80px"></canvas>
-    <div class="kpi"><div class="v">${traffic?.bps != null ? rate(traffic.bps) : '—'}</div><div class="sub">Исходящая скорость через zapret2</div></div>
+    <p class="sub">Шлюз считает ответы сайтов и передаёт их клиентам по туннелю WireGuard. Эти пакеты проходят мимо nfqws2.</p>
+    <div class="kpi"><div class="sub">Отправка со шлюза в интернет</div><div class="v">${traffic?.bps != null ? rate(traffic.bps) : '—'}</div></div>
     <canvas class="chart" data-ch="zapret.out_bps" style="height:80px"></canvas>
-    ${!traffic?.out ? '<p class="sub">Нет свежего счётчика выхода zapret2.</p>' : traffic.bps == null ? '<p class="sub">Для скорости нужен второй замер.</p>' : ''}
-    <table class="kv"><tr><td>Всего принято из WAN</td><td>${total(traffic?.in)}</td></tr><tr><td>Всего направлено в WAN</td><td>${total(traffic?.out)}</td></tr>
-    <tr><td>К очереди nfqws2 · TCP</td><td>${total(traffic?.tcp)}</td></tr>
-    <tr><td>К очереди nfqws2 · UDP</td><td>${total(traffic?.udp)}</td></tr></table>
-    <p class="sub">Счётчики с последнего применения правил. Очередь учитывает совпадения первых пакетов соединения. Подтверждение обработки процессом и входящий трафик в эти значения не входят.</p></div>`;
+    <p class="sub">График показывает весь исходящий трафик по этому маршруту. Для обработки nfqws2 правила выбирают только начальные пакеты подходящих соединений.</p>
+    ${!traffic?.out ? '<p class="sub">Ожидаются свежие данные об отправке.</p>' : traffic.bps == null ? '<p class="sub">Для расчёта скорости нужен второй замер.</p>' : ''}
+    <h4>Суммарно с последнего применения правил</h4>
+    <table class="kv"><tr><td>Загружено клиентами WireGuard</td><td>${total(traffic?.in)}</td></tr><tr><td>Отправлено со шлюза в интернет</td><td>${total(traffic?.out)}</td></tr>
+    <tr><td>Совпало с правилом очереди nfqws2 · TCP</td><td>${total(traffic?.tcp)}</td></tr>
+    <tr><td>Совпало с правилом очереди nfqws2 · UDP</td><td>${total(traffic?.udp)}</td></tr></table>
+    <p class="sub">Счётчики очереди показывают, сколько пакетов подошло под правило. Число пакетов, фактически изменённых nfqws2, здесь не измеряется.</p></div>`;
 }
 function olcInstallHtml(status) {
   const time = Math.floor(status.seconds / 60) + ' мин ' + status.seconds % 60 + ' сек';
