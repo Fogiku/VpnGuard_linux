@@ -1,15 +1,15 @@
 {
-  "version": "1.9.85",
-  "source": "0d83c01bb62ba092bcea21344233c1b2b8f5fe23",
+  "version": "1.9.87",
+  "source": "9e0cbdba42bfd2d678877cb2f39fe5d0a3361286",
   "sha256": {
-    "amd64": "543bed7d7428a0f6d2783e37a57f9be2a0861a5adf2dc5a1f630e002aee1da9d",
-    "arm64": "51ce2e81202c9ce2f22c3da40881557896a14f8846514b069ef9eaa326e60e56"
+    "amd64": "b75ed2e0460880dc5852675246dde783355f0b41f838986421c7d9f08cc32d47",
+    "arm64": "69e66c2d76fcd3abcd7cf5cdabb1dd2d709a178cf8d65ddc9ec17d6a645dc0a6"
   },
   "helpers": {
     "guarded_update.py": "6f318ca0f14789d5efcbf6a85b9712c55c240423ba4d5cf2cc760f985ccf43f9",
     "route_guard.py": "bda39fa92512ae004fe671178e02ecd014b64e9edc2b39b1824ecff05550afcf"
   },
   "changes": [
-    "Для графиков трафика zapret2 счётчики приёма и отправки читаются непосредственно при сборе истории. При обновлении правил DNS первый замер использует время создания новых счётчиков."
+    "Раздел «Действия ИИ» показывает входные данные генерации, параметры запроса, ответ Ollama и результат обработки."
   ]
 }
