@@ -73,6 +73,7 @@ func fixCheck(id string) (string, error) {
 	return "", errors.New("проверка не найдена")
 }
 func startDiag() {
+	zapretEpoch.CompareAndSwap(nil, &zapretCounterEpoch{})
 	startNetworkTelemetry()
 	go func() {
 		time.Sleep(4 * time.Second)
@@ -82,9 +83,12 @@ func startDiag() {
 		}
 	}()
 	go func() {
+		var sampler zapretHistorySampler
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
 		for tick := 1; ; tick++ {
-			time.Sleep(5 * time.Second)
-			collectHistory()
+			<-ticker.C
+			collectHistory(&sampler)
 			if tick%6 == 0 {
 				_ = telemetry.flush(time.Now().Unix())
 			}

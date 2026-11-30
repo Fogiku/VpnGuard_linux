@@ -149,8 +149,12 @@ func (s *routeSnapshot) restore() error {
 		exec("ip", append([]string{"-4", "rule", "add"}, args...)...)
 	}
 	script := "table inet vpnguard\ndelete table inet vpnguard\n" + s.nft
+	previousEpoch := zapretEpoch.Swap(nil)
 	if out, code := S.Run(20*time.Second, script, "nft", "-f", "-"); code != 0 {
+		zapretEpoch.Store(previousEpoch)
 		failures = append(failures, "nft: "+out)
+	} else {
+		zapretEpoch.Store(&zapretCounterEpoch{})
 	}
 	if len(failures) > 0 {
 		return fmt.Errorf("откат: %s", strings.Join(failures, "; "))

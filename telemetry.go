@@ -286,7 +286,7 @@ func initTelemetry() {
 	}()
 }
 
-func collectHistory() {
+func collectHistory(sampler *zapretHistorySampler) {
 	values := map[string]float64{}
 	for _, m := range Mods {
 		if !olcVisible(m) {
@@ -301,5 +301,6 @@ func collectHistory() {
 		values["client."+c.IP] = c.Tx
 	}
 	networkHistoryValues(values, time.Now().Unix())
+	sampler.collect(values)
 	telemetry.add(time.Now().Unix(), values)
 }

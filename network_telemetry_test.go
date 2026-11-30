@@ -229,3 +229,27 @@ for port in (443,1443):
 		t.Fatalf("unexpected counts out=%+v udp=%+v tcp=%+v", v.Out, v.UDP, v.TCP)
 	}
 }
+
+func TestZapretHistoryOnTableReplacement(t *testing.T) {
+	start := time.Unix(100, 0)
+	data := func(n uint64) zapretTraffic { return zapretTraffic{In: &packetTotals{Bytes: n}} }
+	s := zapretHistorySampler{}
+	check := func(epoch *zapretCounterEpoch, seconds int, bytes uint64, want float64) {
+		t.Helper()
+		values := map[string]float64{}
+		s.sample(values, epoch, start.Add(time.Duration(seconds)*time.Second), data(bytes))
+		got, ok := values["zapret.in_bps"]
+		if (want >= 0) != ok || ok && got != want {
+			t.Fatalf("got %v, want %v", values, want)
+		}
+	}
+	fresh := &zapretCounterEpoch{start: start}
+	check(fresh, 5, 100, 160)
+	check(fresh, 10, 100, 0)
+	replaced := &zapretCounterEpoch{start: start.Add(13 * time.Second)}
+	check(replaced, 15, 20, 80)
+	restored := &zapretCounterEpoch{}
+	check(restored, 20, 999, -1)
+	check(restored, 25, 1004, 8)
+	check(restored, 55, 1800, -1)
+}

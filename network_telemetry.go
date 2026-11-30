@@ -66,6 +66,58 @@ var networkTelemetry struct {
 	window   qualityWindow
 	Counters ruleCountView
 }
+
+type zapretCounterEpoch struct {
+	start time.Time
+}
+
+var zapretEpoch atomic.Pointer[zapretCounterEpoch]
+
+type zapretHistorySampler struct {
+	epoch   *zapretCounterEpoch
+	at      time.Time
+	traffic zapretTraffic
+}
+
+func (s *zapretHistorySampler) sample(values map[string]float64, epoch *zapretCounterEpoch, now time.Time, traffic zapretTraffic) {
+	at, previous := s.at, s.traffic
+	if epoch != s.epoch && epoch != nil && !epoch.start.IsZero() {
+		at = epoch.start
+		previous = zapretTraffic{In: &packetTotals{}, Out: &packetTotals{}}
+	} else if epoch != s.epoch {
+		at = time.Time{}
+	}
+	s.at, s.traffic, s.epoch = now, traffic, epoch
+	elapsed := now.Sub(at)
+	if at.IsZero() || elapsed < time.Second || elapsed > 20*time.Second {
+		return
+	}
+	store := func(key string, a, b *packetTotals) {
+		if a != nil && b != nil && b.Bytes >= a.Bytes && b.Packets >= a.Packets {
+			values[key] = float64(b.Bytes-a.Bytes) * 8 / elapsed.Seconds()
+		}
+	}
+	store("zapret.in_bps", previous.In, traffic.In)
+	store("zapret.out_bps", previous.Out, traffic.Out)
+}
+
+// Only the history collector calls this; read the small chain independently of DNS compilation.
+func (s *zapretHistorySampler) collect(values map[string]float64) {
+	epoch := zapretEpoch.Load()
+	if epoch == nil {
+		return
+	}
+	out, code := S.Run(2*time.Second, "", "nft", "-j", "list", "chain", "inet", "vpnguard", "zapret")
+	now := time.Now()
+	var traffic zapretTraffic
+	if code != 0 || epoch != zapretEpoch.Load() {
+		return
+	}
+	if _, _, err := parseRuleCounts(out, nil, &traffic); err == nil {
+		s.sample(values, epoch, now, traffic)
+	}
+}
+
 var routeCounterRevision atomic.Uint64
 var pingStats = regexp.MustCompile(`(?m)([0-9]+) packets transmitted, ([0-9]+) (?:packets )?received`)
 var pingSummary = regexp.MustCompile(`(?:rtt|round-trip) min/avg/max/(?:mdev|stddev) = ([0-9.]+)/([0-9.]+)/([0-9.]+)/([0-9.]+)`)
@@ -357,12 +409,6 @@ func networkHistoryValues(values map[string]float64, now int64) {
 	}
 	counts := networkTelemetry.Counters
 	if counts.Revision == routeCounterRevision.Load() && counts.Applied != "" && counts.Error == "" && now-counts.At <= 20 && now >= counts.At {
-		if counts.Zapret.InBps != nil {
-			values["zapret.in_bps"] = *counts.Zapret.InBps
-		}
-		if counts.Zapret.Bps != nil {
-			values["zapret.out_bps"] = *counts.Zapret.Bps
-		}
 		for _, r := range counts.Rows {
 			if r.Packets != nil && r.Bytes != nil {
 				values["rule."+r.Tag+".packets"] = float64(*r.Packets)

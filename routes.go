@@ -498,7 +498,14 @@ func applyLocked(reason string) error {
 			return fmt.Errorf("подготовка дополнительного VPN: ip %v: %s", c, out)
 		}
 	}
+	previousEpoch := zapretEpoch.Swap(nil)
+	resetAt := time.Now()
 	out, code := S.Run(20*time.Second, script, "nft", "-f", "-")
+	if code == 0 {
+		zapretEpoch.Store(&zapretCounterEpoch{start: resetAt})
+	} else {
+		zapretEpoch.Store(previousEpoch)
+	}
 	if code != 0 {
 		Decide("ERROR", "Маршруты: nft отклонил правила (%s) → оставлены прежние. %s", reason, strings.TrimSpace(out))
 		return errors.New("nft: " + strings.TrimSpace(out))
