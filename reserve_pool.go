@@ -96,11 +96,16 @@ func eligiblePoolArgs(args string) bool {
 }
 
 func (m *zapret2) maintainPool(current int) {
-	if Sim || !cfgBool("zapret.reservePool", false) || current < 0 || m.poolBusy || m.poolSetupBusy || m.stopping.Load() || time.Now().Before(m.poolNext) {
+	if Sim || !cfgBool("zapret.reservePool", false) || current < 0 || m.poolBusy || m.poolSetupBusy || m.stopping.Load() || m.compareBusy || !cfgBool("zapret.enabled", true) {
 		return
 	}
 	now := time.Now()
-	if !slices.ContainsFunc(m.strat, func(s zStrategy) bool {
+	d, draftErr := readLatestDraft()
+	fresh := draftErr == nil && d.Original == m.strat[current].Args && d.SHA256+d.Created != m.poolDraftAttempt && !slices.ContainsFunc(m.strat, func(s zStrategy) bool { return s.Args == d.Args })
+	if !fresh && now.Before(m.poolNext) {
+		return
+	}
+	if !fresh && !slices.ContainsFunc(m.strat, func(s zStrategy) bool {
 		return s.FailureSince != 0 && s.Args != m.strat[current].Args && eligiblePoolArgs(s.Args)
 	}) && len(m.poolSlots(current, now)) == reservePoolTarget && len(m.poolSlots(current, now.Add(time.Hour))) == reservePoolTarget {
 		m.poolStatus = "Три резерва подтверждены"
@@ -114,26 +119,30 @@ func (m *zapret2) maintainPool(current int) {
 	if !slices.ContainsFunc(candidates, func(s zStrategy) bool { return s.Args == transportReserve.Args || s.Name == transportReserve.Name }) {
 		candidates = append(candidates, transportReserve)
 	}
-	if d, err := readLatestDraft(); err == nil && d.Original == activeArgs {
+	if draftErr == nil && d.Original == activeArgs {
 		if !slices.ContainsFunc(candidates, func(s zStrategy) bool { return s.Args == d.Args }) {
 			candidates = append(candidates, zStrategy{Name: "ИИ " + d.SHA256[:12], Args: d.Args})
 			pending = d.FailureSince == 0 || d.FailureKey != m.poolKey(d.Args)
 		}
 	}
 	last := slices.IndexFunc(candidates, func(s zStrategy) bool { return draftHash(s.Args) == m.poolCursor })
-	for offset := range len(candidates) {
-		s := candidates[(last+1+offset)%len(candidates)]
-		if s.Args == activeArgs || !eligiblePoolArgs(s.Args) {
-			continue
+	if fresh {
+		candidate = zStrategy{Name: "ИИ " + d.SHA256[:12], Args: d.Args}
+	} else {
+		for offset := range len(candidates) {
+			s := candidates[(last+1+offset)%len(candidates)]
+			if s.Args == activeArgs || !eligiblePoolArgs(s.Args) {
+				continue
+			}
+			if p := s.Proof; p != nil && p.Key == m.poolKey(s.Args) && !p.Checked.After(now) &&
+				((p.Passed && now.Sub(p.Checked) < 23*time.Hour) || (!p.Passed && now.Sub(p.Checked) < min(6*time.Hour, s.failureWindow()))) {
+				continue
+			}
+			candidate = s
+			break
 		}
-		if p := s.Proof; p != nil && p.Key == m.poolKey(s.Args) && !p.Checked.After(now) &&
-			((p.Passed && now.Sub(p.Checked) < 23*time.Hour) || (!p.Passed && now.Sub(p.Checked) < min(6*time.Hour, s.failureWindow()))) {
-			continue
-		}
-		candidate = s
-		break
 	}
-	if !pending && len(m.poolSlots(current, now)) < reservePoolTarget && aiModel() != "" && allow("zapret.poolDraft", 1, time.Hour) {
+	if !fresh && !pending && len(m.poolSlots(current, now)) < reservePoolTarget && aiModel() != "" && !now.Before(m.poolGenerateAfter) {
 		m.poolStatus = "Локальный ИИ готовит новый черновик"
 		m.poolBusy = true
 		base := m.strat[current].Name
@@ -142,26 +151,40 @@ func (m *zapret2) maintainPool(current int) {
 			m.tk.Lock()
 			defer m.tk.Unlock()
 			m.poolBusy = false
-			defer func() { m.poolDraftStatus = m.poolStatus }()
+			m.poolGenerateAfter = time.Now().Add(time.Minute)
+
 			m.poolNext = time.Time{} // Continue testing saved profiles even if the model is unavailable.
 			if err != nil {
 				m.poolStatus = err.Error()
+				m.poolDraftStatus = m.poolStatus
 				return
 			}
 			if d.Status != "draft" {
 				m.poolStatus = "ИИ запросил дополнительные данные"
+				m.poolDraftStatus = m.poolStatus
 				return
 			}
-			m.poolStatus = "Подготовлен кандидат для испытания"
-			m.poolCursor = draftHash(candidates[len(candidates)-1].Args)
+			m.poolDraftStatus = "Подготовлен кандидат для испытания"
+			m.maintainPool(m.index(m.running))
+
 		}()
 		return
 	}
 	if candidate.Args == "" {
+		if !pending && aiModel() != "" && now.Before(m.poolGenerateAfter) {
+			m.poolNext = m.poolGenerateAfter
+		}
 		if aiModel() == "" {
 			m.poolStatus = "Для нового кандидата выберите локальную модель"
 		}
 		return
+	}
+	draftID := ""
+	if draftErr == nil && d.Args == candidate.Args {
+		draftID = d.SHA256 + d.Created
+		m.poolDraftAttempt = draftID
+		m.poolDraftActive = draftID
+		m.poolDraftResult = ""
 	}
 	stored := slices.ContainsFunc(m.strat, func(s zStrategy) bool { return s.Args == candidate.Args })
 	m.poolCursor = draftHash(candidate.Args)
@@ -182,6 +205,13 @@ func (m *zapret2) maintainPool(current int) {
 		defer m.tk.Unlock()
 		m.poolBusy = false
 		m.poolStatus = status
+		if draftID != "" {
+			m.poolDraftActive = ""
+			m.poolDraftResult = status
+			if measured {
+				m.poolNext = time.Now().Add(time.Minute)
+			}
+		}
 		if event != 0 {
 			finishAIEvent(event, status)
 		}
@@ -333,6 +363,15 @@ func (m *zapret2) draftTable() Table {
 		return t
 	}
 	state := "Ожидает испытания"
+	if d.FailureSince != 0 {
+		state = "Последнее испытание не пройдено"
+	}
+	if m.poolDraftAttempt == d.SHA256+d.Created && m.poolDraftResult != "" {
+		state = m.poolDraftResult
+	}
+	if m.poolDraftActive == d.SHA256+d.Created {
+		state = "Испытание выполняется"
+	}
 	if !cfgBool("zapret.reservePool", false) {
 		state = "Автоматическое испытание выключено"
 	}

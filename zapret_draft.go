@@ -271,7 +271,7 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 		return draft, err
 	}
 	if existing[args] {
-		return draft, errors.New("ИИ повторил сохранённый профиль. Новая попытка после часового лимита")
+		return draft, errors.New("ИИ повторил известный профиль. Для автопополнения следующая генерация разрешена через минуту")
 	}
 	for _, p := range draftBaselines() {
 		if p.Args == args {
@@ -285,6 +285,10 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 	draft.Created = time.Now().UTC().Format(time.RFC3339)
 	if err := saveJSON(latestDraftFile, draft); err != nil {
 		return draft, fmt.Errorf("не удалось сохранить черновик: %w", err)
+	}
+	if !Sim && cfgBool("zapret.reservePool", false) && symptom != "reserve_capacity" {
+		m := mod("zapret").(*zapret2)
+		go func() { m.tk.Lock(); defer m.tk.Unlock(); m.maintainPool(m.index(m.running)) }()
 	}
 	return draft, nil
 }

@@ -38,6 +38,10 @@ type zapret2 struct {
 	compareBusy           bool
 	compareNext           time.Time
 	compareStatus         string
+	poolDraftAttempt      string
+	poolDraftResult       string
+	poolDraftActive       string
+	poolGenerateAfter     time.Time
 	poolDraftStatus       string
 	poolCursor            string
 	poolSetupBusy         bool
