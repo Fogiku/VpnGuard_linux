@@ -49,7 +49,8 @@ type zapret2 struct {
 	poolDraftActive       string
 	poolGenerateAfter     time.Time
 	poolDraftStatus       string
-	poolCursor            string
+	poolAdvice            string
+	poolSearchMetrics     string
 	poolSetupBusy         bool
 	poolSetupStatus       string
 	poolBusy              bool
@@ -636,7 +637,7 @@ func (m *zapret2) Fields() []Field {
 	}
 	return []Field{fb("zapret.enabled", "zapret2 включён", "bool", "true", ""),
 		fb("zapret.strategy", "Стратегия", "select", "", "В режиме «авто» агент переподбирает её сам, когда сайты перестают открываться", o...),
-		fb("zapret.reservePool", "Поддерживать три проверенных резерва", "bool", "false", "Проверяет запасные профили в отдельной сети на WAN через DHCP или в сети vpnguard-reserve. Нужны Playwright и Chromium. При нехватке профилей используется локальная модель."),
+		fb("zapret.reservePool", "Поддерживать три проверенных резерва", "bool", "false", "Проверяет запасные профили в отдельной сети на WAN через DHCP или в сети vpnguard-reserve. Нужны Playwright и Chromium. Очередь подбирает разные семейства самостоятельно. Локальная модель может уточнить приоритет."),
 		fb("zapret.reserveDNS", "DNS временной испытательной сети", "text", "", "IPv4-адрес. Пустое поле использует DNS из DHCP. Для заранее созданной сети настройте DNS самой сети."),
 		fb("zapret.reserveVideo", "ID контрольного ролика YouTube", "text", "jNQXAC9IVRw", "11 символов после watch?v=."),
 		fb("zapret.limitWgMSS", "TCP MSS 1200 для HTTPS через WG → zapret", "bool", "false", "Для новых соединений при включённом сохранении маршрута. Ограничивает размер TCP-сегмента в обоих направлениях."),

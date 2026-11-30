@@ -115,71 +115,59 @@ func (m *zapret2) maintainPool(current int) {
 	activeArgs := m.strat[current].Args
 	activeName := m.strat[current].Name
 	var candidate zStrategy
-	pending := false
-	candidates := slices.Clone(m.strat)
-	if !slices.ContainsFunc(candidates, func(s zStrategy) bool { return s.Args == transportReserve.Args || s.Name == transportReserve.Name }) {
-		candidates = append(candidates, transportReserve)
-	}
-	if draftErr == nil && d.Original == activeArgs {
-		if !slices.ContainsFunc(candidates, func(s zStrategy) bool { return s.Args == d.Args }) {
-			candidates = append(candidates, zStrategy{Name: "ИИ " + d.SHA256[:12], Args: d.Args})
-			pending = d.FailureSince == 0 || d.FailureKey != m.poolKey(d.Args)
+	searchKey := m.poolKey(activeArgs)
+	state := loadSearch(searchKey, now)
+	m.poolSearchMetrics = state.summary()
+	queue := m.searchQueue(current, now, state)
+	if draftErr == nil && d.Original == activeArgs && eligiblePoolArgs(d.Args) && reserveFamily(d.Args) != reserveFamily(activeArgs) && (fresh || (d.SHA256+d.Created == m.poolDraftRetry && !m.poolRetryAt.IsZero() && !now.Before(m.poolRetryAt))) {
+		family := reserveFamily(d.Args)
+		duplicate := slices.ContainsFunc(m.poolSlots(current, now), func(i int) bool { return reserveFamily(m.strat[i].Args) == family })
+		if !duplicate && !now.Before(state.Families[family].Next) {
+			candidate = zStrategy{Name: "ИИ " + d.SHA256[:12], Args: d.Args}
+			m.poolRetryAt = time.Time{}
+		} else if fresh {
+			m.poolDraftAttempt = d.SHA256 + d.Created
 		}
 	}
-	last := slices.IndexFunc(candidates, func(s zStrategy) bool { return draftHash(s.Args) == m.poolCursor })
-	if fresh || (draftErr == nil && d.Original == activeArgs && d.SHA256+d.Created == m.poolDraftRetry && !m.poolRetryAt.IsZero() && !now.Before(m.poolRetryAt)) {
-		m.poolRetryAt = time.Time{}
-		candidate = zStrategy{Name: "ИИ " + d.SHA256[:12], Args: d.Args}
-	} else {
-		for offset := range len(candidates) {
-			s := candidates[(last+1+offset)%len(candidates)]
-			if s.Args == activeArgs || !eligiblePoolArgs(s.Args) {
-				continue
+	if candidate.Args == "" && len(queue) > 0 {
+		best := queue[0]
+		for _, q := range queue {
+			if q.renewal == best.renewal && q.failures == best.failures && q.runs == best.runs && q.distance <= best.distance+1 && reserveFamily(q.profile.Args) == m.poolAdvice {
+				best = q
+				break
 			}
-			if p := s.Proof; p != nil && p.Key == m.poolKey(s.Args) && !p.Checked.After(now) &&
-				((p.Passed && now.Sub(p.Checked) < 23*time.Hour) || (!p.Passed && now.Sub(p.Checked) < min(6*time.Hour, s.failureWindow()))) {
-				continue
-			}
-			candidate = s
-			break
 		}
-	}
-	if !fresh && !pending && len(m.poolSlots(current, now)) < reservePoolTarget && aiModel() != "" && !now.Before(m.poolGenerateAfter) {
-		m.poolStatus = "Локальный ИИ готовит новый черновик"
-		m.poolBusy = true
-		base := m.strat[current].Name
-		go func() {
-			d, err := generateZapretDraft(base, "youtube", "reserve_capacity", aiModel(), "http://127.0.0.1:11434/api/chat")
-			m.tk.Lock()
-			defer m.tk.Unlock()
-			m.poolBusy = false
-			m.poolGenerateAfter = time.Now().Add(time.Minute)
-
-			m.poolNext = time.Time{} // Continue testing saved profiles even if the model is unavailable.
-			if err != nil {
-				m.poolStatus = err.Error()
-				m.poolDraftStatus = m.poolStatus
-				return
-			}
-			if d.Status != "draft" {
-				m.poolStatus = "ИИ запросил дополнительные данные"
-				m.poolDraftStatus = m.poolStatus
-				return
-			}
-			m.poolDraftStatus = "Подготовлен кандидат для испытания"
-			m.maintainPool(m.index(m.running))
-
-		}()
-		return
+		candidate = best.profile
 	}
 	if candidate.Args == "" {
-		if !pending && aiModel() != "" && now.Before(m.poolGenerateAfter) {
-			m.poolNext = m.poolGenerateAfter
-		}
-		if aiModel() == "" {
-			m.poolStatus = "Для нового кандидата выберите локальную модель"
-		}
+		m.poolStatus = "Очередь ожидает перепроверки ранее испытанных семейств"
 		return
+	}
+	model := aiModel()
+	if model != "" && !strings.HasSuffix(strings.ToLower(model), ":cloud") && !strings.HasSuffix(strings.ToLower(model), "-cloud") && len(queue) > 2 && !now.Before(m.poolGenerateAfter) {
+		m.poolGenerateAfter = now.Add(15 * time.Minute)
+		var names []string
+		for _, q := range queue {
+			if q.profile.Args != candidate.Args {
+				names = append(names, reserveFamily(q.profile.Args))
+			}
+			if len(names) == 8 {
+				break
+			}
+		}
+		history := learnedProfiles(m.poolKey(""))
+		go func() {
+			if !draftRequest.TryLock() {
+				return
+			}
+			defer draftRequest.Unlock()
+			family, err := adviseReserve(model, names, history)
+			m.tk.Lock()
+			defer m.tk.Unlock()
+			if err == nil && !m.stopping.Load() && m.poolKey(activeArgs) == searchKey {
+				m.poolAdvice = family
+			}
+		}()
 	}
 	draftID := ""
 	if draftErr == nil && d.Args == candidate.Args {
@@ -189,7 +177,7 @@ func (m *zapret2) maintainPool(current int) {
 		m.poolDraftResult = ""
 	}
 	stored := slices.ContainsFunc(m.strat, func(s zStrategy) bool { return s.Args == candidate.Args })
-	m.poolCursor = draftHash(candidate.Args)
+
 	key := m.poolKey(candidate.Args)
 	video := cfg("zapret.reserveVideo", "jNQXAC9IVRw")
 	targets := m.targets()
@@ -220,6 +208,9 @@ func (m *zapret2) maintainPool(current int) {
 		if !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) || m.running != "" && m.running != activeName {
 			return
 		}
+		state.record(reserveFamily(candidate.Args), passed, measured, time.Now())
+		m.poolSearchMetrics = state.summary()
+		m.poolNext = time.Now().Add(time.Minute)
 		if !measured {
 			if draftID != "" && m.poolDraftRetry != draftID {
 				m.poolDraftRetry = draftID
@@ -366,7 +357,7 @@ func (m *zapret2) poolNote(current int) string {
 	if !m.poolBusy && m.poolNext.After(time.Now()) && len(m.poolSlots(current, time.Now())) < reservePoolTarget {
 		wait = "Следующая попытка не раньше " + m.poolNext.UTC().Format("15:04:05 UTC") + "."
 	}
-	return strings.TrimSpace(fmt.Sprintf("Подтверждено резервов: %d из 3. %s %s %s", len(m.poolSlots(current, time.Now())), m.poolStatus, wait, m.poolSetupStatus))
+	return strings.TrimSpace(fmt.Sprintf("Подтверждено резервов: %d из 3. %s %s %s %s", len(m.poolSlots(current, time.Now())), m.poolStatus, wait, m.poolSearchMetrics, m.poolSetupStatus))
 }
 
 func (m *zapret2) installReserveBrowser() (string, error) {
