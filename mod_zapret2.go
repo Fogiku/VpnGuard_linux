@@ -28,7 +28,13 @@ type zStrategy struct {
 	Proof            *reserveProof `json:",omitempty"`
 	Qualified        bool          `json:",omitempty"`
 }
+type checkProgress struct {
+	Label       string
+	Done, Total int
+}
+
 type zapret2 struct {
+	progress              map[string]checkProgress
 	compareBusy           bool
 	compareNext           time.Time
 	compareStatus         string
@@ -173,6 +179,31 @@ func (m *zapret2) drainProbe() {
 	m.probeMu.Unlock()
 }
 
+func (m *zapret2) setProgress(kind, label string, done, total int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if label == "" {
+		delete(m.progress, kind)
+		return
+	}
+	if m.progress == nil {
+		m.progress = make(map[string]checkProgress)
+	}
+	m.progress[kind] = checkProgress{label, done, total}
+}
+
+func (m *zapret2) progressSnapshot() []checkProgress {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var result []checkProgress
+	for _, kind := range []string{"compare", "reserve", "sites"} {
+		if p, ok := m.progress[kind]; ok {
+			result = append(result, p)
+		}
+	}
+	return result
+}
+
 func (m *zapret2) check() (result siteCheck) {
 	m.probeMu.Lock()
 	defer m.probeMu.Unlock()
@@ -196,6 +227,8 @@ func (m *zapret2) check() (result siteCheck) {
 	}()
 	targets := m.targets()
 	result.total = len(targets)
+	m.setProgress("sites", "Проверка сайтов · "+m.running, 0, len(targets))
+	defer m.setProgress("sites", "", 0, 0)
 	if len(targets) == 0 {
 		result.setupError = "Список целей пуст"
 		return
@@ -249,6 +282,11 @@ func (m *zapret2) check() (result siteCheck) {
 			var detail string
 			rows[i], detail, passed[i] = m.checkTarget(address, target)
 			report[i] = reportTarget(target, i) + " | " + detail
+			m.mu.Lock()
+			p := m.progress["sites"]
+			p.Done++
+			m.progress["sites"] = p
+			m.mu.Unlock()
 		}(i, target)
 	}
 	probes.Wait()

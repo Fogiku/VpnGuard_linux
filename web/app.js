@@ -357,7 +357,7 @@ function strategyReport(table, name) {
     ${section('История проверок', ['Время UTC', 'Результат'], report?.History, 'Проверок ещё не было.')}</details>`;
 }
 function strategyCards(t, ti) {
-  return `<div class="strategy-list">${t.rows.map(([name, args, last, state, proof]) => {
+  return `<div id="zapret-progress"></div><div class="strategy-list">${t.rows.map(([name, args, last, state, proof]) => {
     const actions = (t.actions || []).map((a, i) => `<button type="button" class="sq${a.danger ? ' bad' : ''}" data-ta="${ti}:${i}" data-row="${esc(name)}">${esc(a.title)}</button>`).join('');
     return `<article class="strategy-card${state === 'запущена' ? ' running' : ''}">
       <header><strong>${esc(name)}</strong><span>${esc(state)}</span></header>
@@ -933,3 +933,18 @@ async function pollResources() {
   finally { clearTimeout(timer); setTimeout(pollResources, 3000); }
 }
 pollResources();
+
+let pollingStrategyProgress = false;
+async function refreshStrategyProgress() {
+  if (PAGE !== 'zapret' || !$('zapret-progress') || pollingStrategyProgress) return;
+  pollingStrategyProgress = true;
+  try {
+    const checks = await get('zapret-progress');
+    const box = $('zapret-progress');
+    if (box) box.innerHTML = (checks || []).map(p =>
+      `<label class="strategy-progress">${esc(p.Label)}${p.Total ? ' · ' + p.Done + ' из ' + p.Total : ''}
+      <progress ${p.Total ? `value="${Number(p.Done)}" max="${Number(p.Total)}"` : ''}></progress></label>`).join('');
+  } catch { const box = $('zapret-progress'); if (box) box.textContent = ''; }
+  finally { pollingStrategyProgress = false; }
+}
+setInterval(refreshStrategyProgress, 1000);

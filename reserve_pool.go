@@ -117,7 +117,7 @@ func (m *zapret2) maintainPool(current int) {
 	if d, err := readLatestDraft(); err == nil && d.Original == activeArgs {
 		if !slices.ContainsFunc(candidates, func(s zStrategy) bool { return s.Args == d.Args }) {
 			candidates = append(candidates, zStrategy{Name: "ИИ " + d.SHA256[:12], Args: d.Args})
-			pending = true
+			pending = d.FailureSince == 0 || d.FailureKey != m.poolKey(d.Args)
 		}
 	}
 	last := slices.IndexFunc(candidates, func(s zStrategy) bool { return draftHash(s.Args) == m.poolCursor })
@@ -170,7 +170,9 @@ func (m *zapret2) maintainPool(current int) {
 	targets := m.targets()
 	m.poolBusy = true
 	m.poolStatus = "Проверяется " + candidate.Name
+	m.setProgress("reserve", "Испытание резерва · "+candidate.Name, 0, 0)
 	go func() {
+		defer m.setProgress("reserve", "", 0, 0)
 		passed, measured, status := runReserveProbe(candidate.Args, targets, video)
 		m.tk.Lock()
 		defer m.tk.Unlock()

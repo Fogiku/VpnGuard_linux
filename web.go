@@ -255,6 +255,9 @@ func startWeb(listen string) error {
 		}
 		return m.locationAction()
 	})
+	api("zapret-progress", false, func(_ map[string]json.RawMessage) (any, error) {
+		return mod("zapret").(*zapret2).progressSnapshot(), nil
+	})
 	api("state", false, func(body map[string]json.RawMessage) (any, error) {
 		state := buildState()
 		state["clientIP"] = str(body, "_remoteIP")

@@ -204,6 +204,10 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 				existing[profile.Args] = true
 			}
 		}
+		if last, err := readLatestDraft(); err == nil && last.FailureSince > 0 && last.FailureKey == (&zapret2{}).poolKey(last.Args) && !existing[last.Args] {
+			used = append(used, last.Args)
+			existing[last.Args] = true
+		}
 		context["existing_profiles_to_exclude"] = used
 	}
 	experience := learnedProfiles((&zapret2{}).poolKey(""))

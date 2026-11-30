@@ -24,6 +24,7 @@ func (m *zapret2) startComparison(request string) {
 	m.compareBusy = true
 	m.compareStatus = "Начато сравнение в испытательной сети"
 	go func() {
+		defer m.setProgress("compare", "", 0, 0)
 		defer func() { m.tk.Lock(); m.compareBusy = false; m.tk.Unlock() }()
 		valid := func() bool {
 			return !m.stopping.Load() && cfgBool("zapret.enabled", true) && cfg("zapret.strategy", "") == "" && cfg("zapret.compareRequest", "") == request && m.running == original && key == m.poolKey("")
@@ -42,6 +43,11 @@ func (m *zapret2) startComparison(request string) {
 				}
 			}
 			p := profiles[idx]
+			if confirm {
+				m.setProgress("compare", "Подтверждение результата · "+p.Name, 0, 0)
+			} else {
+				m.setProgress("compare", "Сравнение стратегий · "+p.Name, round, len(profiles))
+			}
 			m.tk.Lock()
 			if !valid() {
 				m.tk.Unlock()
