@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -34,7 +35,7 @@ func loadSearch(key string, now time.Time) reserveSearchState {
 }
 
 func (s reserveSearchState) summary() string {
-	text := fmt.Sprintf("Очередь: испытаний %d, повторных %d.", s.Attempts, s.Repeats)
+	text := fmt.Sprintf("Завершено попыток: %d, из них повторных: %d.", s.Attempts, s.Repeats)
 	if !s.FirstReserve.IsZero() {
 		text += fmt.Sprintf(" Первый подтверждённый резерв через %s.", s.FirstReserve.Sub(s.Started).Round(time.Second))
 	}
@@ -181,7 +182,11 @@ func adviseReserve(model string, names []string, experience []learnedProfile) (s
 	client := http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Post("http://127.0.0.1:11434/api/chat", "application/json", bytes.NewReader(payload))
 	if err != nil {
-		finishAIEvent(id, "Совет недоступен")
+		message := "Нет соединения с Ollama"
+		if os.IsTimeout(err) {
+			message = "Истекло время ожидания совета Ollama (5 минут)"
+		}
+		finishAIEvent(id, message)
 		return "", err
 	}
 	defer resp.Body.Close()

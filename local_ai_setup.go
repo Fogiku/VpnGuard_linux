@@ -48,7 +48,21 @@ func aiSetupTable() Table {
 	} else {
 		last = at.UTC().Format(time.RFC3339) + " · " + last
 	}
-	return Table{Title: "Локальный ИИ", Cols: []string{"Выбранная модель", "Установка", "Генерация сейчас", "Последний результат (UTC)"}, Rows: [][]string{{model, state, generation, last}}}
+	for _, entry := range aiEntries() {
+		if entry.Trigger != "Приоритет очереди" {
+			continue
+		}
+		if entry.Finished == "" {
+			generation = "Оценка приоритета очереди · " + entry.Model
+			continue
+		}
+		finished, err := time.Parse(time.RFC3339, entry.Finished)
+		if err == nil && (at.IsZero() || finished.After(at)) {
+			at = finished
+			last = entry.Finished + " · Приоритет очереди · " + entry.State
+		}
+	}
+	return Table{Title: "Локальный ИИ", Cols: []string{"Выбранная модель", "Установка", "Запрос к модели сейчас", "Последний результат (UTC)"}, Rows: [][]string{{model, state, generation, last}}}
 }
 
 func setupLocalAI(model string) (string, error) {
