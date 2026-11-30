@@ -366,8 +366,19 @@ function strategyCards(t, ti) {
       ${strategyReport(t, name)}<div class="strategy-actions">${actions}</div></article>`;
   }).join('')}</div>`;
 }
+let flowClient = "";
 function blockHtml(t, ti) {
   let tools = '';
+  if (t.id === 'client-ipv4-flows') {
+    const all = t.rows || [];
+    const client = r => r[2].split(':')[0];
+    const clients = new Set(all.map(client));
+    if (flowClient) clients.add(flowClient);
+    const rows = flowClient ? all.filter(r => client(r) === flowClient) : all;
+    tools = `<label>IPv4 устройства <select data-flow-client><option value="">Все устройства</option>${[...clients].sort().map(ip => `<option value="${esc(ip)}" ${ip === flowClient ? 'selected' : ''}>${esc(ip)}</option>`).join('')}</select></label><p class="sub">Потоков в снимке: ${rows.length} · Unknown: ${rows.filter(r => r[11] === 'Unknown').length}</p>`;
+    const order = [11,12,13,1,2,3,5,8,9,10,0,4,6,7];
+    t = {...t, cols:order.map(i => t.cols[i]), rows:rows.map(r => order.map(i => r[i])), empty:flowClient ? 'В текущем снимке нет потоков этого устройства.' : t.empty};
+  }
   if (t.id === 'meduza-probe-history') {
     tools = `<div class="row"><label><input type="checkbox" data-probe-filter ${probeProblemsOnly ? 'checked' : ''}> Только с ошибками</label><button type="button" data-probe-csv="${ti}">Скачать CSV</button></div>`;
     t = {...t, rows: visibleProbeRows(t), empty: probeProblemsOnly ? 'Серий с ошибками нет.' : t.empty};
@@ -389,6 +400,7 @@ function fieldsHtml(m, pre, title) {
 // кнопки, таблицы, копирование, скачивание и поля модуля внутри root (страница модуля или его блок на другой странице)
 function bindModule(m, root, pre) {
   root = root || $('page'); pre = pre || 'mf';
+  root.querySelectorAll('[data-flow-client]').forEach(el => { el.onchange = () => { flowClient = el.value; LASTKEY = ""; el.blur(); render(); }; });
   root.querySelectorAll('[data-probe-filter]').forEach(el => { el.onchange = () => { probeProblemsOnly = el.checked; pModule(); }; });
   root.querySelectorAll('[data-probe-csv]').forEach(el => { el.onclick = () => {
     const url = URL.createObjectURL(new Blob([probeCsv(m.tables[Number(el.dataset.probeCsv)])], {type:'text/csv;charset=utf-8'}));

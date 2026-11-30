@@ -54,7 +54,7 @@ func (m *flowModule) Color() string         { return "#49b8e8" }
 func (m *flowModule) Aux() bool             { return true }
 func (m *flowModule) Period() time.Duration { return 15 * time.Second }
 func (m *flowModule) Fields() []Field {
-	return []Field{{Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: "Чтение conntrack IPv4 раз в 15 секунд, до 512 записей. Адреса хранятся только в памяти. Распознавание nDPI включается отдельно."}, {Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: "Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до 512 поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям."}, {Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP на WG-Server и для внешних соединений клиентов LAN, закреплённых за zapret. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."}}
+	return []Field{{Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: "Чтение conntrack IPv4 раз в 15 секунд, до 512 записей. Адреса хранятся только в памяти. Распознавание nDPI включается отдельно."}, {Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: "Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до 512 поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям."}, {Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP на WG-Server и для внешних соединений клиентов LAN независимо от выбранного выхода. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."}}
 }
 func (m *flowModule) Set(k, v string) error {
 	if k != "flows.enabled" && k != "flows.eventsEnabled" && k != "flows.dpiEnabled" {
@@ -80,7 +80,7 @@ func (m *flowModule) nextLAN() []string {
 	seen := map[string]bool{}
 	for _, row := range m.rows {
 		ip, err := netip.ParseAddr(row.Source)
-		if err != nil || !ip.Is4() || !ip.IsPrivate() || row.Mark>>16&255 != 19 || strings.HasPrefix(row.Source, wgMod.subnet()+".") || seen[row.Source] {
+		if err != nil || !ip.Is4() || !ip.IsPrivate() || strings.HasPrefix(row.Source, wgMod.subnet()+".") || seen[row.Source] {
 			continue
 		}
 		seen[row.Source] = true
@@ -234,13 +234,19 @@ func (m *flowModule) Tables() []Table {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	labels := m.snapshotLabels()
+	hints := flowDNSHints(routingDNS, time.Now())
 	rows := [][]string{}
 	fixedResources := legacyRouteResources()
 	for i, r := range m.rows {
 		id := "нет ID"
+		source := "—"
 		app, observedAt := "Нет привязки", "—"
 		if r.ConntrackID != nil {
 			if observation, ok := labels[dpiKey(r)]; ok {
+				source = "LAN · " + observation.Source
+				if observation.Source == wgMod.iface() {
+					source = "WG · " + observation.Source
+				}
 				app = observation.Flow.Application
 				observedAt = observation.Last.Format(time.RFC3339Nano)
 			}
@@ -250,9 +256,10 @@ func (m *flowModule) Tables() []Table {
 		if r.ConntrackID != nil && m.unanswered[dpiKey(r)] {
 			signal = "Нет ответа в двух снимках"
 		}
-		rows = append(rows, []string{strconv.Itoa(i), r.Protocol, fmt.Sprintf("%s:%d", r.Source, r.SourcePort), fmt.Sprintf("%s:%d", r.Destination, r.DestinationPort), fmt.Sprintf("0x%08x", r.Mark), app, id, strconv.Itoa(int(r.Zone)), observedAt, flowPinLabel(r.Mark, fixedResources), signal})
+		service, basis := flowApplication(app, hints[r.Destination])
+		rows = append(rows, []string{strconv.Itoa(i), r.Protocol, fmt.Sprintf("%s:%d", r.Source, r.SourcePort), fmt.Sprintf("%s:%d", r.Destination, r.DestinationPort), fmt.Sprintf("0x%08x", r.Mark), app, id, strconv.Itoa(int(r.Zone)), observedAt, flowPinLabel(r.Mark, fixedResources), signal, service, basis, source})
 	}
-	note := "Метка nDPI относится к последней выборке и подтверждённому поколению conntrack. Unknown означает, что nDPI обработал поток и вернул Unknown. Для привязки включите наблюдение жизненного цикла и сбор nDPI. Маршруты не изменяются."
+	note := "DNS-подсказка использует активные записи кэша шлюза. Общий IP может обслуживать разные сервисы. nDPI 4.2 не сообщает вероятность в процентах. Метка nDPI относится к последней выборке и подтверждённому поколению conntrack. Unknown означает, что nDPI обработал поток и вернул Unknown. Для привязки включите наблюдение жизненного цикла и сбор nDPI. Маршруты не изменяются."
 	if !m.at.IsZero() {
 		note += " Снимок: " + m.at.Format(time.RFC3339)
 	}
@@ -263,7 +270,7 @@ func (m *flowModule) Tables() []Table {
 			note += " Нет свежих данных подписки на события."
 		}
 	}
-	tables := []Table{{Title: "Соединения IPv4", Cols: []string{"ID", "Протокол", "Источник", "Назначение", "ct mark", "Метка nDPI", "Conntrack ID", "Zone", "Наблюдение nDPI", "Закрепление (биты 16–23)", "Наблюдение zapret"}, Rows: rows, Empty: "Нет снимка", Note: note + " Для дополнительных выходов показан код закрепления. Фактический интерфейс пакета проверяется отдельно. Conntrack ID может повторно использоваться; он не доказывает непрерывность соединения между снимками."}}
+	tables := []Table{{ID: "client-ipv4-flows", Title: "Соединения IPv4", Cols: []string{"ID", "Протокол", "Источник", "Назначение", "ct mark", "Метка nDPI", "Conntrack ID", "Zone", "Наблюдение nDPI", "Закрепление (биты 16–23)", "Наблюдение zapret", "Приложение", "Основание оценки", "Интерфейс выборки"}, Rows: rows, Empty: "Нет снимка", Note: note + " Для дополнительных выходов показан код закрепления. Фактический интерфейс пакета проверяется отдельно. Conntrack ID может повторно использоваться; он не доказывает непрерывность соединения между снимками."}}
 	if m.dpi != nil {
 		tables = append(tables, *m.dpi, dpiHistoryTable(m.dpiHistory))
 	}

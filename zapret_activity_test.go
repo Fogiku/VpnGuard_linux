@@ -9,7 +9,7 @@ func TestLANSelectionRotatesWithoutSelectingWG(t *testing.T) {
 	setup(t)
 	m := flowModule{at: time.Now()}
 	for _, ip := range []string{"10.253.0.2", "192.168.1.4", "192.168.1.5", "203.0.113.2"} {
-		m.rows = append(m.rows, flowRow{Source: ip, Mark: 19 << 16})
+		m.rows = append(m.rows, flowRow{Source: ip})
 	}
 	for _, want := range []string{"", "192.168.1.4", "", "192.168.1.5", "", "192.168.1.4"} {
 		result := m.nextLAN()
