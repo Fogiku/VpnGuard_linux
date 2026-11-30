@@ -1,15 +1,15 @@
 {
-  "version": "1.9.96",
-  "source": "13ef5d3bb36c96536fdcf6c0da53c8e4c6a27366",
+  "version": "1.9.97",
+  "source": "8f2e515883f14e21c3368a9eca6d1733be53c886",
   "sha256": {
-    "amd64": "99b51260eaf808396e2f014223a03410418bb34d915f233b6b929cf8dff76692",
-    "arm64": "af28b550fa94d926f985c990c6cd25fddd339bd9e9a14963ae169d3e4b6a59e4"
+    "amd64": "418b7c85c7e44b9edf38ff5161a401abbf982290b83ed7b3cba3d66cec7cde11",
+    "arm64": "72ea38f61e52b4fac6ef51a5e9b9d18b3cc271b5624e00fd68842de11c9e2225"
   },
   "helpers": {
     "guarded_update.py": "6f318ca0f14789d5efcbf6a85b9712c55c240423ba4d5cf2cc760f985ccf43f9",
     "route_guard.py": "bda39fa92512ae004fe671178e02ecd014b64e9edc2b39b1824ecff05550afcf"
   },
   "changes": [
-    "В блоке трафика zapret2 уточнены направления загрузки и отправки, а также назначение счётчиков очереди nfqws2."
+    "Поиск резервов испытывает четыре дополнительных профиля с TLS fakeddisorder. Для допуска действуют те же проверки сайтов, воспроизведения YouTube и Discord."
   ]
 }
