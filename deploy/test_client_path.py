@@ -99,7 +99,7 @@ class PathObservationTests(unittest.TestCase):
                 run(*ns, "ip", "link", "set", peer, "up")
                 run(*ns, "ip", "route", "add", "default", "via", f"10.78.{n}.1")
             Path("/proc/sys/net/ipv4/ip_forward").write_text("1")
-            session_path.nft("-f", "-", script="table inet vg_ct_test { chain fw { type filter hook forward priority 0; ct state established counter; } }")
+            session_path.nft("-f", "-", script="add table inet vg_ct_test\nadd chain inet vg_ct_test fw { type filter hook forward priority 0; }\nadd rule inet vg_ct_test fw ct state established counter\n")
             echo = ("import socket; s=socket.socket(2,2); s.bind(('10.78.2.2',45000)); "
                     "print('ready',flush=True)\nwhile True:\n data,addr=s.recvfrom(64);s.sendto(data,addr)")
             server = subprocess.Popen(["nsenter","-t",str(namespaces[1].pid),"-n",sys.executable,"-c",echo], stdout=subprocess.PIPE)
