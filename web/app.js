@@ -376,6 +376,12 @@ function blockHtml(t, ti) {
     if (flowClient) clients.add(flowClient);
     const rows = flowClient ? all.filter(r => client(r) === flowClient) : all;
     tools = `<label>IPv4 устройства <select data-flow-client><option value="">Все устройства</option>${[...clients].sort().map(ip => `<option value="${esc(ip)}" ${ip === flowClient ? 'selected' : ''}>${esc(ip)}</option>`).join('')}</select></label><p class="sub">Потоков в снимке: ${rows.length} · Unknown: ${rows.filter(r => r[11] === 'Unknown').length}</p>`;
+    const measurable = rows.filter(r => /^\d+$/.test(r[6]));
+    if (measurable.length) tools += `<form data-session-check><div class="row"><label>Соединение <select name="flow">${measurable.map(r => {
+      const [source,sp]=r[2].split(':'), [destination,dp]=r[3].split(':');
+      const flow={source,destination,sourcePort:+sp,destinationPort:+dp,protocol:r[1],conntrackId:+r[6],zone:+r[7]};
+      return `<option value="${esc(JSON.stringify(flow))}">${esc(r[11])} · ${esc(r[1])} · ${esc(r[2])} → ${esc(r[3])}</option>`;
+    }).join('')}</select></label><label>Сценарий <select name="scenario"><option value="voice">Двусторонний голос</option><option value="game">Игровая сессия</option></select></label><button>Проверить сеанс · 30 с</button></div></form>`;
     const order = [11,12,13,1,2,3,5,8,9,10,0,4,6,7];
     t = {...t, cols:order.map(i => t.cols[i]), rows:rows.map(r => order.map(i => r[i])), empty:flowClient ? 'В текущем снимке нет потоков этого устройства.' : t.empty};
   }
@@ -400,6 +406,7 @@ function fieldsHtml(m, pre, title) {
 // кнопки, таблицы, копирование, скачивание и поля модуля внутри root (страница модуля или его блок на другой странице)
 function bindModule(m, root, pre) {
   root = root || $('page'); pre = pre || 'mf';
+  root.querySelectorAll('[data-session-check]').forEach(form => form.onsubmit = ev => {ev.preventDefault(); checkClientSession(JSON.parse(form.elements.flow.value),form.elements.scenario.value);});
   root.querySelectorAll('[data-flow-client]').forEach(el => { el.onchange = () => { flowClient = el.value; LASTKEY = ""; el.blur(); render(); }; });
   root.querySelectorAll('[data-probe-filter]').forEach(el => { el.onchange = () => { probeProblemsOnly = el.checked; pModule(); }; });
   root.querySelectorAll('[data-probe-csv]').forEach(el => { el.onclick = () => {
@@ -1020,4 +1027,28 @@ async function pAIJournal() {
       <div class="sec">История действий</div><p class="sub">Последние 32 события с запуска агента. Время UTC.</p><div class="strategy-list">${entries.join('') || 'Обращений пока не было.'}</div>`);
   } catch (e) { if (PAGE === 'ai') setHtml(`<div class="card">${esc(e.message)}</div>`); }
   finally { loadingAIJournal = false; }
+}
+
+async function checkClientSession(flow, scenario) {
+  const voice = scenario === 'voice';
+  modal(`<h3>${voice ? 'Проверка двустороннего голоса' : 'Проверка игровой сессии'}</h3><p>${voice ? 'Говорите по очереди с собеседником во время измерения.' : 'Оставайтесь в матче и выполняйте действия во время измерения.'}</p><p id="session-result" role="status">Измеряются пакеты выбранного соединения…</p>`);
+  const el = $('session-result');
+  const report = await post('session-path',{flow,scenario},true);
+  if (!el.isConnected) return;
+  if (!report) {el.textContent = $('toast').textContent;return;}
+  const samples = report.measurement.samples;
+  const lines = ['original','reply'].map(direction => {
+    const totals = new Map();
+    for (const sample of samples) for (const path of sample.paths) if (path.direction === direction)
+      totals.set(path.interface,(totals.get(path.interface)||0)+path.packets);
+    return (direction === 'original' ? 'Выход к серверу' : 'Ответы от сервера') + ' · ' + ([...totals].map(([iface,n]) => iface+' ('+n+' пак.)').join(', ') || 'пакетов не наблюдалось');
+  });
+  const choices = voice ? [['heardPeer','Я слышал собеседника'],['peerHeard','Собеседник слышал меня']] : [['connected','Соединение с матчем сохранялось'],['responsive','Игра отвечала на действия']];
+  el.innerHTML = lines.map(esc).join('<br>') + '<br>Интервалов с обменом в обе стороны: ' + samples.filter(s=>['original','reply'].every(d=>s.paths.some(p=>p.direction===d))).length + ' из '+samples.length;
+  el.insertAdjacentHTML('afterend', choices.map(([id,label])=>`<label class="field">${label}<select id="sess-${id}"><option value="unknown">Не проверено</option><option value="yes">Да</option><option value="no">Нет</option></select></label>`).join('')+'<button id="session-download">Скачать результат</button>');
+  $('session-download').onclick=()=>{
+    report.clientObservation=Object.fromEntries(choices.map(([id])=>[id,$('sess-'+id).value]));
+    const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
+    const a=document.createElement('a');a.href=url;a.download='vpnguard-'+scenario+'-session.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);
+  };
 }

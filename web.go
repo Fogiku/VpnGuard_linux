@@ -322,6 +322,13 @@ func startWeb(listen string) error {
 		}
 		return mod("zapret").(*zapret2).admitReserve(r)
 	})
+	api("session-path", true, func(b map[string]json.RawMessage) (any, error) {
+		var flow flowRow
+		if err := json.Unmarshal(b["flow"], &flow); err != nil {
+			return nil, err
+		}
+		return measureSession(flow, str(b, "scenario"))
+	})
 	api("video-path/time", false, func(map[string]json.RawMessage) (any, error) {
 		return time.Now().UTC(), nil
 	})

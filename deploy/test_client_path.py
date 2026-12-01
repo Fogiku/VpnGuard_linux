@@ -57,6 +57,20 @@ class PathObservationTests(unittest.TestCase):
             self.assertEqual(correlate({'status': status}, table, table)['correlation'], status)
 
     @unittest.skipUnless(os.getenv("VPNGUARD_PATH_NETNS") == "1", "requires disposable Linux netns")
+    def test_selected_session_rules(self):
+        import session_path
+        self.assertNotEqual(os.readlink("/proc/self/ns/net"), os.readlink("/proc/1/ns/net"))
+        flow = dict(source="192.0.2.2", destination="198.51.100.1", zone=0,
+                    sourcePort=50004, destinationPort=50005, conntrackId=10)
+        before = session_path.nft("list", "tables")
+        with mock.patch.object(session_path.time, "sleep"):
+            for protocol in ("udp", "tcp"):
+                report = session_path.run(dict(flow, protocol=protocol))
+                self.assertEqual(len(report["samples"]), 6)
+                self.assertTrue(all(not s["paths"] for s in report["samples"]))
+        self.assertEqual(before, session_path.nft("list", "tables"))
+
+    @unittest.skipUnless(os.getenv("VPNGUARD_PATH_NETNS") == "1", "requires disposable Linux netns")
     def test_live_socket(self):
         if os.readlink("/proc/self/ns/net") == os.readlink("/proc/1/ns/net"):
             self.fail("run in a separate network namespace")
