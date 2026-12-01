@@ -71,8 +71,11 @@ func (s *reserveSearchState) record(family string, passed, measured bool, now ti
 // These profiles test independent TLS choices for the video CDN and other sites.
 func serviceReserveCatalog() []zStrategy {
 	var profiles []zStrategy
-	for _, video := range []string{"fakeddisorder", "multisplit", "hostfakesplit"} {
+	for _, video := range []string{"fakedsplit", "fakeddisorder", "multisplit", "hostfakesplit"} {
 		for _, other := range []string{"fakedsplit", "fake"} {
+			if video == other {
+				continue
+			}
 			base := strings.TrimSuffix(zapretBaseArgs, " --payload=tls_client_hello")
 			args := base + " --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=tls_client_hello " + zapretStepArgs[video] +
 				" --new --filter-tcp=443 --payload=tls_client_hello " + zapretStepArgs[other] + " " + quicStepArgs
