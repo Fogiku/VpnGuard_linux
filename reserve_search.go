@@ -114,13 +114,20 @@ func searchCatalog(saved []zStrategy) []zStrategy {
 
 // Match a service-specific profile to a previous trial while changing one arm.
 func controlledTrial(candidate string, trials []strategyObservation) bool {
+	return previousFailure(candidate, trials) != ""
+}
+
+func previousFailure(candidate string, trials []strategyObservation) string {
 	video, other, ok := strings.Cut(strings.TrimPrefix(candidate, "Видео CDN · "), " / остальной TLS · ")
-	if !ok {
-		return false
-	}
 	for i := len(trials) - 1; i >= 0; i-- {
 		t := trials[i]
-		if t.Test != "reserve_browser_90s" || t.Passed == t.Total {
+		if t.Test != "reserve_browser_90s" {
+			continue
+		}
+		if t.Steps == candidate {
+			return t.Focus
+		}
+		if !ok || t.Passed == t.Total {
 			continue
 		}
 		v, o, split := strings.Cut(strings.TrimPrefix(t.Steps, "Видео CDN · "), " / остальной TLS · ")
@@ -134,10 +141,10 @@ func controlledTrial(candidate string, trials []strategyObservation) bool {
 		}
 		if (t.Focus == "video" && other == o && video != v) ||
 			(t.Focus == "discord" && video == v && other != o) {
-			return true
+			return t.Focus
 		}
 	}
-	return false
+	return ""
 }
 
 type searchChoice struct {

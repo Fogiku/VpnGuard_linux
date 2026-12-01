@@ -314,6 +314,10 @@ func isolatedProbe(args string, targets []string, video string, compare bool, ba
 	}
 	if len(baseline) == 1 && eligiblePoolArgs(baseline[0]) {
 		job["baseline"] = strings.Fields(baseline[0])
+		var history strategyExperience
+		if loadJSON(experienceFile, &history) && history.Key == (&zapret2{}).poolKey("") {
+			job["focus"] = previousFailure(strategySteps(args), history.Trials)
+		}
 	}
 	command := "ip"
 	cmdArgs := []string{"netns", "exec", "vpnguard-reserve", "unshare", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reservePoolWorker}

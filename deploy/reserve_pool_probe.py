@@ -120,6 +120,21 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     raise ValueError('нет подтверждения владения испытательной очередью')
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
+                    screen = job.get('screen')
+                    if screen in ('discord', 'video'):
+                        progress(job, phase + ' · короткая проверка ' + screen)
+                        target = ['--discord'] if screen == 'discord' else ['--video-id', job['video']]
+                        run = client([python, '-', *target, '--control', 'https://example.com', '--path-label',
+                                      'reserve', '--runs', '1', '--browser-sandbox'], job['browserProbe'], 75)
+                        after = queue(proc.pid)
+                        if run.returncode or not after or after[:2] != initial[:2] or after[2] == initial[2]:
+                            return result(False, False, 'Короткая проверка: нет подтверждённого измерения')
+                        sample, = json.loads(run.stdout)['samples']
+                        if not 200 <= (sample.get('control_http') or 0) < 300:
+                            return result(False, False, 'Короткая проверка: недоступен HTTPS-контроль')
+                        ok = (sample.get('discord_gateway') == 'hello' if screen == 'discord' else
+                              sample.get('playback') == 'playing' and bool(sample.get('media_network', {}).get('peers')))
+                        return result(ok, True, screen + (' проходит' if ok else ' не проходит'))
                     query = [job['exe'], '--reserve-target-check', address, '--reserve-score',
                              '--reserve-video', job['video'], '--reserve-cdn', job.get('cdn', ''),
                              '--reserve-player', job.get('player', '')]
@@ -204,6 +219,21 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
 
 
 def qualify(job, probe=verify):
+    focus = job.get('focus')
+    if not job.get('compare') and job.get('baseline') and focus in ('video', 'discord'):
+        quick = dict(job, screen=focus)
+        first = probe(quick)
+        if not first['Measured']:
+            return first
+        if not first['Passed']:
+            base = probe(dict(quick, args=job['baseline'], phase='Действующий профиль'))
+            if not base['Passed']:
+                return result(False, False, 'Короткая проверка: действующий профиль также не подтвердил ' + focus)
+            repeat = probe(dict(quick, phase='Повтор кандидата'))
+            if not repeat['Measured']:
+                return repeat
+            if not repeat['Passed']:
+                return dict(result(False, True, 'Короткая проверка: ' + focus + ' дважды не прошёл у кандидата, у действующего профиля прошёл'), Focus=focus)
     first = probe(job)
     if job.get('compare') or not first.get('Outcomes') or first['Passed']:
         return first

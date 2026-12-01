@@ -3,6 +3,22 @@ from reserve_pool_probe import qualify, sample_ok
 
 
 class ReservePlaybackTests(unittest.TestCase):
+    def test_short_trial_needs_live_control_and_never_promotes(self):
+        job = dict(args=['candidate'], baseline=['active'], focus='discord')
+        for outcomes, expected, full in [
+                ([False, True, False], True, False), ([False, False], False, False),
+                ([True, True], True, True), ([False, True, True, True], True, True)]:
+            calls = []
+            def probe(j):
+                passed = outcomes[len(calls)]
+                calls.append(j)
+                return dict(Passed=passed, Measured=True)
+            answer = qualify(job, probe)
+            self.assertEqual(answer['Measured'], expected)
+            self.assertEqual(answer['Passed'], full)
+            self.assertEqual('screen' not in calls[-1], full)
+            self.assertEqual(len(calls), len(outcomes))
+
     def test_requires_control_websocket_and_observed_media(self):
         sample = dict(control_http=204, discord_gateway='hello', playback='playing',
                       continuous_seconds=5, media_network={'peers': [{'protocol': 'h2'}]})
