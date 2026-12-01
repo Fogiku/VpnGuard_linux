@@ -185,6 +185,13 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     focus = ''
                     if samples and not ok and video_ok != discord_ok:
                         focus = 'discord' if video_ok else 'video'
+                    for observation in samples:
+                        gap = observation.get('interruption', {})
+                        if gap and observation.get('playback') != 'playing':
+                            detail += (f". Перерыв {gap['seconds']} с, буфер {gap['buffered_seconds']} с, "
+                                       f"readyState {gap['ready_state']}, paused {gap['paused']}, seeking {gap['seeking']}, "
+                                       f"последний HTTP CDN {observation['media_network'].get('last_http', 'нет ответа')}")
+                            break
                     return dict(result(ok, True, detail), Focus=focus)
                 finally:
                     subprocess.run(['nft','delete','table','inet',table],check=True)

@@ -28,16 +28,22 @@ SAMPLE = """() => {
     video.muted = true;
     if (video.paused && !video.ended) video.play().catch(() => {});
     const quality = video.getVideoPlaybackQuality();
-    return {time: video.currentTime, frames: quality.totalVideoFrames - quality.droppedVideoFrames,
+    let buffer = 0;
+    for (let i = 0; i < video.buffered.length; i++) {
+        if (video.buffered.start(i) <= video.currentTime && video.currentTime <= video.buffered.end(i))
+            buffer = video.buffered.end(i) - video.currentTime;
+    }
+    return {buffer, ready: video.readyState, paused: video.paused, time: video.currentTime, frames: quality.totalVideoFrames - quality.droppedVideoFrames,
             source: video.currentSrc, seeking: video.seeking, error: !!video.error};
 }"""
 
 
-def playback(page, seconds, required=5, progress_fd=None):
+def playback(page, seconds, required=5, progress_fd=None, interruption=None):
     start = time.monotonic()
     reported = -1
     previous = None
     continuous = longest = 0.0
+    gap_start = None
     while time.monotonic() - start < seconds:
         page.wait_for_timeout(500)
         sample = page.evaluate(SAMPLE)
@@ -57,6 +63,18 @@ def playback(page, seconds, required=5, progress_fd=None):
                 continuous = 0
         else:
             continuous = 0
+        if interruption is not None:
+            if continuous:
+                gap_start = None
+            elif previous or gap_start is not None:
+                if gap_start is None:
+                    gap_start = previous["at"]
+                gap = round(now - gap_start, 2)
+                if gap >= interruption.get("seconds", 0):
+                    interruption.update(seconds=gap, buffered_seconds=round(sample["buffer"], 2) if sample else None,
+                                        ready_state=sample["ready"] if sample else None,
+                                        paused=sample["paused"] if sample else None,
+                                        seeking=sample["seeking"] if sample else None)
         if progress_fd is not None and int(continuous) != reported:
             reported = int(continuous)
             data = json.dumps(dict(Label='YouTube · непрерывное воспроизведение, секунд',
@@ -139,6 +157,8 @@ def record_media_peer(event, summary):
     response = event["response"]
     url = urlsplit(response["url"])
     mime = response.get("mimeType", "").partition(";")[0].strip().lower()
+    if url.scheme == "https" and (url.hostname or "").endswith(".googlevideo.com") and url.path == "/videoplayback":
+        summary["last_http"] = response["status"]
     if (url.scheme != "https" or not (url.hostname or "").endswith(".googlevideo.com")
             or url.path != "/videoplayback" or not 200 <= response["status"] < 300
             or not (mime.startswith(("audio/", "video/")) or mime == "application/vnd.yt-ump")
@@ -187,7 +207,8 @@ def measure(browser, target, control, discord=False, egress=None, required=5, pr
             state, duration = "page_failed", 0
             if page_status is not None and 200 <= page_status < 300:
                 try:
-                    state, duration = playback(page, required + 15, required, progress_fd)
+                    sample["interruption"] = {}
+                    state, duration = playback(page, required + 15, required, progress_fd, sample["interruption"])
                 except Error:
                     state = "observation_interrupted"
             sample.update(page_http=page_status, playback=state, continuous_seconds=duration, media_network=media)
