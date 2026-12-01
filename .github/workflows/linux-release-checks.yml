@@ -27,12 +27,13 @@ jobs:
           path: ${{ runner.temp }}/stage0.json
       - run: python3 -m unittest discover -s deploy
       - name: Verify client tuple on an isolated Linux kernel network stack
+        shell: bash
         run: |
           if ! command -v nft >/dev/null || ! command -v wg >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y nftables wireguard-tools
           fi
-          sudo unshare --net env VPNGUARD_PATH_NETNS=1 python3 -m unittest discover -s deploy -p test_client_path.py
+          sudo unshare --net env VPNGUARD_PATH_NETNS=1 python3 -m unittest discover -s deploy -p test_client_path.py 2>&1 | tee "$RUNNER_TEMP/client-path.log" || { sed -n '/ERROR:\|FAIL:/,$p' "$RUNNER_TEMP/client-path.log" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
           go test -c -o "$RUNNER_TEMP/vpnguard-path.test"
           python3 -m pip install --target "$RUNNER_TEMP/path-libs" 'websockets==16.0'
           sudo unshare --net env PYTHONPATH="$RUNNER_TEMP/path-libs" VPNGUARD_TEST_DISCORD_PATH=1 sh -c 'ip link set lo up && VPNGUARD_TEST_WG_PATH=1 "$1" -test.run "^TestWireGuardClientPolicy$" -test.v' sh "$RUNNER_TEMP/vpnguard-path.test"

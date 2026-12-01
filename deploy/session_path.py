@@ -11,8 +11,10 @@ import time
 
 
 def nft(*args, script=None):
-    return subprocess.run(['nft', *args], input=script, text=True, capture_output=True,
-                          timeout=5, check=True).stdout
+    result = subprocess.run(['nft', *args], input=script, text=True, capture_output=True, timeout=5)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip())
+    return result.stdout
 
 
 def run(flow):
