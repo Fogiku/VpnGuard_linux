@@ -1,15 +1,15 @@
 {
-  "version": "1.9.108",
-  "source": "5e1fc26e4d4bc5920a8973708e33ffa559402a53",
+  "version": "1.9.109",
+  "source": "23ae692f9850d7073afb7b8382beff946b1a9c84",
   "sha256": {
-    "amd64": "3a1a6a0abfadcf9431ca8adcca3d349e2ab9f2cf2353a34a9daf6820238a7ee8",
-    "arm64": "cec1f4a444876f555e97a28a77cc27167db238a489f19019097a6e30a240e968"
+    "amd64": "83b5b972eeabad55af2668a316e4c806050e1cea892816448dc8fa64ef80dfe9",
+    "arm64": "4ac0a680b5522ed3a8e1733c98a8eed401c74f09dbcc0ed9bd88df55620fdaa1"
   },
   "helpers": {
     "guarded_update.py": "6f318ca0f14789d5efcbf6a85b9712c55c240423ba4d5cf2cc760f985ccf43f9",
     "route_guard.py": "bda39fa92512ae004fe671178e02ecd014b64e9edc2b39b1824ecff05550afcf"
   },
   "changes": [
-    "В мониторинге рядом с узлами показаны измеренные скорости по направлениям. Для узла «Интернет» добавлены счётчики физического WAN-интерфейса."
+    "Настраиваемое правило для WG-клиентов с маршрутом zapret2 передаёт обычный DNS Google и Cloudflare на DNS шлюза, чтобы избежать ошибочных внешних ответов NXDOMAIN."
   ]
 }
