@@ -47,6 +47,7 @@ func forecastExit(id string, policy ExitPolicy, available map[string]bool) map[s
 }
 
 func buildState() map[string]any {
+	window := currentTraffic()
 	var mods, exits []map[string]any
 	level, problems := 0, []string{}
 	for _, m := range Mods {
@@ -64,8 +65,23 @@ func buildState() map[string]any {
 			problems = append(problems, m.Name()+": "+st.State)
 		}
 		acts := m.Actions()
+		var tables []Table
+		if m == wgMod {
+			tables = wgMod.tablesAt(window)
+		} else {
+			tables = m.Tables()
+		}
+		metrics := m.Metrics()
+		if !Sim && (m.ID() == "meduza" || m.ID() == "wg") {
+			for _, k := range []string{"rx", "tx"} {
+				delete(metrics, k)
+				if v, ok := window.Rates[m.ID()+"."+k]; ok {
+					metrics[k] = v
+				}
+			}
+		}
 		mods = append(mods, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "status": st, "fields": m.Fields(),
-			"actions": acts, "tables": m.Tables(), "exit": m.Exit() != nil, "metrics": m.Metrics(), "page": hasPage(m), "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
+			"actions": acts, "tables": tables, "exit": m.Exit() != nil, "metrics": metrics, "page": hasPage(m), "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
 		if m.Exit() != nil {
 			exits = append(exits, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "up": st.Up, "level": st.Level, "state": st.State,
 				"why": st.Why, "policy": m.ID() != "direct" && m.ID() != "block"})
@@ -97,7 +113,12 @@ func buildState() map[string]any {
 	}
 	var clients []map[string]any
 	for _, c := range wgMod.Clients() {
-		clients = append(clients, map[string]any{"ip": c.IP, "name": c.Name, "on": c.On, "off": c.Off, "tx": c.Tx, "rx": c.Rx, "seen": c.Seen,
+		var tx, rx any = c.Tx, c.Rx
+		if !Sim {
+			tx = window.value("client." + c.IP)
+			rx = window.value("upload." + c.IP)
+		}
+		clients = append(clients, map[string]any{"ip": c.IP, "name": c.Name, "on": c.On, "off": c.Off, "tx": tx, "rx": rx, "seen": c.Seen,
 			"profile": profileOf(c.IP), "overrides": viewRules(rt.Overrides[c.IP])})
 	}
 	rtMu.Unlock()
@@ -115,6 +136,9 @@ func buildState() map[string]any {
 		out["olcInstall"] = olcInstallStatus()
 	}
 	out["routeResources"] = resources
+	if !Sim {
+		out["trafficWindow"] = window
+	}
 	out["zapretRecovery"] = latestReserveRecovery()
 	out["dpiHistory"] = flowsMod.diagnosticDPI()
 	out["flowLifecycle"] = flowsMod.lifecycle()

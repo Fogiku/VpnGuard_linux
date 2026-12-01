@@ -326,9 +326,9 @@ function pHome() {
   const cl = S.routes.clients, on = cl.filter(c => c.on).length, inet = M('inet');
   const prov = inet ? `<div class="card row"><span class="dot l${inet.status.level}"></span><b>Провайдер: ${esc(inet.status.state)}</b>${inet.status.kv.map(k => `<span class="sub">${esc(k[0])}: ${esc(k[1])}</span>`).join('')}${inet.status.why ? `<span class="sub">${esc(inet.status.why)}</span>` : ''}<a href="#diag" class="sub" style="margin-left:auto">проверки системы →</a></div>` : '';
   setHtml(hero(S.hero.level, S.hero.title, S.hero.text || `Клиентов на связи: ${on} из ${cl.length} · профилей: ${S.routes.profiles.length}`) + prov +
-    `<div class="grid">${S.modules.filter(m => m.id !== 'inet' && !m.aux).map(m => `<div class="tile" onclick="location.hash='${m.page ? m.id : 'routes'}'" tabindex="0"><div class="t"><span class="dot ${m.status.level >= 0 ? 'l' + m.status.level : ''}"></span>${esc(m.name)}</div><div class="s">${esc(m.status.busy ? '⟳ ' + m.status.busy : m.status.state)}</div><div class="d">${esc(m.status.why || (m.metrics.rx ? '↓ ' + rate(m.metrics.rx) : ''))}</div></div>`).join('')}</div>
-    <div class="sec">Клиенты WG-Server</div><div class="card"><table><tr><th>Клиент</th><th>Адрес</th><th>Профиль</th><th>Состояние</th><th>Скорость ↓</th></tr>
-    ${cl.map(c => `<tr><td>${esc(c.name)}</td><td>${c.ip}</td><td>${esc((S.routes.profiles.find(p => p.id === c.profile) || {}).name)}${c.overrides.length ? ' + свои правила: ' + c.overrides.length : ''}</td><td class="${c.on ? 'c0' : 'c-1'}">${c.off ? 'отключён' : c.on ? 'на связи' : esc(c.seen)}</td><td>${c.on ? rate(c.tx) : '—'}</td></tr>`).join('')}</table></div>
+    `<div class="grid">${S.modules.filter(m => m.id !== 'inet' && !m.aux).map(m => `<div class="tile" onclick="location.hash='${m.page ? m.id : 'routes'}'" tabindex="0"><div class="t"><span class="dot ${m.status.level >= 0 ? 'l' + m.status.level : ''}"></span>${esc(m.name)}</div><div class="s">${esc(m.status.busy ? '⟳ ' + m.status.busy : m.status.state)}</div><div class="d">${esc(m.status.why || (m.metrics.rx != null ? (m.id === 'meduza' ? 'Из туннеля · ' : m.id === 'wg' ? 'К клиентам · ' : '↓ ') + rate(m.metrics.rx) : ['meduza','wg'].includes(m.id) ? 'Нет замера скорости' : ""))}</div></div>`).join('')}</div>
+    <div class="sec">Клиенты WG-Server</div><div class="card"><p class="sub">${esc(trafficWindowLabel())}</p><table><tr><th>Клиент</th><th>Адрес</th><th>Профиль</th><th>Состояние</th><th>К клиенту по WG</th></tr>
+    ${cl.map(c => `<tr><td>${esc(c.name)}</td><td>${c.ip}</td><td>${esc((S.routes.profiles.find(p => p.id === c.profile) || {}).name)}${c.overrides.length ? ' + свои правила: ' + c.overrides.length : ''}</td><td class="${c.on ? 'c0' : 'c-1'}">${c.off ? 'отключён' : c.on ? 'на связи' : esc(c.seen)}</td><td>${c.tx != null ? rate(c.tx) : '—'}</td></tr>`).join('')}</table></div>
     <div class="sec">Журнал решений</div><div class="card">${decisions(12)}</div>`);
 }
 // ---------------------------------------------------------------- страница модуля (строится из описания модуля)
@@ -431,19 +431,27 @@ function moduleBlock(m) {
     (m.actions && m.actions.length ? `<div class="row" style="margin-top:10px">${m.actions.map((a, i) => `<button type="button" class="${a.danger ? 'bad' : ''}" data-ma="${i}">${esc(a.title)}</button>`).join('')}</div>` : '') + '</div>' +
     (m.tables || []).map((t, ti) => blockHtml(t, ti)).join('') + fieldsHtml(m, pre, 'Настройки: ' + m.name) + '</div>';
 }
+function trafficWindowLabel() {
+  const w = S.trafficWindow;
+  if (!w) return '';
+  if (!w.at || !w.seconds || !Object.keys(w.rates).length) return 'Ожидание двух замеров счётчиков';
+  return 'Средняя скорость за ' + w.seconds.toLocaleString('ru-RU', {maximumFractionDigits:1}) + ' с · конец замера ' + new Date(w.at).toLocaleTimeString('ru-RU');
+}
 function zapretTrafficHtml() {
   const view = S.networkTelemetry?.counters;
   const age = Date.now() / 1000 - (view?.at || 0);
   const traffic = view && !view.error && S.networkTelemetry.countersCurrent && age >= -2 && age <= 20 ? view.zapret : null;
+  const incoming = S.trafficWindow ? S.trafficWindow.rates['zapret.in_bps'] : traffic?.inBps;
+  const outgoing = S.trafficWindow ? S.trafficWindow.rates['zapret.out_bps'] : traffic?.bps;
   const total = value => value ? value.packets.toLocaleString('ru-RU') + ' пак. · ' + value.bytes.toLocaleString('ru-RU') + ' Б' : '—';
-  return `<div class="sec">Трафик соединений с маршрутом zapret2</div><div class="card">
-    <div class="kpi"><div class="sub">Загрузка из интернета к клиентам WireGuard</div><div class="v">${traffic?.inBps != null ? rate(traffic.inBps) : '—'}</div></div>
+  return `<div class="sec">Трафик соединений с маршрутом zapret2</div><div class="card"><p class="sub">${esc(trafficWindowLabel())}</p>
+    <div class="kpi"><div class="sub">Загрузка из интернета к клиентам WireGuard</div><div class="v">${incoming != null ? rate(incoming) : '—'}</div></div>
     <canvas class="chart" data-ch="zapret.in_bps" style="height:80px"></canvas>
     <p class="sub">Шлюз считает ответы сайтов и передаёт их клиентам по туннелю WireGuard. Эти пакеты проходят мимо nfqws2.</p>
-    <div class="kpi"><div class="sub">Отправка со шлюза в интернет</div><div class="v">${traffic?.bps != null ? rate(traffic.bps) : '—'}</div></div>
+    <div class="kpi"><div class="sub">Отправка со шлюза в интернет</div><div class="v">${outgoing != null ? rate(outgoing) : '—'}</div></div>
     <canvas class="chart" data-ch="zapret.out_bps" style="height:80px"></canvas>
     <p class="sub">График показывает весь исходящий трафик по этому маршруту. Для обработки nfqws2 правила выбирают только начальные пакеты подходящих соединений.</p>
-    ${!traffic?.out ? '<p class="sub">Ожидаются свежие данные об отправке.</p>' : traffic.bps == null ? '<p class="sub">Для расчёта скорости нужен второй замер.</p>' : ''}
+    ${!traffic?.out ? '<p class="sub">Ожидаются свежие данные об отправке.</p>' : outgoing == null ? '<p class="sub">Для расчёта скорости нужен второй замер.</p>' : ''}
     <h4>Суммарно с последнего применения правил</h4>
     <table class="kv"><tr><td>Загружено клиентами WireGuard</td><td>${total(traffic?.in)}</td></tr><tr><td>Отправлено со шлюза в интернет</td><td>${total(traffic?.out)}</td></tr>
     <tr><td>Совпало с правилом очереди nfqws2 · TCP</td><td>${total(traffic?.tcp)}</td></tr>
@@ -674,20 +682,21 @@ async function pMon() {
   const storage = h.storage || {}, saved = storage.savedAt ? new Date(storage.savedAt * 1000).toLocaleTimeString('ru-RU') : 'ожидается';
   setHtml(`<div class="card"><p class="sub">История за последние ${span} мин, шаг 5 с. Полоса — состояние (зелёный норма, жёлтый предупреждение, красный сбой), линия — скорость. Пробелы означают отсутствие измерений.</p><span class="sub">Сохраняется до часа истории и 200 решений, максимум 4 МиБ. Запись каждые 30 с; последняя: ${esc(saved)}.${storage.error ? ` <b class="c2">Ошибка сохранения: ${esc(storage.error)}</b>` : ''}</span></div>` + networkTelemetryHtml() + `
     <div class="sec">Узлы</div><div class="card">${mods.map(m => `<div class="chartrow"><div><b>${esc(m.name)}</b><div class="sub">${esc(m.status.state)}</div></div><div><div class="tl" data-tl="${m.id}"></div><canvas class="chart" data-ch="${m.id === 'zapret' ? 'zapret.in_bps' : m.id + '.rx'}" style="height:${sr(m.id === 'zapret' ? 'zapret.in_bps' : m.id + '.rx').length ? 70 : 0}px"></canvas></div><div class="kpi"><div class="v">${avail(m.id)}</div><div class="sub">доступность</div></div></div>`).join('')}</div>
-    <div class="sec">Клиенты</div><div class="card">${cl.map(c => `<div class="chartrow"><div><b>${esc(c.name)}</b><div class="sub">${c.ip}</div></div><canvas class="chart" data-ch="client.${c.ip}" style="height:60px"></canvas><div class="kpi"><div class="v" style="font-size:16px">${c.on ? rate(c.tx) : '—'}</div><div class="sub">сейчас ↓</div></div></div>`).join('')}</div>`);
+    <div class="sec">Клиенты</div><div class="card">${cl.map(c => `<div class="chartrow"><div><b>${esc(c.name)}</b><div class="sub">${c.ip}</div></div><canvas class="chart" data-ch="client.${c.ip}" style="height:60px"></canvas><div class="kpi"><div class="v" style="font-size:16px">${c.tx != null ? rate(c.tx) : '—'}</div><div class="sub">сейчас ↓</div></div></div>`).join('')}</div>`);
   document.querySelectorAll('[data-tl]').forEach(el => { const a = sr(el.dataset.tl + '.level'), step = Math.max(1, Math.floor(a.length / 240)); let s = ''; for (let i = 0; i < a.length; i += step) { const bucket = a.slice(i, i + step); s += `<i class="l${bucket.some(v => v == null) ? -1 : Math.max(...bucket)}"></i>`; } el.innerHTML = s; });
   document.querySelectorAll('[data-ch]').forEach(cv => drawRateChart(cv, sr(cv.dataset.ch)));
 }
 function drawRateChart(cv, a) {
     if (!a.length || !cv.clientHeight) return; const w = cv.width = cv.clientWidth * 2, hh = cv.height = cv.clientHeight * 2, g = cv.getContext('2d'), mx = Math.max(...a.filter(v => typeof v === 'number'), 1);
     const css = getComputedStyle(document.documentElement); g.strokeStyle = css.getPropertyValue('--grid'); g.lineWidth = 1; for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(0, hh * i / 4); g.lineTo(w, hh * i / 4); g.stroke(); }
+    if (!a.some(Number.isFinite)) { g.fillStyle = css.getPropertyValue('--dim'); g.font = '20px Segoe UI, sans-serif'; g.fillText('Нет замеров', 8, 22); return; }
     const x = i => a.length > 1 ? i * w / (a.length - 1) : 0;
     g.strokeStyle = css.getPropertyValue('--accent'); g.lineWidth = 3; g.fillStyle = 'rgba(57,208,255,.12)';
     let start = -1;
     for (let i = 0; i <= a.length; i++) {
       const v = a[i];
       if (typeof v === 'number') { const y = hh - 4 - v / mx * (hh - 12); if (start < 0) { g.beginPath(); g.moveTo(x(i), y); start = i; } else g.lineTo(x(i), y); }
-      else if (start >= 0) { g.stroke(); g.lineTo(x(i - 1), hh); g.lineTo(x(start), hh); g.closePath(); g.fill(); start = -1; }
+      else if (start >= 0) { if (i - start === 1) g.lineTo(x(start)+2, hh - 4 - a[start] / mx * (hh - 12)); g.stroke(); g.lineTo(x(i - 1), hh); g.lineTo(x(start), hh); g.closePath(); g.fill(); start = -1; }
     }
     g.fillStyle = css.getPropertyValue('--dim'); g.font = '20px Segoe UI, sans-serif'; g.fillText('макс. ' + rate(mx), 8, 22);
 }

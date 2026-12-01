@@ -294,13 +294,18 @@ func collectHistory(sampler *zapretHistorySampler) {
 		}
 		values[m.ID()+".level"] = float64(m.Status().Level)
 		for k, v := range m.Metrics() {
+			if !Sim && (m.ID() == "meduza" || m.ID() == "wg") && (k == "rx" || k == "tx") {
+				continue
+			}
 			values[m.ID()+"."+k] = v
 		}
 	}
-	for _, c := range wgMod.Clients() {
-		values["client."+c.IP] = c.Tx
+	if Sim {
+		for _, c := range wgMod.Clients() {
+			values["client."+c.IP] = c.Tx
+		}
 	}
 	networkHistoryValues(values, time.Now().Unix())
-	sampler.collect(values)
+	sampler.collectWindow(values)
 	telemetry.add(time.Now().Unix(), values)
 }

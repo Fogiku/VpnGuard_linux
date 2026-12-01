@@ -74,9 +74,11 @@ type zapretCounterEpoch struct {
 var zapretEpoch atomic.Pointer[zapretCounterEpoch]
 
 type zapretHistorySampler struct {
-	epoch   *zapretCounterEpoch
-	at      time.Time
-	traffic zapretTraffic
+	kernel   map[string]byteReading
+	kernelAt time.Time
+	epoch    *zapretCounterEpoch
+	at       time.Time
+	traffic  zapretTraffic
 }
 
 func (s *zapretHistorySampler) sample(values map[string]float64, epoch *zapretCounterEpoch, now time.Time, traffic zapretTraffic) {
@@ -111,10 +113,13 @@ func (s *zapretHistorySampler) collect(values map[string]float64) {
 	now := time.Now()
 	var traffic zapretTraffic
 	if code != 0 || epoch != zapretEpoch.Load() {
+		s.at = time.Time{}
 		return
 	}
 	if _, _, err := parseRuleCounts(out, nil, &traffic); err == nil {
 		s.sample(values, epoch, now, traffic)
+	} else {
+		s.at = time.Time{}
 	}
 }
 

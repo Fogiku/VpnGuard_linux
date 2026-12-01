@@ -821,6 +821,9 @@ func fileName(s string) string {
 	return s + ".conf"
 }
 func (m *wgServer) Tables() []Table {
+	return m.tablesAt(currentTraffic())
+}
+func (m *wgServer) tablesAt(window *trafficWindow) []Table {
 	var rows [][]string
 	for _, c := range m.Clients() {
 		st := "не на связи"
@@ -829,7 +832,14 @@ func (m *wgServer) Tables() []Table {
 		} else if c.On {
 			st = "на связи"
 		}
-		rows = append(rows, []string{c.IP, c.Name, st, c.Seen, fmtRate(c.Tx)})
+		speed := fmtRate(c.Tx)
+		if !Sim {
+			speed = "—"
+			if v, ok := window.Rates["client."+c.IP]; ok {
+				speed = fmtRate(v)
+			}
+		}
+		rows = append(rows, []string{c.IP, c.Name, st, c.Seen, speed})
 	}
 	var t []Table
 	if c := m.find(m.viewIP); c != nil && c.Priv != "" {
@@ -840,7 +850,7 @@ func (m *wgServer) Tables() []Table {
 	if m.viewSrv {
 		t = append(t, Table{Title: "Конфигурация сервера", Text: m.conf(true), Note: m.confPath() + " · ключи скрыты", Top: true})
 	}
-	t = append(t, Table{Title: "Клиенты", Cols: []string{"Адрес", "Имя", "Состояние", "Рукопожатие", "Скорость ↓"}, Rows: rows, Empty: "Клиентов нет — создайте первого",
+	t = append(t, Table{Title: "Клиенты", Cols: []string{"Адрес", "Имя", "Состояние", "Рукопожатие", "К клиенту по WG"}, Rows: rows, Empty: "Клиентов нет — создайте первого",
 		Actions: []Action{{ID: "config", Title: "QR и конфигурация"}, {ID: "toggle", Title: "Вкл/выкл"},
 			{ID: "rename", Title: "Переименовать", Args: []Field{{Key: "name", Title: "Новое имя", Type: "text"}}},
 			{ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить клиента? Его конфигурация перестанет работать."}}})
