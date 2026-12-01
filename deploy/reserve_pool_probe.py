@@ -175,7 +175,17 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         detail = (f"Длительная проверка: видео {seconds:g}/90 с, "
                                   f"CDN {'есть' if sample.get('media_network', {}).get('peers') else 'нет'}, "
                                   f"Discord {sample.get('discord_gateway')}, HTTPS {sample.get('control_http')}")
-                    return result(ok, True, detail)
+                        samples = [sample]
+                        required = 90
+                    else:
+                        required = 5
+                    video_ok = all(s.get('playback') == 'playing' and s.get('continuous_seconds', 0) >= required
+                                   and s.get('media_network', {}).get('peers') for s in samples)
+                    discord_ok = all(s.get('discord_gateway') == 'hello' for s in samples)
+                    focus = ''
+                    if samples and not ok and video_ok != discord_ok:
+                        focus = 'discord' if video_ok else 'video'
+                    return dict(result(ok, True, detail), Focus=focus)
                 finally:
                     subprocess.run(['nft','delete','table','inet',table],check=True)
             finally:
@@ -212,7 +222,7 @@ def qualify(job, probe=verify):
                    zip(base['Outcomes'], repeat['Outcomes'], repeat['Reasons']))
     if not negative:
         detail += '. Различие не подтверждено; требуется повторное испытание.'
-    return result(False, negative, detail)
+    return dict(result(False, negative, detail), Focus='video' if negative and len(failed) == 1 and failed[0][0] == 'ytvideo' else '')
 
 
 if __name__ == '__main__':

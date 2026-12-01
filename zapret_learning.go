@@ -13,6 +13,7 @@ type strategyObservation struct {
 	Test          string
 	Passed, Total int
 	Detail        string `json:",omitempty"`
+	Focus         string `json:",omitempty"`
 }
 type strategyExperience struct {
 	Key    string
@@ -72,6 +73,9 @@ func (m *zapret2) learnResult(args, test string, passed, total int, detail ...st
 	if len(detail) > 0 {
 		observation.Detail = detail[0]
 	}
+	if len(detail) > 1 {
+		observation.Focus = detail[1]
+	}
 	memory.Trials = append(memory.Trials, observation)
 	if len(memory.Trials) > 256 {
 		memory.Trials = memory.Trials[len(memory.Trials)-256:]
@@ -88,6 +92,7 @@ type learnedProfile struct {
 	Full       int    `json:"full_passes"`
 	LastPassed int    `json:"last_passed"`
 	LastDetail string `json:"last_detail,omitempty"`
+	Focus      string `json:"failed_service,omitempty"`
 	LastTotal  int    `json:"last_total"`
 }
 
@@ -106,6 +111,7 @@ func learnedProfiles(key string) []learnedProfile {
 		p := &profiles[i]
 		p.Runs++
 		p.LastDetail = t.Detail
+		p.Focus = t.Focus
 		p.LastPassed = t.Passed
 		p.LastTotal = t.Total
 		if t.Passed == t.Total {

@@ -42,3 +42,17 @@ func TestAutonomousReserveQueue(t *testing.T) {
 		t.Fatal(state)
 	}
 }
+
+func TestControlledServiceTrial(t *testing.T) {
+	trial := strategyObservation{Steps: "fakeddisorder+quic_initial", Test: "reserve_browser_90s", Total: 1, Focus: "discord"}
+	candidate := "Видео CDN · fakeddisorder / остальной TLS · fake"
+	if !controlledTrial(candidate, []strategyObservation{trial}) {
+		t.Fatal("expected to preserve the measured video method")
+	}
+	for _, focus := range []string{"video", ""} {
+		trial.Focus = focus
+		if controlledTrial(candidate, []strategyObservation{trial}) {
+			t.Fatal("unsupported attribution", focus)
+		}
+	}
+}

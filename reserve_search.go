@@ -112,9 +112,38 @@ func searchCatalog(saved []zStrategy) []zStrategy {
 	return append(list, serviceReserveCatalog()...)
 }
 
+// Match a service-specific profile to a previous trial while changing one arm.
+func controlledTrial(candidate string, trials []strategyObservation) bool {
+	video, other, ok := strings.Cut(strings.TrimPrefix(candidate, "Видео CDN · "), " / остальной TLS · ")
+	if !ok {
+		return false
+	}
+	for i := len(trials) - 1; i >= 0; i-- {
+		t := trials[i]
+		if t.Test != "reserve_browser_90s" || t.Passed == t.Total {
+			continue
+		}
+		v, o, split := strings.Cut(strings.TrimPrefix(t.Steps, "Видео CDN · "), " / остальной TLS · ")
+		if !split {
+			// A single TLS method followed by QUIC was used for both services.
+			v, split = strings.CutSuffix(t.Steps, "+quic_initial")
+			if !split || strings.Contains(v, "+") {
+				continue
+			}
+			o = v
+		}
+		if (t.Focus == "video" && other == o && video != v) ||
+			(t.Focus == "discord" && video == v && other != o) {
+			return true
+		}
+	}
+	return false
+}
+
 type searchChoice struct {
 	profile                           zStrategy
 	renewal, failures, runs, distance int
+	controlled                        bool
 }
 
 func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchState) []searchChoice {
@@ -171,7 +200,7 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 				distance++
 			}
 		}
-		choices = append(choices, searchChoice{s, renewal, max(a.Failures, history[family]), a.Runs, distance})
+		choices = append(choices, searchChoice{s, renewal, max(a.Failures, history[family]), a.Runs, distance, experience.Key == m.poolKey("") && controlledTrial(family, experience.Trials)})
 	}
 	sort.SliceStable(choices, func(i, j int) bool {
 		a, b := choices[i], choices[j]
@@ -180,6 +209,9 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 		}
 		if a.runs != b.runs {
 			return a.runs < b.runs
+		}
+		if a.controlled != b.controlled {
+			return a.controlled
 		}
 		if a.failures != b.failures {
 			return a.failures < b.failures

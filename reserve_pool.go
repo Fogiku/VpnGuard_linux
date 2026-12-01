@@ -132,7 +132,7 @@ func (m *zapret2) maintainPool(current int) {
 	if candidate.Args == "" && len(queue) > 0 {
 		best := queue[0]
 		for _, q := range queue {
-			if q.renewal == best.renewal && q.failures == best.failures && q.runs == best.runs && q.distance <= best.distance+1 && reserveFamily(q.profile.Args) == m.poolAdvice {
+			if q.controlled == best.controlled && q.renewal == best.renewal && q.failures == best.failures && q.runs == best.runs && q.distance <= best.distance+1 && reserveFamily(q.profile.Args) == m.poolAdvice {
 				best = q
 				break
 			}
@@ -190,7 +190,8 @@ func (m *zapret2) maintainPool(current int) {
 		if candidate.failureWindow() == time.Hour {
 			event = beginAI("", candidate.Name, "Испытание резерва")
 		}
-		passed, measured, status := runReserveProbe(candidate.Args, activeArgs, targets, video)
+		trial := isolatedProbe(candidate.Args, targets, video, false, activeArgs)
+		passed, measured, status := trial.Passed, trial.Measured, trial.Detail
 		m.tk.Lock()
 		defer m.tk.Unlock()
 		m.poolBusy = false
@@ -224,7 +225,9 @@ func (m *zapret2) maintainPool(current int) {
 		if passed {
 			full = 1
 		}
-		m.learnResult(candidate.Args, "reserve_browser_90s", full, 1, status)
+		m.learnResult(candidate.Args, "reserve_browser_90s", full, 1, status, trial.Focus)
+		// Continue on the next scheduler tick once this isolated worker has exited.
+		m.poolNext = time.Time{}
 		if candidate.failureWindow() == time.Hour {
 			m.updateDraftFailure(candidate, key, passed)
 		}
@@ -251,18 +254,13 @@ func (m *zapret2) maintainPool(current int) {
 			return
 		}
 		m.strat = next
-		m.poolNext = time.Now().Add(time.Minute)
 	}()
-}
-
-func runReserveProbe(args, baseline string, targets []string, video string) (bool, bool, string) {
-	r := isolatedProbe(args, targets, video, false, baseline)
-	return r.Passed, r.Measured, r.Detail
 }
 
 type isolatedResult struct {
 	Passed, Measured bool
 	Detail           string
+	Focus            string `json:",omitempty"`
 	Rows             [][]string
 	Outcomes         []bool
 	Reasons          []string `json:",omitempty"`
