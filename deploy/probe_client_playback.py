@@ -183,8 +183,16 @@ def measure(browser, target, control, discord=False, egress=None, required=5, pr
     context = browser.new_context()
     try:
         control_page = context.new_page()
-        sample = {"utc": datetime.now(timezone.utc).isoformat(),
-                  "control_http": navigation(control_page, control, 10000)}
+        sample = {"utc": datetime.now(timezone.utc).isoformat(), "control_http": None}
+        try:
+            response = control_page.goto(control, wait_until="commit", timeout=10000)
+            if response:
+                sample["control_http"] = response.status
+            else:
+                sample["control_error"] = "нет HTTP-ответа"
+        except Error as exc:
+            code = re.search(r"net::(ERR_[A-Z0-9_]+)", str(exc))
+            sample["control_error"] = code[1] if code else type(exc).__name__
         control_page.close()
         if discord:
             gateway_page = context.new_page()

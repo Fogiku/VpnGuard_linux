@@ -23,7 +23,7 @@ func TestAutonomousReserveQueue(t *testing.T) {
 		seen[family] = true
 	}
 	family := reserveFamily(choices[0].profile.Args)
-	state.record(family, false, false, now)
+	state.record(family, false, false, now, false)
 	state = loadSearch(state.Key, now)
 	if state.Families[family].Failures != 0 || state.Attempts != 1 {
 		t.Fatal(state)
@@ -33,11 +33,11 @@ func TestAutonomousReserveQueue(t *testing.T) {
 			t.Fatal("early retry")
 		}
 	}
-	state.record(family, false, true, now.Add(time.Hour))
+	state.record(family, false, true, now.Add(time.Hour), false)
 	if state.Repeats != 1 || state.Families[family].Failures != 1 || !state.FirstReserve.IsZero() {
 		t.Fatal(state)
 	}
-	state.record(family, true, true, now.Add(9*time.Hour))
+	state.record(family, true, true, now.Add(9*time.Hour), false)
 	if state.FirstReserve.IsZero() || state.Families[family].Failures != 0 {
 		t.Fatal(state)
 	}
@@ -54,5 +54,21 @@ func TestControlledServiceTrial(t *testing.T) {
 		if controlledTrial(candidate, []strategyObservation{trial}) {
 			t.Fatal("unsupported attribution", focus)
 		}
+	}
+}
+
+func TestEnduranceRetryIsBounded(t *testing.T) {
+	setup(t)
+	now := time.Now()
+	s := loadSearch("lab", now)
+	s.record("fakeddisorder", false, false, now, true)
+	a := s.Families["fakeddisorder"]
+	if !a.RetryEndurance || a.Failures != 0 || !a.Next.Equal(now.Add(time.Minute)) {
+		t.Fatal(a)
+	}
+	s.record("fakeddisorder", false, false, now.Add(time.Minute), true)
+	a = s.Families["fakeddisorder"]
+	if a.RetryEndurance || !a.Next.Equal(now.Add(11*time.Minute)) {
+		t.Fatal(a)
 	}
 }

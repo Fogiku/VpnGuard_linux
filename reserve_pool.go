@@ -132,7 +132,7 @@ func (m *zapret2) maintainPool(current int) {
 	if candidate.Args == "" && len(queue) > 0 {
 		best := queue[0]
 		for _, q := range queue {
-			if q.controlled == best.controlled && q.renewal == best.renewal && q.failures == best.failures && q.runs == best.runs && q.distance <= best.distance+1 && reserveFamily(q.profile.Args) == m.poolAdvice {
+			if q.retryEndurance == best.retryEndurance && q.controlled == best.controlled && q.renewal == best.renewal && q.failures == best.failures && q.runs == best.runs && q.distance <= best.distance+1 && reserveFamily(q.profile.Args) == m.poolAdvice {
 				best = q
 				break
 			}
@@ -236,7 +236,7 @@ func (m *zapret2) maintainPool(current int) {
 		if !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) || m.running != "" && m.running != activeName {
 			return
 		}
-		state.record(reserveFamily(candidate.Args), passed, measured, time.Now())
+		state.record(reserveFamily(candidate.Args), passed, measured, time.Now(), trial.RetryEndurance)
 		m.poolSearchMetrics = state.summary()
 		m.poolNext = time.Now().Add(time.Minute)
 		if !measured {
@@ -284,6 +284,7 @@ func (m *zapret2) maintainPool(current int) {
 }
 
 type isolatedResult struct {
+	RetryEndurance   bool `json:",omitempty"`
 	Passed, Measured bool
 	Detail           string
 	Focus            string `json:",omitempty"`

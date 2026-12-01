@@ -25,6 +25,11 @@ def sample_ok(sample):
             and bool(sample.get("media_network", {}).get("peers")))
 
 
+def control_failure(sample):
+    status = sample.get('control_http')
+    return 'HTTP ' + str(status) if status is not None else sample.get('control_error', 'нет HTTP-ответа')
+
+
 def queue(pid):
     for line in Path('/proc/net/netfilter/nfnetlink_queue').read_text().splitlines():
         fields = line.split()
@@ -131,7 +136,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                             return result(False, False, 'Короткая проверка: нет подтверждённого измерения')
                         sample, = json.loads(run.stdout)['samples']
                         if not 200 <= (sample.get('control_http') or 0) < 300:
-                            return result(False, False, 'Короткая проверка: недоступен HTTPS-контроль')
+                            return result(False, False, 'Короткая проверка: HTTPS-контроль · ' + control_failure(sample))
                         ok = (sample.get('discord_gateway') == 'hello' if screen == 'discord' else
                               sample.get('playback') == 'playing' and bool(sample.get('media_network', {}).get('peers')))
                         return result(ok, True, screen + (' проходит' if ok else ' не проходит'))
@@ -160,7 +165,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     if not final or final[:2] != initial[:2] or final[2] == before_browser[2]:
                         raise ValueError('прохождение испытательной очереди не подтверждено')
                     if any(not 200 <= (s.get('control_http') or 0) < 300 for s in samples):
-                        return result(False, False, 'Недоступен контроль HTTPS. Результат испытания стратегии не сохранён.')
+                        details = ', '.join(control_failure(s) for s in samples if not 200 <= (s.get('control_http') or 0) < 300)
+                        return result(False, False, 'Контроль HTTPS коротких проб · ' + details)
                     ok = len(samples) == 2 and all(sample_ok(s) for s in samples)
                     detail = ('Все цели шлюза, YouTube и Discord подтверждены' if ok
                               else 'Успешные проверки из двух: HTTPS %d, Discord Hello %d, видео ≥5 с с адресом CDN %d' % (
@@ -184,7 +190,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         if not end or end[:2] != final[:2] or end[2] == final[2]:
                             raise ValueError('Длительная проверка не подтверждена испытательной очередью')
                         if not 200 <= (sample.get('control_http') or 0) < 300:
-                            return result(False, False, 'Недоступен независимый HTTPS-контроль длительной проверки')
+                            return dict(result(False, False, 'Контроль HTTPS длительной проверки · ' + control_failure(sample)),
+                                        RetryEndurance=True)
                         seconds = sample.get('continuous_seconds', 0)
                         ok = sample_ok(sample) and seconds >= 90
                         detail = (f"Длительная проверка: видео {seconds:g}/90 с, "

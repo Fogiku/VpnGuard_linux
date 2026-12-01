@@ -18,6 +18,8 @@ const reserveSearchFile = "zapret-search.json"
 type searchAttempt struct {
 	Runs, Failures int
 	Next           time.Time
+	RetryEndurance bool
+	RetryUsed      bool
 }
 type reserveSearchState struct {
 	Key                   string
@@ -42,14 +44,22 @@ func (s reserveSearchState) summary() string {
 	return text
 }
 
-func (s *reserveSearchState) record(family string, passed, measured bool, now time.Time) {
+func (s *reserveSearchState) record(family string, passed, measured bool, now time.Time, endurance bool) {
 	a := s.Families[family]
+	a.RetryEndurance = endurance && !measured && !a.RetryUsed
+	if measured {
+		a.RetryUsed = false
+	} else if a.RetryEndurance {
+		a.RetryUsed = true
+	}
 	if a.Runs > 0 {
 		s.Repeats++
 	}
 	a.Runs++
 	s.Attempts++
 	switch {
+	case a.RetryEndurance:
+		a.Next = now.Add(time.Minute)
 	case !measured:
 		a.Next = now.Add(10 * time.Minute)
 	case passed:
@@ -71,7 +81,7 @@ func (s *reserveSearchState) record(family string, passed, measured bool, now ti
 // These profiles test independent TLS choices for the video CDN and other sites.
 func serviceReserveCatalog() []zStrategy {
 	var profiles []zStrategy
-	for _, video := range []string{"fakedsplit", "fakeddisorder", "multisplit", "hostfakesplit"} {
+	for _, video := range []string{"fakedsplit", "fakeddisorder", "multisplit", "hostfakesplit", "fake", "multidisorder"} {
 		for _, other := range []string{"fakedsplit", "fake", "multisplit", "multidisorder", "hostfakesplit", "fakeddisorder"} {
 			if video == other {
 				continue
@@ -151,6 +161,7 @@ type searchChoice struct {
 	profile                           zStrategy
 	renewal, failures, runs, distance int
 	controlled                        bool
+	retryEndurance                    bool
 }
 
 func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchState) []searchChoice {
@@ -207,12 +218,15 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 				distance++
 			}
 		}
-		choices = append(choices, searchChoice{s, renewal, max(a.Failures, history[family]), a.Runs, distance, experience.Key == m.poolKey("") && controlledTrial(family, experience.Trials)})
+		choices = append(choices, searchChoice{s, renewal, max(a.Failures, history[family]), a.Runs, distance, experience.Key == m.poolKey("") && controlledTrial(family, experience.Trials), a.RetryEndurance})
 	}
 	sort.SliceStable(choices, func(i, j int) bool {
 		a, b := choices[i], choices[j]
 		if a.renewal != b.renewal {
 			return a.renewal < b.renewal
+		}
+		if a.retryEndurance != b.retryEndurance {
+			return a.retryEndurance
 		}
 		if a.runs != b.runs {
 			return a.runs < b.runs
