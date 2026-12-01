@@ -72,7 +72,7 @@ func (s *reserveSearchState) record(family string, passed, measured bool, now ti
 func serviceReserveCatalog() []zStrategy {
 	var profiles []zStrategy
 	for _, video := range []string{"fakedsplit", "fakeddisorder", "multisplit", "hostfakesplit"} {
-		for _, other := range []string{"fakedsplit", "fake"} {
+		for _, other := range []string{"fakedsplit", "fake", "multisplit", "multidisorder", "hostfakesplit", "fakeddisorder"} {
 			if video == other {
 				continue
 			}

@@ -231,6 +231,13 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 			used = append(used, strategySteps(last.Args))
 			existing[reserveFamily(last.Args)] = true
 		}
+		state := loadSearch((&zapret2{}).poolKey(draft.Original), time.Now())
+		for family := range state.Families {
+			if !existing[family] && !strings.HasPrefix(family, "Видео CDN · ") {
+				used = append(used, family)
+				existing[family] = true
+			}
+		}
 		context["existing_profiles_to_exclude"] = used
 	}
 	if last, err := readLatestDraft(); err == nil && last.Original == draft.Original {
@@ -285,7 +292,7 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 		return draft, err
 	}
 	if existing[reserveFamily(args)] {
-		return draft, errors.New("ИИ повторил известный профиль. Для автопополнения следующая генерация разрешена через минуту")
+		return draft, errors.New("ИИ повторил уже известное семейство. Дубликат пропущен")
 	}
 	for _, p := range draftBaselines() {
 		if p.Args == args {

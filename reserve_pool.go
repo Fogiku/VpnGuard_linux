@@ -139,11 +139,37 @@ func (m *zapret2) maintainPool(current int) {
 		}
 		candidate = best.profile
 	}
+	model := aiModel()
 	if candidate.Args == "" {
-		m.poolStatus = "Очередь ожидает перепроверки ранее испытанных семейств"
+		m.poolStatus = "Готовых кандидатов нет: ранее испытанные семейства ожидают перепроверки"
+		for _, attempt := range state.Families {
+			if attempt.Next.After(now) && attempt.Next.Before(m.poolNext) {
+				m.poolNext = attempt.Next
+			}
+		}
+		if len(m.poolSlots(current, now)) < reservePoolTarget && model != "" &&
+			!strings.HasSuffix(strings.ToLower(model), ":cloud") && !strings.HasSuffix(strings.ToLower(model), "-cloud") &&
+			!now.Before(m.poolGenerateAfter) {
+			m.poolGenerateAfter = now.Add(15 * time.Minute)
+			m.poolStatus = "Каталог исчерпан: запрошен новый кандидат у локального ИИ"
+			go func() {
+				draft, err := generateZapretDraft(activeName, "youtube", "reserve_capacity", model, "http://127.0.0.1:11434/api/chat")
+				m.tk.Lock()
+				defer m.tk.Unlock()
+				if m.stopping.Load() || m.running != activeName || m.poolKey(activeArgs) != searchKey || m.poolBusy {
+					return
+				}
+				if err != nil {
+					m.poolStatus = "Пополнение очереди: " + err.Error()
+				} else if draft.Status == "draft" {
+					m.maintainPool(m.index(m.running))
+				} else {
+					m.poolStatus = draft.Reason
+				}
+			}()
+		}
 		return
 	}
-	model := aiModel()
 	if model != "" && !strings.HasSuffix(strings.ToLower(model), ":cloud") && !strings.HasSuffix(strings.ToLower(model), "-cloud") && len(queue) > 2 && !now.Before(m.poolGenerateAfter) {
 		m.poolGenerateAfter = now.Add(15 * time.Minute)
 		var names []string
@@ -358,6 +384,9 @@ func (m *zapret2) poolTestTable() Table {
 		rows = append(rows, []string{"Поиск резервов", "Выключен"})
 	} else if !m.poolBusy && m.poolNext.After(now) && len(m.poolSlots(m.index(m.running), now)) < reservePoolTarget {
 		rows = append(rows, []string{"Следующая попытка не раньше", m.poolNext.UTC().Format("15:04:05 UTC")})
+	}
+	if m.poolStatus != "" {
+		rows = append(rows, []string{"Состояние поиска", m.poolStatus})
 	}
 	if m.poolSearchMetrics != "" {
 		rows = append(rows, []string{"Очередь", m.poolSearchMetrics})
