@@ -71,6 +71,60 @@ class PathObservationTests(unittest.TestCase):
         self.assertEqual(before, session_path.nft("list", "tables"))
 
     @unittest.skipUnless(os.getenv("VPNGUARD_PATH_NETNS") == "1", "requires disposable Linux netns")
+    def test_forwarded_session_interfaces(self):
+        import session_path
+        from flow_snapshot import snapshot
+        self.assertNotEqual(os.readlink("/proc/self/ns/net"), os.readlink("/proc/1/ns/net"))
+        def run(*cmd):
+            subprocess.run(cmd, check=True, capture_output=True, timeout=5)
+        namespaces = []
+        server = None
+        try:
+            for n, dev in enumerate(("vgclient", "vguplink"), start=1):
+                proc = subprocess.Popen(["unshare", "--net", "sleep", "60"])
+                namespaces.append(proc)
+                for _ in range(100):
+                    if os.readlink(f"/proc/{proc.pid}/ns/net") != os.readlink("/proc/self/ns/net"):
+                        break
+                    threading.Event().wait(.01)
+                else:
+                    self.fail("child namespace unavailable")
+                peer = dev + "p"
+                run("ip", "link", "add", dev, "type", "veth", "peer", "name", peer)
+                run("ip", "link", "set", peer, "netns", str(proc.pid))
+                run("ip", "addr", "add", f"10.78.{n}.1/24", "dev", dev)
+                run("ip", "link", "set", dev, "up")
+                ns = ["nsenter", "-t", str(proc.pid), "-n"]
+                run(*ns, "ip", "addr", "add", f"10.78.{n}.2/24", "dev", peer)
+                run(*ns, "ip", "link", "set", peer, "up")
+                run(*ns, "ip", "route", "add", "default", "via", f"10.78.{n}.1")
+            Path("/proc/sys/net/ipv4/ip_forward").write_text("1")
+            session_path.nft("-f", "-", script="table inet vg_ct_test { chain fw { type filter hook forward priority 0; ct state established counter; } }")
+            echo = ("import socket; s=socket.socket(2,2); s.bind(('10.78.2.2',45000)); "
+                    "print('ready',flush=True)\nwhile True:\n data,addr=s.recvfrom(64);s.sendto(data,addr)")
+            server = subprocess.Popen(["nsenter","-t",str(namespaces[1].pid),"-n",sys.executable,"-c",echo], stdout=subprocess.PIPE)
+            self.assertEqual(server.stdout.readline(), b"ready\n")
+            def exchange(_):
+                run("nsenter","-t",str(namespaces[0].pid),"-n",sys.executable,"-c",
+                    "import socket;s=socket.socket(2,2);s.settimeout(2);s.bind(('10.78.1.2',44000));"
+                    "s.sendto(b'x',('10.78.2.2',45000));assert s.recv(16)==b'x'")
+            exchange(None)
+            flow = next(r for r in snapshot()["rows"] if r["source"]=="10.78.1.2" and r["sourcePort"]==44000)
+            with mock.patch.object(session_path.time,"sleep",side_effect=exchange):
+                report = session_path.run(flow)
+            for interval in report["samples"]:
+                self.assertEqual({(p["direction"],p["interface"],p["packets"]) for p in interval["paths"]},
+                                 {("original","vguplink",1),("reply","vguplink",1)})
+        finally:
+            if server:
+                server.terminate()
+                server.wait(timeout=5)
+                server.stdout.close()
+            for proc in namespaces:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+    @unittest.skipUnless(os.getenv("VPNGUARD_PATH_NETNS") == "1", "requires disposable Linux netns")
     def test_live_socket(self):
         if os.readlink("/proc/self/ns/net") == os.readlink("/proc/1/ns/net"):
             self.fail("run in a separate network namespace")
