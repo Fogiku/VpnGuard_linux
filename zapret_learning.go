@@ -22,6 +22,14 @@ type strategyExperience struct {
 const experienceFile = "zapret-experience.json"
 
 func strategySteps(args string) string {
+	if strings.Contains(args, "--hostlist-domains=") {
+		for _, profile := range serviceReserveCatalog() {
+			if args == profile.Args {
+				return profile.Name
+			}
+		}
+		return ""
+	}
 	tls, quic := strings.CutSuffix(args, " "+quicStepArgs)
 	if quic {
 		tls = strings.Replace(tls, "--filter-tcp=443 ", "", 1)

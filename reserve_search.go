@@ -68,6 +68,20 @@ func (s *reserveSearchState) record(family string, passed, measured bool, now ti
 	}
 }
 
+// These profiles test independent TLS choices for the video CDN and other sites.
+func serviceReserveCatalog() []zStrategy {
+	var profiles []zStrategy
+	for _, video := range []string{"fakeddisorder", "multisplit", "hostfakesplit"} {
+		for _, other := range []string{"fakedsplit", "fake"} {
+			base := strings.TrimSuffix(zapretBaseArgs, " --payload=tls_client_hello")
+			args := base + " --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=tls_client_hello " + zapretStepArgs[video] +
+				" --new --filter-tcp=443 --payload=tls_client_hello " + zapretStepArgs[other] + " " + quicStepArgs
+			profiles = append(profiles, zStrategy{Name: "Видео CDN · " + video + " / остальной TLS · " + other, Args: args})
+		}
+	}
+	return profiles
+}
+
 // Use the compiler shared with manual drafts. Each generated TLS profile has
 // one split mechanism at most; fake and the separate UDP profile are optional.
 func searchCatalog(saved []zStrategy) []zStrategy {
@@ -92,7 +106,7 @@ func searchCatalog(saved []zStrategy) []zStrategy {
 			}
 		}
 	}
-	return list
+	return append(list, serviceReserveCatalog()...)
 }
 
 type searchChoice struct {
