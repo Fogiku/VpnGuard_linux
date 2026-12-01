@@ -64,6 +64,8 @@ func kernelBytes() map[string]byteReading {
 			}
 		}
 	}
+	wan := wanIface()
+	iface(wan, wan, "inet.rx", "inet.tx")
 	wg := wgMod.iface()
 	iface(wg, wg, "wg.tx", "wg.rx") // WG dashboard directions are from the clients' perspective.
 	if m, ok := mod("meduza").(*meduza); ok {

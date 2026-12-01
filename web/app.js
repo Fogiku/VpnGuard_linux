@@ -681,10 +681,21 @@ async function pMon() {
   const mods = S.modules.filter(m => m.id !== 'block' && !m.aux), cl = S.routes.clients;
   const storage = h.storage || {}, saved = storage.savedAt ? new Date(storage.savedAt * 1000).toLocaleTimeString('ru-RU') : 'ожидается';
   setHtml(`<div class="card"><p class="sub">История за последние ${span} мин, шаг 5 с. Полоса — состояние (зелёный норма, жёлтый предупреждение, красный сбой), линия — скорость. Пробелы означают отсутствие измерений.</p><span class="sub">Сохраняется до часа истории и 200 решений, максимум 4 МиБ. Запись каждые 30 с; последняя: ${esc(saved)}.${storage.error ? ` <b class="c2">Ошибка сохранения: ${esc(storage.error)}</b>` : ''}</span></div>` + networkTelemetryHtml() + `
-    <div class="sec">Узлы</div><div class="card">${mods.map(m => `<div class="chartrow"><div><b>${esc(m.name)}</b><div class="sub">${esc(m.status.state)}</div></div><div><div class="tl" data-tl="${m.id}"></div><canvas class="chart" data-ch="${m.id === 'zapret' ? 'zapret.in_bps' : m.id + '.rx'}" style="height:${sr(m.id === 'zapret' ? 'zapret.in_bps' : m.id + '.rx').length ? 70 : 0}px"></canvas></div><div class="kpi"><div class="v">${avail(m.id)}</div><div class="sub">доступность</div></div></div>`).join('')}</div>
+    <div class="sec">Узлы</div><div class="card"><div class="sub">${esc(trafficWindowLabel())}</div>${mods.map(m => `<div class="chartrow"><div><b>${esc(m.name)}</b><div class="sub">${esc(m.status.state)}</div>${nodeSpeed(m)}</div><div><div class="tl" data-tl="${m.id}"></div><canvas class="chart" data-ch="${m.id === 'zapret' ? 'zapret.in_bps' : m.id + '.rx'}" style="height:${sr(m.id === 'zapret' ? 'zapret.in_bps' : m.id + '.rx').length ? 70 : 0}px"></canvas></div><div class="kpi"><div class="v">${avail(m.id)}</div><div class="sub">доступность</div></div></div>`).join('')}</div>
     <div class="sec">Клиенты</div><div class="card">${cl.map(c => `<div class="chartrow"><div><b>${esc(c.name)}</b><div class="sub">${c.ip}</div></div><canvas class="chart" data-ch="client.${c.ip}" style="height:60px"></canvas><div class="kpi"><div class="v" style="font-size:16px">${c.tx != null ? rate(c.tx) : '—'}</div><div class="sub">сейчас ↓</div></div></div>`).join('')}</div>`);
   document.querySelectorAll('[data-tl]').forEach(el => { const a = sr(el.dataset.tl + '.level'), step = Math.max(1, Math.floor(a.length / 240)); let s = ''; for (let i = 0; i < a.length; i += step) { const bucket = a.slice(i, i + step); s += `<i class="l${bucket.some(v => v == null) ? -1 : Math.max(...bucket)}"></i>`; } el.innerHTML = s; });
   document.querySelectorAll('[data-ch]').forEach(cv => drawRateChart(cv, sr(cv.dataset.ch)));
+}
+function nodeSpeed(m) {
+  const values = S.trafficWindow?.rates;
+  const keys = m.id === 'zapret' ? ['zapret.in_bps', 'zapret.out_bps'] : [m.id + '.rx', m.id + '.tx'];
+  const shared = ['inet','wg','meduza','zapret'].includes(m.id) && values;
+  const rx = shared ? values[keys[0]] : m.metrics?.rx;
+  const tx = shared ? values[keys[1]] : m.metrics?.tx;
+  if (rx == null && tx == null) return '<div class="sub">Скорость: нет замера</div>';
+  const labels = m.id === 'wg' || m.id === 'zapret' ? ['К клиентам', 'От клиентов'] : ['Приём', 'Отправка'];
+  if (m.id === 'zapret') labels[1] = 'В интернет';
+  return `<div class="sub">${labels[0]} ↓ ${rx == null ? '—' : rate(rx)}<br>${labels[1]} ↑ ${tx == null ? '—' : rate(tx)}</div>`;
 }
 function drawRateChart(cv, a) {
     if (!a.length || !cv.clientHeight) return; const w = cv.width = cv.clientWidth * 2, hh = cv.height = cv.clientHeight * 2, g = cv.getContext('2d'), mx = Math.max(...a.filter(v => typeof v === 'number'), 1);
