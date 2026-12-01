@@ -409,6 +409,10 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 		b.WriteString(zapretCounterChain(q, incoming))
 	}
+	if cfgBool("dns.enabled", true) && cfgBool("dns.serveWG", false) && cfgBool("dns.zapretPublic", false) {
+		fmt.Fprintf(&b, "  chain wg_public_dns {\n    type nat hook prerouting priority dstnat; policy accept;\n")
+		fmt.Fprintf(&b, "    iifname %q ip saddr %s.0/24 meta mark 0x%x ip daddr { 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment \"wg.zapret.dns\"\n  }\n", wg, sub, mod("zapret").Exit().Mark)
+	}
 	fmt.Fprintf(&b, "  chain nat {\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr %s.0/24 oifname != \"%s\" masquerade\n  }\n}\n", sub, wg)
 	for _, m := range Mods {
 		if !olcVisible(m) {

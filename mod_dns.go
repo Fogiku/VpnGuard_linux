@@ -123,11 +123,24 @@ func (m *dnsModule) Fields() []Field {
 		fb("dns.enabled", "DNS и TTL-кэш", "bool", "true", "Общий выключатель локального и клиентского DNS. Отключение остановит DNS для использующих его клиентов."),
 		fb("dns.upstream", "Вышестоящий DNS (IPv4:порт)", "text", "127.0.0.53:53", "По умолчанию системный resolved с настройками MeduzaVPN/провайдера. Кэш обновляет IPv4-адреса доменов в правилах; AAAA локальный прокси отклоняет."),
 		fb("dns.serveWG", "DNS для WireGuard-клиентов", "bool", "false", "Адрес сервера WG, порт 53. Запросы принимаются только через WG-интерфейс из его подсети."),
+		fb("dns.zapretPublic", "Публичный DNS через DNS шлюза для zapret2", "bool", "false", "Запросы WG-клиентов к публичным DNS Google и Cloudflare по TCP/UDP 53 с маршрутом zapret2 обслуживает DNS шлюза. Требуется DNS для WireGuard-клиентов."),
 		fb("dns.allowLAN", "Разрешённые LAN-подсети", "textarea", "", "Частные IPv4-подсети через запятую. Требуются для включения DNS на LAN-адресе."),
 		fb("dns.lanAddress", "LAN-адрес DNS", "text", "", "Частный IPv4 этого ПК. Пусто — DNS для LAN выключен; служба привязывается к интерфейсу этого адреса."),
 	}
 }
 func (m *dnsModule) Set(key, value string) error {
+	if key == "dns.zapretPublic" {
+		if value != "true" && value != "false" {
+			return fmt.Errorf("нужно логическое значение")
+		}
+		if err := setCfg(key, value); err != nil {
+			return err
+		}
+		if routeAgentRunning {
+			applySoon("DNS: публичный DNS клиентов zapret2")
+		}
+		return nil
+	}
 	if key == "dns.loopbackPort" {
 		if value != "5353" && value != "15353" {
 			return fmt.Errorf("допустимые порты: 5353 и 15353")
@@ -193,7 +206,7 @@ func (m *dnsModule) Set(key, value string) error {
 		routingDNS.generation++
 		routingDNS.mu.Unlock()
 	}
-	if routeAgentRunning && (key == "dns.enabled" || key == "dns.upstream") {
+	if routeAgentRunning && (key == "dns.enabled" || key == "dns.upstream" || key == "dns.serveWG") {
 		applySoon("DNS: изменение настроек")
 	}
 	return nil
