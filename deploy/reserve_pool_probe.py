@@ -125,6 +125,45 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     raise ValueError('нет подтверждения владения испытательной очередью')
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
+                    component = job.get('component')
+                    if component:
+                        progress(job, phase + ' · компонент ' + component)
+                        if component == 'player':
+                            control = client(['curl', '-fsS', '--max-time', '10', '-o', '/dev/null', 'https://example.com'], '', 15)
+                            if control.returncode:
+                                return result(False, False, 'Нет независимого HTTPS-контроля')
+                            run = client([job['exe'], '--reserve-target-check', address, '--reserve-score',
+                                          '--reserve-video', job['video'], '--reserve-cdn', '',
+                                          '--reserve-player', job.get('player', '')], json.dumps(['ytspeed']), 60)
+                            if run.returncode:
+                                return result(False, False, 'Не завершена проверка скрипта плеера')
+                            score = json.loads(run.stdout)
+                            outcome = dict(result(score['Passed'], bool(score.get('Player')), '; '.join(score['Reasons'])), Player=score.get('Player', ''))
+                        else:
+                            target = ['--discord'] if component == 'discord' else ['--video-id', 'aqz-KE-bpKQ', '--continuous-seconds', '90']
+                            if component == 'tcp':
+                                target.append('--tcp-video')
+                            run = client([python, '-', *target, '--control', 'https://example.com', '--path-label',
+                                          'component', '--runs', '1', '--browser-sandbox'], job['browserProbe'], 170)
+                            if run.returncode:
+                                return result(False, False, 'Браузер не завершил проверку')
+                            sample, = json.loads(run.stdout)['samples']
+                            if not 200 <= (sample.get('control_http') or 0) < 300:
+                                return result(False, False, 'HTTPS-контроль · ' + control_failure(sample))
+                            if component == 'discord':
+                                hello = sample.get('discord_gateway')
+                                outcome = result(hello == 'hello', True, 'Discord · ' + str(hello))
+                            else:
+                                protocols = {p['protocol'] for p in sample['media_network']['peers']}
+                                known = {'h3'} if component == 'quic' else {'h2','http/1.1'}
+                                measured = bool(protocols) and protocols <= known and not sample['media_network']['truncated']
+                                seconds = sample.get('continuous_seconds', 0)
+                                outcome = result(measured and seconds >= 90 and sample['playback']=='playing', measured,
+                                                 f"Видео {seconds:g}/90 с · CDN " + (', '.join(sorted(protocols)) or 'не определён'))
+                        after = queue(proc.pid)
+                        if not after or after[:2] != initial[:2] or after[2] == initial[2]:
+                            return result(False, False, 'Испытательная очередь не подтверждена')
+                        return outcome
                     screen = job.get('screen')
                     if screen in ('discord', 'video'):
                         progress(job, phase + ' · короткая проверка ' + screen)
@@ -226,6 +265,19 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
 
 
 def qualify(job, probe=verify):
+    if job.get('component'):
+        candidate = dict(job, phase='Кандидат')
+        reference = dict(job, args=job['baseline'], phase='Сравнение')
+        first, second = (reference, candidate) if job.get('reverse') else (candidate, reference)
+        a = probe(first)
+        if not a['Measured']:
+            return result(False, False, first['phase'] + ' · ' + a['Detail'])
+        if a.get('Player'):
+            second['player'] = a['Player']
+        b = probe(second)
+        c, r = (b, a) if job.get('reverse') else (a, b)
+        measured = c['Measured'] and r['Measured'] and (c['Passed'] or r['Passed'])
+        return result(c['Passed'] and measured, measured, 'Кандидат: ' + c['Detail'] + ' · Сравнение: ' + r['Detail'])
     focus = job.get('focus')
     if not job.get('compare') and job.get('baseline') and focus in ('video', 'discord'):
         quick = dict(job, screen=focus)

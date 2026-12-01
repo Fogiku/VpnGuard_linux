@@ -242,6 +242,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reserve-progress-fd", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--video-id")
+    parser.add_argument("--tcp-video", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--continuous-seconds", type=int, choices=(5, 90), default=5)
     parser.add_argument("--discord", action="store_true", help="Check Discord Gateway WebSocket Hello")
     parser.add_argument("--control", required=True, help="Independent HTTPS URL expected to return 2xx")
@@ -274,7 +275,7 @@ def main():
     if urlsplit(args.control).scheme != "https" or not urlsplit(args.control).hostname:
         parser.error("expected an HTTPS control URL")
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel=args.channel, chromium_sandbox=args.browser_sandbox)
+        browser = pw.chromium.launch(channel=args.channel, chromium_sandbox=args.browser_sandbox, args=["--disable-quic"] if args.tcp_video else [])
         try:
             lab = None
             if args.lab_session:

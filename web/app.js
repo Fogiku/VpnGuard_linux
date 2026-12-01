@@ -458,10 +458,10 @@ function olcInstallHtml(status) {
 }
 function zapretPageHtml(m, tests, traffic) {
   const st = m.status;
-  const groups = {strategies: [], ai: [], settings: []};
+  const groups = {components: [], strategies: [], ai: [], settings: []};
   for (const [index, table] of (m.tables || []).entries()) {
     if (table.id === 'zapret-tests') continue;
-    const group = table.title === 'Стратегии' || table.title === 'Последнее автоматическое переключение'
+    const group = table.id === 'zapret-components' ? 'components' : table.title === 'Стратегии' || table.title === 'Последнее автоматическое переключение'
       ? 'strategies' : ['Последний черновик ИИ', 'Локальный ИИ'].includes(table.title) ? 'ai' : 'settings';
     groups[group].push(blockHtml(table, index));
   }
@@ -475,6 +475,7 @@ function zapretPageHtml(m, tests, traffic) {
   return hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why)
     + `<section class="card"><h3>Работа шлюза</h3><table class="kv">${st.kv.map(([k,v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></section>`
     + tests
+    + section('components', 'Пулы компонентов', groups.components.join(''))
     + section('strategies', 'Стратегии и переключения', contents('strategies'))
     + section('ai', 'Локальный ИИ и черновики', contents('ai'))
     + traffic

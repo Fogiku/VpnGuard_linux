@@ -164,7 +164,7 @@ type searchChoice struct {
 	retryEndurance                    bool
 }
 
-func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchState) []searchChoice {
+func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchState, assembled ...zStrategy) []searchChoice {
 	active := reserveFamily(m.strat[current].Args)
 	protected := map[string]bool{active: true}
 	for _, s := range m.strat {
@@ -187,7 +187,7 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 	}
 	var choices []searchChoice
 	seen := map[string]bool{}
-	for _, s := range searchCatalog(m.strat) {
+	for _, s := range append(assembled, searchCatalog(m.strat)...) {
 		family := reserveFamily(s.Args)
 		if protected[family] || seen[family] || !eligiblePoolArgs(s.Args) {
 			continue

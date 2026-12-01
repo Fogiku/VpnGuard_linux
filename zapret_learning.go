@@ -23,6 +23,9 @@ type strategyExperience struct {
 const experienceFile = "zapret-experience.json"
 
 func strategySteps(args string) string {
+	if r, ok := readRecipe(args); ok {
+		return r.profile().Name
+	}
 	if strings.Contains(args, "--hostlist-domains=") {
 		for _, profile := range serviceReserveCatalog() {
 			if args == profile.Args {

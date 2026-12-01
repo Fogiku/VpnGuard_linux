@@ -37,6 +37,7 @@ type checkProgress struct {
 }
 
 type zapret2 struct {
+	armAfter              time.Time
 	reserveProgressPath   string
 	progress              map[string]checkProgress
 	compareBusy           bool
@@ -533,6 +534,9 @@ func (m *zapret2) Tick() {
 		m.recordHealth(check, "Все цели доступны")
 		return
 	}
+	if cfgBool("zapret.reservePool", false) {
+		m.recheckArms(check)
+	}
 	due := m.recoveryDue(mode, check)
 	if !due {
 		m.recordHealth(check, m.recoveryWait(mode))
@@ -640,6 +644,7 @@ func (m *zapret2) Fields() []Field {
 	return []Field{fb("zapret.enabled", "zapret2 включён", "bool", "true", ""),
 		fb("zapret.strategy", "Стратегия", "select", "", "В режиме «авто» агент переподбирает её сам, когда сайты перестают открываться", o...),
 		fb("zapret.reservePool", "Поддерживать три проверенных резерва", "bool", "false", "Проверяет запасные профили в отдельной сети на WAN через DHCP или в сети vpnguard-reserve. Нужны Playwright и Chromium. Очередь подбирает разные семейства самостоятельно. Локальная модель может уточнить приоритет."),
+		fb("zapret.componentNetwork", "Метка оператора испытательной сети", "text", "", "Измените при смене оператора за тем же шлюзом. Для каждой метки хранится свой пул компонентов."),
 		fb("zapret.reserveDNS", "DNS временной испытательной сети", "text", "", "IPv4-адрес. Пустое поле использует DNS из DHCP. Для заранее созданной сети настройте DNS самой сети."),
 		fb("zapret.reserveVideo", "ID контрольного ролика YouTube", "text", "jNQXAC9IVRw", "11 символов после watch?v=."),
 		fb("zapret.limitWgMSS", "TCP MSS 1200 для HTTPS через WG → zapret", "bool", "false", "Для новых соединений при включённом сохранении маршрута. Ограничивает размер TCP-сегмента в обоих направлениях."),
@@ -662,6 +667,11 @@ func (m *zapret2) Set(k, v string) error {
 }
 func (m *zapret2) setLocked(k, v string) error {
 	switch k {
+	case "zapret.componentNetwork":
+		v = strings.TrimSpace(v)
+		if len(v) > 96 {
+			return errors.New("метка сети слишком длинная")
+		}
 	case "zapret.reserveDNS":
 		v = strings.TrimSpace(v)
 		if v != "" {
@@ -840,7 +850,7 @@ func (m *zapret2) Tables() []Table {
 		rows = append(rows, []string{s.Name, s.Args, s.Last, st, working})
 	}
 	return []Table{{Title: "Стратегии", StrategyReports: reports, Note: strings.TrimSpace(m.compareStatus + " " + m.poolNote(m.index(m.running))), Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние", "Проверка"}, Rows: rows,
-		Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, m.draftTable(), aiSetupTable(), reserveRecoveryTable(), m.poolTestTable()}
+		Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, m.draftTable(), aiSetupTable(), reserveRecoveryTable(), m.poolTestTable(), m.armTable()}
 }
 func (m *zapret2) Checks() []Check {
 	return []Check{

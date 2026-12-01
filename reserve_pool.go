@@ -37,6 +37,9 @@ type reserveProof struct {
 func (m *zapret2) poolKey(args string) string {
 	data, _ := json.Marshal([]any{args, m.targets(), cfg("zapret.reserveVideo", "jNQXAC9IVRw"), cfg("net.wan", ""), cfg("zapret.reserveDNS", "")})
 	if args != "" {
+		if _, assembled := readRecipe(args); assembled {
+			return draftHash("assembled:" + m.armFile() + string(data))
+		}
 		return draftHash("reserve-90s-v1:" + string(data))
 	}
 	return draftHash(string(data))
@@ -102,6 +105,14 @@ func (m *zapret2) maintainPool(current int) {
 	now := time.Now()
 	d, draftErr := readLatestDraft()
 	fresh := draftErr == nil && d.Original == m.strat[current].Args && d.SHA256+d.Created != m.poolDraftAttempt && !slices.ContainsFunc(m.strat, func(s zStrategy) bool { return s.Args == d.Args })
+	armFile := m.armFile()
+	arms := readArmPool(armFile)
+	if !fresh && !now.Before(m.armAfter) {
+		if c, ok := arms.next(now); ok {
+			m.startArm(armFile, arms, c, m.running)
+			return
+		}
+	}
 	if !fresh && now.Before(m.poolNext) {
 		return
 	}
@@ -118,7 +129,7 @@ func (m *zapret2) maintainPool(current int) {
 	searchKey := m.poolKey(activeArgs)
 	state := loadSearch(searchKey, now)
 	m.poolSearchMetrics = state.summary()
-	queue := m.searchQueue(current, now, state)
+	queue := m.searchQueue(current, now, state, arms.assemblies(now)...)
 	if draftErr == nil && d.Original == activeArgs && eligiblePoolArgs(d.Args) && reserveFamily(d.Args) != reserveFamily(activeArgs) && (fresh || (d.SHA256+d.Created == m.poolDraftRetry && !m.poolRetryAt.IsZero() && !now.Before(m.poolRetryAt))) {
 		family := reserveFamily(d.Args)
 		duplicate := slices.ContainsFunc(m.poolSlots(current, now), func(i int) bool { return reserveFamily(m.strat[i].Args) == family })
@@ -252,6 +263,24 @@ func (m *zapret2) maintainPool(current int) {
 			full = 1
 		}
 		m.learnResult(candidate.Args, "reserve_browser_90s", full, 1, status, trial.Focus)
+		if !passed && trial.Focus != "" {
+			if recipe, ok := readRecipe(candidate.Args); ok {
+				p := readArmPool(armFile)
+				for i, v := range recipe {
+					if (trial.Focus == "discord" && i == 1) || (trial.Focus == "video" && (i == 0 || i == 3)) {
+						k := armKey(i, v)
+						a := p[k]
+						if a.valid(time.Now()) && time.Since(a.Last) > 30*time.Minute {
+							a.Next = time.Now()
+							p[k] = a
+						}
+					}
+				}
+				if err := saveJSON(armFile, p); err != nil {
+					Log("WARN", "zapret2: %v", err)
+				}
+			}
+		}
 		// Continue on the next scheduler tick once this isolated worker has exited.
 		m.poolNext = time.Time{}
 		if candidate.failureWindow() == time.Hour {
@@ -295,6 +324,13 @@ type isolatedResult struct {
 }
 
 func isolatedProbe(args string, targets []string, video string, compare bool, baseline ...string) isolatedResult {
+	base := ""
+	if len(baseline) == 1 {
+		base = baseline[0]
+	}
+	return isolatedJob(args, targets, video, compare, base, "", false)
+}
+func isolatedJob(args string, targets []string, video string, compare bool, base, component string, reverse bool) isolatedResult {
 	parent, err := os.Readlink("/proc/self/ns/net")
 	exe, exeErr := os.Executable()
 	if err != nil || exeErr != nil {
@@ -313,12 +349,16 @@ func isolatedProbe(args string, targets []string, video string, compare bool, ba
 			job["progress"] = path
 		}
 	}
-	if len(baseline) == 1 && eligiblePoolArgs(baseline[0]) {
-		job["baseline"] = strings.Fields(baseline[0])
+	if base != "" && eligiblePoolArgs(base) {
+		job["baseline"] = strings.Fields(base)
 		var history strategyExperience
 		if loadJSON(experienceFile, &history) && history.Key == (&zapret2{}).poolKey("") {
 			job["focus"] = previousFailure(strategySteps(args), history.Trials)
 		}
+	}
+	if component != "" {
+		job["component"] = component
+		job["reverse"] = reverse
 	}
 	command := "ip"
 	cmdArgs := []string{"netns", "exec", "vpnguard-reserve", "unshare", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reservePoolWorker}
