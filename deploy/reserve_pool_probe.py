@@ -38,6 +38,16 @@ def queue(pid):
     return None
 
 
+def transfer_detail(sample):
+    media = sample.get("media_network", {})
+    data = media.get("transfers")
+    if data is None or media.get("observer") != "available":
+        return ""
+    return (f" · CDN: запросов {data['requested']}, завершено {data['finished']}, "
+            f"ошибок {data['failed']}, в работе {data['pending']}, получено {data['received_bytes']} Б"
+            + (f", {data['last_error']}" if data.get("last_error") else ""))
+
+
 def progress(job, label, done=0, total=0):
     path = job.get('progress')
     if path:
@@ -159,7 +169,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                 measured = bool(protocols) and protocols <= known and not sample['media_network']['truncated']
                                 seconds = sample.get('continuous_seconds', 0)
                                 outcome = result(measured and seconds >= 90 and sample['playback']=='playing', measured,
-                                                 f"Видео {seconds:g}/90 с · CDN " + (', '.join(sorted(protocols)) or 'не определён'))
+                                                 f"Видео {seconds:g}/90 с · CDN " + (', '.join(sorted(protocols)) or 'не определён') + transfer_detail(sample))
                         after = queue(proc.pid)
                         if not after or after[:2] != initial[:2] or after[2] == initial[2]:
                             return result(False, False, 'Испытательная очередь не подтверждена')
@@ -236,6 +246,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         detail = (f"Длительная проверка: видео {seconds:g}/90 с, "
                                   f"CDN {'есть' if sample.get('media_network', {}).get('peers') else 'нет'}, "
                                   f"Discord {sample.get('discord_gateway')}, HTTPS {sample.get('control_http')}")
+                        detail += transfer_detail(sample)
                         samples = [sample]
                         required = 90
                     else:

@@ -70,6 +70,7 @@ func readRecipe(args string) (armRecipe, bool) {
 
 type armRecord struct {
 	OK, Failed, Unknown, Streak int
+	UnknownStreak               int
 	Last, Confirmed, Next       time.Time
 	Detail                      string
 }
@@ -119,10 +120,16 @@ func (p armPool) update(i int, v string, res isolatedResult, now time.Time) {
 	before := a.Last
 	a.Last = now
 	a.Detail = res.Detail
+	if res.Measured {
+		a.UnknownStreak = 0
+	}
 	switch {
 	case !res.Measured:
 		a.Unknown++
-		a.Next = now.Add(15 * time.Minute)
+		if a.UnknownStreak < 4 {
+			a.UnknownStreak++
+		}
+		a.Next = now.Add((15 * time.Minute) << (a.UnknownStreak - 1))
 	case !res.Passed:
 		a.Failed++
 		a.Streak = 0

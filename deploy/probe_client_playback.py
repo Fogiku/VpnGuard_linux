@@ -153,6 +153,39 @@ def inspect_egress(context, url, network):
     return result
 
 
+def observe_media_transfers(session, media):
+    active = set()
+    counts = dict(requested=0, finished=0, failed=0, pending=0, received_bytes=0)
+    media["transfers"] = counts
+
+    def requested(event):
+        key = event["requestId"]
+        active.discard(key)  # Redirects reuse the request ID.
+        url = urlsplit(event["request"]["url"])
+        if url.scheme == "https" and (url.hostname or "").endswith(".googlevideo.com") and url.path == "/videoplayback":
+            active.add(key)
+            counts["requested"] += 1
+        counts["pending"] = len(active)
+
+    def received(event):
+        if event["requestId"] in active:
+            counts["received_bytes"] += event["dataLength"]
+
+    def ended(event, outcome):
+        if event["requestId"] in active:
+            active.remove(event["requestId"])
+            counts[outcome] += 1
+            counts["pending"] = len(active)
+            if outcome == "failed":
+                code = re.fullmatch(r"net::ERR_[A-Z0-9_]+", event.get("errorText", ""))
+                counts["last_error"] = code[0] if code else "unknown"
+
+    session.on("Network.requestWillBeSent", requested)
+    session.on("Network.dataReceived", received)
+    session.on("Network.loadingFinished", lambda event: ended(event, "finished"))
+    session.on("Network.loadingFailed", lambda event: ended(event, "failed"))
+
+
 def record_media_peer(event, summary):
     response = event["response"]
     url = urlsplit(response["url"])
@@ -207,6 +240,7 @@ def measure(browser, target, control, discord=False, egress=None, required=5, pr
             try:
                 session = context.new_cdp_session(page)
                 session.on("Network.responseReceived", lambda event: record_media_peer(event, media))
+                observe_media_transfers(session, media)
                 session.send("Network.enable")
                 session.send("Network.setCacheDisabled", {"cacheDisabled": True})
             except Error:
