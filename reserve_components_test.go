@@ -21,6 +21,17 @@ func TestComponentPoolConfirmationAndAssembly(t *testing.T) {
 	if len(profiles) != 1 {
 		t.Fatal(profiles)
 	}
+	quicKey := armKey(3, referenceRecipe[3])
+	saved := p[quicKey]
+	delete(p, quicKey)
+	if len(p.assemblies(at)) != 1 || p.count(3, at) != 0 {
+		t.Fatal("TCP candidate should enter qualification without claiming QUIC confirmation")
+	}
+	p.update(3, referenceRecipe[3], isolatedResult{Measured: true}, at)
+	if len(p.assemblies(at)) != 0 {
+		t.Fatal("known failed reference QUIC option reused")
+	}
+	p[quicKey] = saved
 	r, ok := readRecipe(profiles[0].Args)
 	if !ok || r != referenceRecipe || !eligiblePoolArgs(profiles[0].Args) {
 		t.Fatal(r)

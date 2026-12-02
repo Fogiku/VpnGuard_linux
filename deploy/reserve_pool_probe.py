@@ -150,7 +150,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                             score = json.loads(run.stdout)
                             outcome = dict(result(score['Passed'], bool(score.get('Player')), '; '.join(score['Reasons'])), Player=score.get('Player', ''))
                         else:
-                            target = ['--discord'] if component == 'discord' else ['--video-id', 'aqz-KE-bpKQ', '--continuous-seconds', '90']
+                            target = ['--discord'] if component == 'discord' else ['--video-id', 'aqz-KE-bpKQ', '--continuous-seconds', '30']
                             if component == 'tcp':
                                 target.append('--tcp-video')
                             run = client([python, '-', *target, '--control', 'https://example.com', '--path-label',
@@ -168,8 +168,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                 known = {'h3'} if component == 'quic' else {'h2','http/1.1'}
                                 measured = bool(protocols) and protocols <= known and not sample['media_network']['truncated']
                                 seconds = sample.get('continuous_seconds', 0)
-                                outcome = result(measured and seconds >= 90 and sample['playback']=='playing', measured,
-                                                 f"Видео {seconds:g}/90 с · CDN " + (', '.join(sorted(protocols)) or 'не определён') + transfer_detail(sample))
+                                outcome = result(measured and seconds >= 30 and sample['playback']=='playing', measured,
+                                                 f"Отбор компонента: видео {seconds:g}/30 с · CDN " + (', '.join(sorted(protocols)) or 'не определён') + transfer_detail(sample))
                         after = queue(proc.pid)
                         if not after or after[:2] != initial[:2] or after[2] == initial[2]:
                             return result(False, False, 'Испытательная очередь не подтверждена')

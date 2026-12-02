@@ -277,7 +277,7 @@ def main():
     parser.add_argument("--reserve-progress-fd", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--video-id")
     parser.add_argument("--tcp-video", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--continuous-seconds", type=int, choices=(5, 90), default=5)
+    parser.add_argument("--continuous-seconds", type=int, choices=(5, 30, 90), default=5)
     parser.add_argument("--discord", action="store_true", help="Check Discord Gateway WebSocket Hello")
     parser.add_argument("--control", required=True, help="Independent HTTPS URL expected to return 2xx")
     parser.add_argument("--path-label", required=True, help="Operator label for the configured client path")

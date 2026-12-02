@@ -208,6 +208,11 @@ func (p armPool) assemblies(now time.Time) []zStrategy {
 			}
 		}
 	}
+	// A browser may consistently negotiate TCP. Keep the reference UDP setting
+	// in that case and send the assembled candidate through full qualification.
+	if len(confirmed[3]) == 0 && p[armKey(3, referenceRecipe[3])].Failed == 0 {
+		confirmed[3] = []string{referenceRecipe[3]}
+	}
 	var out []zStrategy
 	for _, a := range confirmed[0] {
 		for _, b := range confirmed[1] {
