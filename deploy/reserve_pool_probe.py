@@ -1,5 +1,5 @@
 """Check one profile inside the administrator's dedicated, routed test namespace."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -121,18 +121,22 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
         queues = Path('/proc/net/netfilter/nfnetlink_queue')
         if queues.exists() and any(line.split()[:1] == ['200'] for line in queues.read_text().splitlines()):
             raise ValueError('очередь 200 испытательной сети уже занята')
-        with subprocess.Popen(['/opt/zapret2/nfq2/nfqws2', *job['args']], cwd='/opt/zapret2',
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+        plain = job.get('plain') and job.get('component') == 'tcp'
+        if plain:
+            rules = rules.replace('queue num 200', 'counter')
+        with (nullcontext(None) if plain else subprocess.Popen(['/opt/zapret2/nfq2/nfqws2', *job['args']], cwd='/opt/zapret2',
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)) as proc:
             try:
-                for _ in range(50):
-                    if proc.poll() is not None:
-                        return result(False, True, 'Испытательный nfqws2 завершился при запуске профиля')
-                    if queue(proc.pid) is not None:
-                        break
-                    time.sleep(.1)
-                initial = queue(proc.pid)
-                if initial is None:
-                    raise ValueError('нет подтверждения владения испытательной очередью')
+                if not plain:
+                    for _ in range(50):
+                        if proc.poll() is not None:
+                            return result(False, True, 'Испытательный nfqws2 завершился при запуске профиля')
+                        if queue(proc.pid) is not None:
+                            break
+                        time.sleep(.1)
+                    initial = queue(proc.pid)
+                    if initial is None:
+                        raise ValueError('нет подтверждения владения испытательной очередью')
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
                     component = job.get('component')
@@ -167,9 +171,17 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                 protocols = {p['protocol'] for p in sample['media_network']['peers']}
                                 known = {'h3'} if component == 'quic' else {'h2','http/1.1'}
                                 measured = bool(protocols) and protocols <= known and not sample['media_network']['truncated']
+                                transfers = sample['media_network'].get('transfers', {})
+                                if (component == 'tcp' and not protocols and sample['media_network'].get('observer') == 'available'
+                                        and transfers.get('received_bytes') == 0 and transfers.get('failed', 0) >= 2
+                                        and transfers.get('last_error') in ('net::ERR_TIMED_OUT', 'net::ERR_SSL_PROTOCOL_ERROR',
+                                                                           'net::ERR_CONNECTION_RESET')):
+                                    measured = True
                                 seconds = sample.get('continuous_seconds', 0)
                                 outcome = result(measured and seconds >= 30 and sample['playback']=='playing', measured,
                                                  f"Отбор компонента: видео {seconds:g}/30 с · CDN " + (', '.join(sorted(protocols)) or 'не определён') + transfer_detail(sample))
+                        if plain:
+                            return outcome
                         after = queue(proc.pid)
                         if not after or after[:2] != initial[:2] or after[2] == initial[2]:
                             return result(False, False, 'Испытательная очередь не подтверждена')
@@ -268,11 +280,12 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                 finally:
                     subprocess.run(['nft','delete','table','inet',table],check=True)
             finally:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+                if proc is not None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
 
 
 def qualify(job, probe=verify):
@@ -281,14 +294,27 @@ def qualify(job, probe=verify):
         reference = dict(job, args=job['baseline'], phase='Сравнение')
         first, second = (reference, candidate) if job.get('reverse') else (candidate, reference)
         a = probe(first)
-        if not a['Measured']:
+        diagnostic = job['component'] == 'tcp' and bool(job.get('activeArgs'))
+        if not a['Measured'] and not diagnostic:
             return result(False, False, first['phase'] + ' · ' + a['Detail'])
         if a.get('Player'):
             second['player'] = a['Player']
         b = probe(second)
         c, r = (b, a) if job.get('reverse') else (a, b)
         measured = c['Measured'] and r['Measured'] and (c['Passed'] or r['Passed'])
-        return result(c['Passed'] and measured, measured, 'Кандидат: ' + c['Detail'] + ' · Сравнение: ' + r['Detail'])
+        detail = 'Кандидат: ' + c['Detail'] + ' · Сравнение: ' + r['Detail']
+        if diagnostic:
+            controls = [('Без обработки', dict(job, plain=True)),
+                        ('Действующий профиль', dict(job, args=job['activeArgs']))]
+            for label, config in (reversed(controls) if job.get('reverse') else controls):
+                if not config.get('plain') and config['args'] in (candidate['args'], reference['args']):
+                    obs = c if config['args'] == candidate['args'] else r
+                else:
+                    obs = probe(dict(config, phase=label))
+                detail += ' · ' + label + ': ' + obs['Detail']
+                if obs['Measured'] and obs['Passed'] and c['Measured']:
+                    measured = True
+        return result(c['Passed'] and measured, measured, detail)
     focus = job.get('focus')
     if not job.get('compare') and job.get('baseline') and focus in ('video', 'discord'):
         quick = dict(job, screen=focus)

@@ -19,6 +19,18 @@ class ReservePlaybackTests(unittest.TestCase):
             self.assertEqual('screen' not in calls[-1], full)
             self.assertEqual(len(calls), len(outcomes))
 
+    def test_tcp_diagnosis_keeps_common_failure_inconclusive(self):
+        for direct_passes in (False, True):
+            calls = []
+            def probe(job):
+                calls.append(job["phase"])
+                return dict(Passed=direct_passes and job.get("plain", False), Measured=True, Detail="sample")
+            job = dict(component="tcp", args=["candidate"], baseline=["reference"], activeArgs=["active"])
+            outcome = qualify(job, probe)
+            self.assertEqual(calls, ["Кандидат", "Сравнение", "Без обработки", "Действующий профиль"])
+            self.assertEqual(outcome["Measured"], direct_passes)
+            self.assertFalse(outcome["Passed"])
+
     def test_requires_control_websocket_and_observed_media(self):
         sample = dict(control_http=204, discord_gateway='hello', playback='playing',
                       continuous_seconds=5, media_network={'peers': [{'protocol': 'h2'}]})

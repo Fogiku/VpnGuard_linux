@@ -328,9 +328,9 @@ func isolatedProbe(args string, targets []string, video string, compare bool, ba
 	if len(baseline) == 1 {
 		base = baseline[0]
 	}
-	return isolatedJob(args, targets, video, compare, base, "", false)
+	return isolatedJob(args, targets, video, compare, base, "", false, "")
 }
-func isolatedJob(args string, targets []string, video string, compare bool, base, component string, reverse bool) isolatedResult {
+func isolatedJob(args string, targets []string, video string, compare bool, base, component string, reverse bool, activeArgs string) isolatedResult {
 	parent, err := os.Readlink("/proc/self/ns/net")
 	exe, exeErr := os.Executable()
 	if err != nil || exeErr != nil {
@@ -359,6 +359,9 @@ func isolatedJob(args string, targets []string, video string, compare bool, base
 	if component != "" {
 		job["component"] = component
 		job["reverse"] = reverse
+		if component == "tcp" && eligiblePoolArgs(activeArgs) {
+			job["activeArgs"] = strings.Fields(activeArgs)
+		}
 	}
 	command := "ip"
 	cmdArgs := []string{"netns", "exec", "vpnguard-reserve", "unshare", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reservePoolWorker}
