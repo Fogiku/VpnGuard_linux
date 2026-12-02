@@ -33,7 +33,12 @@ SAMPLE = """() => {
         if (video.buffered.start(i) <= video.currentTime && video.currentTime <= video.buffered.end(i))
             buffer = video.buffered.end(i) - video.currentTime;
     }
-    return {buffer, ready: video.readyState, paused: video.paused, time: video.currentTime, frames: quality.totalVideoFrames - quality.droppedVideoFrames,
+    const player = document.querySelector('#movie_player');
+    const status = player.getPlayerResponse?.()?.playabilityStatus?.status;
+    return {duration: Number.isFinite(video.duration) ? video.duration : null,
+            ended: video.ended, playerState: player.getPlayerState?.() ?? null,
+            playability: typeof status === 'string' && /^[A-Z_]{1,48}$/.test(status) ? status : null,
+            mediaError: video.error?.code ?? 0, network: video.networkState, buffer, ready: video.readyState, paused: video.paused, time: video.currentTime, frames: quality.totalVideoFrames - quality.droppedVideoFrames,
             source: video.currentSrc, seeking: video.seeking, error: !!video.error};
 }"""
 
@@ -48,6 +53,9 @@ def playback(page, seconds, required=5, progress_fd=None, interruption=None):
         page.wait_for_timeout(500)
         sample = page.evaluate(SAMPLE)
         now = time.monotonic()
+        if sample and interruption is not None:
+            interruption["player"] = {key: sample.get(key) for key in
+                                      ("time", "duration", "ended", "playerState", "playability", "mediaError", "network")}
         if sample and sample["error"]:
             return "media_error", round(longest, 1)
         if sample and previous and sample["source"] == previous["source"]:

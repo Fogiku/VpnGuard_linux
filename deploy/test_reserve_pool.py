@@ -31,6 +31,19 @@ class ReservePlaybackTests(unittest.TestCase):
             self.assertEqual(outcome["Measured"], direct_passes)
             self.assertFalse(outcome["Passed"])
 
+    def test_endurance_failure_compared_with_exact_active_profile(self):
+        for active_passes in (False, True):
+            calls = []
+            def probe(job):
+                calls.append(job["args"])
+                if job.get("enduranceOnly"):
+                    return dict(Passed=active_passes, Measured=True, Detail="control")
+                return dict(Passed=False, Measured=True, CompareEndurance=True, Detail="candidate")
+            outcome = qualify(dict(args=["candidate"], baseline=["active"]), probe)
+            self.assertEqual(calls, [["candidate"], ["active"]])
+            self.assertEqual(outcome["Measured"], active_passes)
+            self.assertFalse(outcome["Passed"])
+
     def test_requires_control_websocket_and_observed_media(self):
         sample = dict(control_http=204, discord_gateway='hello', playback='playing',
                       continuous_seconds=5, media_network={'peers': [{'protocol': 'h2'}]})

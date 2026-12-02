@@ -74,6 +74,36 @@ def progress_channel(job):
             stream.close()
 
 
+def endurance_probe(job, python, client, proc, initial):
+    with progress_channel(job) as fds:
+        command = [python, '-', '--video-id', 'aqz-KE-bpKQ', '--discord', '--control',
+                   'https://example.com', '--path-label', 'reserve', '--runs', '1',
+                   '--continuous-seconds', '90', '--browser-sandbox']
+        if fds:
+            command.extend(['--reserve-progress-fd', str(fds[0])])
+        endurance = client(command, job['browserProbe'], 155, pass_fds=fds)
+    if endurance.returncode:
+        raise ValueError('Длительная проверка браузера не завершена')
+    sample, = json.loads(endurance.stdout)['samples']
+    end = queue(proc.pid)
+    if not end or end[:2] != initial[:2] or end[2] == initial[2]:
+        raise ValueError('Длительная проверка не подтверждена испытательной очередью')
+    if not 200 <= (sample.get('control_http') or 0) < 300:
+        return sample, dict(result(False, False, 'Контроль HTTPS длительной проверки · ' + control_failure(sample)), RetryEndurance=True)
+    seconds = sample.get('continuous_seconds', 0)
+    ok = sample_ok(sample) and seconds >= 90
+    detail = (f"Длительная проверка: видео {seconds:g}/90 с, "
+              f"CDN {'есть' if sample.get('media_network', {}).get('peers') else 'нет'}, "
+              f"Discord {sample.get('discord_gateway')}, HTTPS {sample.get('control_http')}")
+    detail += transfer_detail(sample)
+    player = sample.get('interruption', {}).get('player') or {}
+    if player:
+        detail += (f" · Позиция {player.get('time')} из {player.get('duration')} с, конец {player.get('ended')}, "
+                   f"состояние плеера {player.get('playerState')}, доступность {player.get('playability')}, "
+                   f"mediaError {player.get('mediaError')}, networkState {player.get('network')}")
+    return sample, result(ok, True, detail)
+
+
 def verify(job):
     if os.getpid() != 1 or os.readlink('/proc/self/ns/net') == job['parent']:
         raise ValueError('требуется отдельная сеть и PID namespace')
@@ -139,6 +169,9 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         raise ValueError('нет подтверждения владения испытательной очередью')
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
+                    if job.get('enduranceOnly'):
+                        progress(job, 'Действующий профиль · 90 секунд видео, CDN и Discord')
+                        return endurance_probe(job, python, client, proc, initial)[1]
                     component = job.get('component')
                     if component:
                         progress(job, phase + ' · компонент ' + component)
@@ -237,28 +270,10 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                       and bool(s.get('media_network', {}).get('peers')) for s in samples)))
                     if ok:
                         progress(job, 'Длительная проба · 90 секунд непрерывного видео, CDN и Discord', 2, 3)
-                        with progress_channel(job) as fds:
-                            command = [python, '-', '--video-id', 'aqz-KE-bpKQ', '--discord', '--control',
-                                       'https://example.com', '--path-label', 'reserve', '--runs', '1',
-                                       '--continuous-seconds', '90', '--browser-sandbox']
-                            if fds:
-                                command.extend(['--reserve-progress-fd', str(fds[0])])
-                            endurance = client(command, job['browserProbe'], 155, pass_fds=fds)
-                        if endurance.returncode:
-                            raise ValueError('Длительная проверка браузера не завершена')
-                        sample, = json.loads(endurance.stdout)['samples']
-                        end = queue(proc.pid)
-                        if not end or end[:2] != final[:2] or end[2] == final[2]:
-                            raise ValueError('Длительная проверка не подтверждена испытательной очередью')
-                        if not 200 <= (sample.get('control_http') or 0) < 300:
-                            return dict(result(False, False, 'Контроль HTTPS длительной проверки · ' + control_failure(sample)),
-                                        RetryEndurance=True)
-                        seconds = sample.get('continuous_seconds', 0)
-                        ok = sample_ok(sample) and seconds >= 90
-                        detail = (f"Длительная проверка: видео {seconds:g}/90 с, "
-                                  f"CDN {'есть' if sample.get('media_network', {}).get('peers') else 'нет'}, "
-                                  f"Discord {sample.get('discord_gateway')}, HTTPS {sample.get('control_http')}")
-                        detail += transfer_detail(sample)
+                        sample, outcome = endurance_probe(job, python, client, proc, final)
+                        if not outcome['Measured']:
+                            return outcome
+                        ok, detail = outcome['Passed'], outcome['Detail']
                         samples = [sample]
                         required = 90
                     else:
@@ -271,12 +286,12 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         focus = 'discord' if video_ok else 'video'
                     for observation in samples:
                         gap = observation.get('interruption', {})
-                        if gap and observation.get('playback') != 'playing':
+                        if 'seconds' in gap and observation.get('playback') != 'playing':
                             detail += (f". Перерыв {gap['seconds']} с, буфер {gap['buffered_seconds']} с, "
                                        f"readyState {gap['ready_state']}, paused {gap['paused']}, seeking {gap['seeking']}, "
                                        f"последний HTTP CDN {observation['media_network'].get('last_http', 'нет ответа')}")
                             break
-                    return dict(result(ok, True, detail), Focus=focus)
+                    return dict(result(ok, True, detail), Focus=focus, CompareEndurance=required == 90 and not video_ok and discord_ok)
                 finally:
                     subprocess.run(['nft','delete','table','inet',table],check=True)
             finally:
@@ -331,6 +346,12 @@ def qualify(job, probe=verify):
             if not repeat['Passed']:
                 return dict(result(False, True, 'Короткая проверка: ' + focus + ' дважды не прошёл у кандидата, у действующего профиля прошёл'), Focus=focus)
     first = probe(job)
+    if first.get('CompareEndurance') and job.get('baseline') and not job.get('compare'):
+        control = probe(dict(job, args=job['baseline'], enduranceOnly=True))
+        detail = first['Detail'] + ' · Действующий профиль: ' + control['Detail']
+        if not control['Passed']:
+            return result(False, False, detail + ' · Различие по длительной пробе не подтверждено')
+        return dict(first, Detail=detail)
     if job.get('compare') or not first.get('Outcomes') or first['Passed']:
         return first
     failed = [(target, reason) for target, ok, reason in
