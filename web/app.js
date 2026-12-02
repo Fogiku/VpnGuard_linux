@@ -1058,14 +1058,17 @@ async function checkClientSession(flow, scenario) {
   if (!el.isConnected) return;
   if (!report) {el.textContent = $('toast').textContent;return;}
   const samples = report.measurement.samples;
-  const lines = ['original','reply'].map(direction => {
-    const totals = new Map();
-    for (const sample of samples) for (const path of sample.paths) if (path.direction === direction)
-      totals.set(path.interface,(totals.get(path.interface)||0)+path.packets);
-    return (direction === 'original' ? 'Выход к серверу' : 'Ответы от сервера') + ' · ' + ([...totals].map(([iface,n]) => iface+' ('+n+' пак.)').join(', ') || 'пакетов не наблюдалось');
-  });
+  const directions = ['original', 'reply'];
+  const packetList = paths => paths.map(p => esc(p.interface) + ' (' + esc(p.packets) + ' пак.)').join(', ') || 'Нет пакетов';
+  const timeline = samples.map((sample, i) => {
+    const cells = directions.map(d => '<td>' + packetList(sample.paths.filter(p => p.direction === d)) + '</td>');
+    return '<tr><td>' + (i + 1) + '</td>' + cells.join('') + '</tr>';
+  }).join('');
   const choices = voice ? [['heardPeer','Я слышал собеседника'],['peerHeard','Собеседник слышал меня']] : [['connected','Соединение с матчем сохранялось'],['responsive','Игра отвечала на действия']];
-  el.innerHTML = lines.map(esc).join('<br>') + '<br>Интервалов с обменом в обе стороны: ' + samples.filter(s=>['original','reply'].every(d=>s.paths.some(p=>p.direction===d))).length + ' из '+samples.length;
+  const bilateral = samples.filter(s => directions.every(d => s.paths.some(p => p.direction === d))).length;
+  el.innerHTML = 'Интервалов с обменом в обе стороны: ' + bilateral + ' из ' + samples.length
+    + '<table><thead><tr><th>Интервал · 5 с</th><th>Выход к серверу</th><th>Вход ответов от сервера</th></tr></thead><tbody>'
+    + timeline + '</tbody></table>';
   el.insertAdjacentHTML('afterend', choices.map(([id,label])=>`<label class="field">${label}<select id="sess-${id}"><option value="unknown">Не проверено</option><option value="yes">Да</option><option value="no">Нет</option></select></label>`).join('')+'<button id="session-download">Скачать результат</button>');
   $('session-download').onclick=()=>{
     report.clientObservation=Object.fromEntries(choices.map(([id])=>[id,$('sess-'+id).value]));
