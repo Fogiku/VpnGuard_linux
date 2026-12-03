@@ -944,9 +944,29 @@ function pUpdates() {
   };
   if ($('rconfirm')) $('rconfirm').onclick = () => request('confirm');
 }
+let logPending = false;
+function canRefreshLogs() {
+  const view = $('gateway-log');
+  return PAGE === 'logs' && !document.hidden && !busyUI() && (!view || view.scrollTop <= 1);
+}
 async function pLogs() {
-  let l; try { l = await get('log'); } catch (e) { return; } if (PAGE !== 'logs' || busyUI()) return;
-  $('page').innerHTML = `<pre class="log lgv">${l.slice().reverse().map(x => `<span class="${x.lvl === 'ERROR' ? 'le' : x.lvl === 'WARN' ? 'lw' : ''}">${x.t} [${x.lvl}] ${esc(x.text)}</span>`).join('')}</pre>`;
+  if (logPending || !canRefreshLogs()) return;
+  logPending = true;
+  try {
+    const lines = await get('log', AbortSignal.timeout(15000));
+    if (!canRefreshLogs()) return;
+    let view = $('gateway-log');
+    if (!view) {
+      $('page').innerHTML = '<p class="sub">Новые записи сверху. Прокрутите к началу, чтобы возобновить обновление.</p><pre id="gateway-log" class="log lgv"></pre>';
+      view = $('gateway-log');
+    }
+    const html = lines.slice().reverse().map(x => `<span class="${x.lvl === 'ERROR' ? 'le' : x.lvl === 'WARN' ? 'lw' : ''}">${esc(x.t)} [${esc(x.lvl)}] ${esc(x.text)}</span>`).join('');
+    if (html !== view.lastLogHtml) {
+      view.innerHTML = html;
+      view.lastLogHtml = html;
+    }
+  } catch { /* Сохраняем показанные записи до следующего опроса. */ }
+  finally { logPending = false; }
 }
 let watching = false;
 async function refreshWatch() {
