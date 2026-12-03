@@ -15,3 +15,23 @@ func TestGatewayResourceCounters(t *testing.T) {
 		t.Fatal("accepted unavailable memory counters")
 	}
 }
+
+func TestProcessServiceHierarchy(t *testing.T) {
+	for input, want := range map[string]string{
+		"0::/system.slice/ollama.service":                                                 "ollama.service",
+		"2:cpu:/system.slice/unrelated.service\n1:name=systemd:/system.slice/foo.service": "foo.service",
+		"0::/user.slice/user@1000.service/app.slice/client.service/worker":                "client.service",
+		"0::/system.slice/session.scope":                                                  "",
+	} {
+		if got := processService(input); got != want {
+			t.Errorf("%q: got %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestCounterValueExactField(t *testing.T) {
+	value, ok := counterValue(" read_bytes_extra: 130\n\tread_bytes: 42", "read_bytes:")
+	if !ok || value != 42 {
+		t.Fatalf("got %d, %t", value, ok)
+	}
+}

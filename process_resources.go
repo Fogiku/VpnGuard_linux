@@ -80,12 +80,7 @@ func processResources() ([]processResource, error) {
 			rss := pages * uint64(os.Getpagesize())
 			row.RSS = &rss
 		}
-		for _, part := range strings.Split(strings.TrimSpace(read("cgroup")), "/") {
-			if strings.HasSuffix(part, ".service") {
-				row.Service = part
-				break
-			}
-		}
+		row.Service = processService(read("cgroup"))
 		io := read("io")
 		r, rok := counterValue(io, "read_bytes:")
 		w, wok := counterValue(io, "write_bytes:")
@@ -108,4 +103,21 @@ func processResources() ([]processResource, error) {
 	}
 	processCache.at, processCache.cpu, processCache.previous, processCache.rows = now, cpu, current, rows
 	return rows, nil
+}
+
+// Prefer the systemd hierarchy on hosts with multiple cgroup controllers.
+func processService(data string) string {
+	for _, line := range strings.Split(data, "\n") {
+		hierarchy := strings.SplitN(line, ":", 3)
+		if len(hierarchy) != 3 || (hierarchy[1] != "" && hierarchy[1] != "name=systemd") {
+			continue
+		}
+		parts := strings.Split(hierarchy[2], "/")
+		for i := len(parts) - 1; i >= 0; i-- {
+			if strings.HasSuffix(parts[i], ".service") {
+				return parts[i]
+			}
+		}
+	}
+	return ""
 }

@@ -1111,9 +1111,9 @@ function renderProcesses() {
 }
 $('process-sort').onchange = renderProcesses;
 let processGeneration = 0;
-$('process-resources').ontoggle = async () => {
+async function pollProcessResources() {
   const generation = ++processGeneration;
-  if (!$('process-resources').open) return;
+  if (document.hidden || !$('process-resources').open) return;
   $('process-table').textContent = 'Сбор данных…';
   while (generation === processGeneration && $('process-resources').open) {
     try {
@@ -1130,11 +1130,14 @@ $('process-resources').ontoggle = async () => {
     }
     await new Promise(resolve=>setTimeout(resolve,3000));
   }
-};
+}
+$('process-resources').ontoggle = pollProcessResources;
+document.addEventListener('visibilitychange', pollProcessResources);
 async function pollResources() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
+    if (document.hidden) return;
     const response = await fetch('/api/resources', {cache:'no-store',signal:controller.signal});
     if (!response.ok) throw new Error();
     displayResources((await response.json()).result);
