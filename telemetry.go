@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const historyStep = int64(5)
@@ -137,21 +138,27 @@ func loadHistory(now int64) (*historyStore, []LogLine) {
 	return s, cleanHistoryDecisions(archive.Decisions)
 }
 
+// Keep the marker inside the archive field's byte limit so repeated saves are stable.
+func truncateHistoryField(value string, limit int, marker string) string {
+	if len(value) <= limit {
+		return value
+	}
+	end := limit - len(marker)
+	for end > 0 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end] + marker
+}
+
 func cleanHistoryDecisions(lines []LogLine) []LogLine {
 	if len(lines) > 200 {
 		lines = lines[len(lines)-200:]
 	}
 	out := append([]LogLine(nil), lines...)
 	for i := range out {
-		if len(out[i].Text) > 4096 {
-			out[i].Text = string([]rune(out[i].Text[:4096])) + "…"
-		}
-		if len(out[i].T) > 64 {
-			out[i].T = out[i].T[:64]
-		}
-		if len(out[i].Lvl) > 16 {
-			out[i].Lvl = out[i].Lvl[:16]
-		}
+		out[i].Text = truncateHistoryField(out[i].Text, 4096, "…")
+		out[i].T = truncateHistoryField(out[i].T, 64, "")
+		out[i].Lvl = truncateHistoryField(out[i].Lvl, 16, "")
 	}
 	return out
 }
