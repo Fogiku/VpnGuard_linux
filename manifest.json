@@ -1,15 +1,15 @@
 {
-  "version": "1.9.117",
-  "source": "ae9867be59541ea98251314e5124ca05ed24cd79",
+  "version": "1.9.118",
+  "source": "dbc565ee78b72b93f5cc2e75f278fc65486de04c",
   "sha256": {
-    "amd64": "a2ecaa5603e53ba9bdefb902544cf66af686dd53dc1e428b96c4d9ddcc55dfbc",
-    "arm64": "d040a0d9f6a2a7325e6bf2a011e84aee6352af3cb162d611569919f26dfe045c"
+    "amd64": "d60066b6bca37a0d408a8ecc6fc83c9e1394e1f1c531ce8e9bcc88af80dbaea5",
+    "arm64": "568abf4f397d0a60a79dc30286845cd6e7639380e49196047fda18de4a2ff1c6"
   },
   "helpers": {
     "guarded_update.py": "6f318ca0f14789d5efcbf6a85b9712c55c240423ba4d5cf2cc760f985ccf43f9",
     "route_guard.py": "bda39fa92512ae004fe671178e02ecd014b64e9edc2b39b1824ecff05550afcf"
   },
   "changes": [
-    "Длительное испытание zapret2 сохраняет код ошибки плеера YouTube у кандидата и действующего профиля. Отчёт отмечает совпадающий код как общий отказ плеера."
+    "Глобальная панель ресурсов показывает нагрузку каждого процесса на CPU, резидентную память, скорость чтения и записи на диск, PID и службу systemd."
   ]
 }
