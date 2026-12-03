@@ -8,7 +8,7 @@ const rate = b => b >= 1e6 ? (b / 1e6).toFixed(1).replace('.', ',') + ' Мбит
 const FIXED = [['home', 'Главная'], ['routes', 'Маршруты']], TAIL = [['ai', 'Действия ИИ'], ['mon', 'Мониторинг'], ['diag', 'Диагностика'], ['logs', 'Журнал'], ['updates', 'Обновления']];
 let TT = 0;
 function toast(t, bad) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; el.style.color = bad ? 'var(--bad)' : ''; clearTimeout(TT); TT = setTimeout(() => { el.style.display = 'none'; }, bad ? 6000 : 2800); }
-async function get(path) { const r = await fetch('/api/' + path, { cache: 'no-store' }); if (r.status === 401) { login(); throw new Error('нужен пароль'); } const j = await r.json(); if (j.error) throw new Error(j.error); return j.result; }
+async function get(path, signal) { const r = await fetch('/api/' + path, { cache: 'no-store', signal }); if (r.status === 401) { login(); throw new Error('нужен пароль'); } const j = await r.json(); if (j.error) throw new Error(j.error); return j.result; }
 async function post(path, body, quiet) {
   try {
     const r = await fetch('/api/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-VG': '1', 'X-VG-Route-Confirm':'1' }, body: JSON.stringify(body || {}) });
@@ -282,14 +282,36 @@ async function runAction(modId, a, row) {
 }
 const M = id => S.modules.find(m => m.id === id);
 function busyUI() { const a = document.activeElement, selection = window.getSelection(); return MODAL || DRAG || WIRE || (selection && !selection.isCollapsed) || (a && $('page').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); }
-async function refresh(force) {
-  try { S = await get('state'); } catch (e) { $('agent').textContent = 'нет связи с агентом'; $('adot').className = 'dot l2'; return; }
+let stateRefresh = null;
+let forceNextRefresh = false;
+function refresh(force = false) {
+  if (stateRefresh) {
+    if (force) forceNextRefresh = true;
+    return stateRefresh;
+  }
+  stateRefresh = runRefreshes(force);
+  return stateRefresh;
+}
+async function runRefreshes(force) {
+  try {
+    do {
+      forceNextRefresh = false;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try { await refreshState(force, controller.signal); }
+      finally { clearTimeout(timer); }
+      force = forceNextRefresh;
+    } while (force);
+  } finally { stateRefresh = null; }
+}
+async function refreshState(force, signal) {
+  try { S = await get('state', signal); } catch (e) { $('agent').textContent = 'нет связи с агентом'; $('adot').className = 'dot l2'; return; }
   const olcModal = $('olc-install-modal');
   if (MODAL && olcModal && S.olcInstall) olcModal.innerHTML = olcInstallHtml(S.olcInstall);
   const pending = S.routes.pending;
   if (pending && pending.status === 'awaiting_confirmation' && pending.requester === S.clientIP) {
     try {
-      const ack = await fetch('/api/routeconfirm', {method:'POST',headers:{'Content-Type':'application/json','X-VG':'1'},body:JSON.stringify({id:pending.id})});
+      const ack = await fetch('/api/routeconfirm', {method:'POST',signal,headers:{'Content-Type':'application/json','X-VG':'1'},body:JSON.stringify({id:pending.id})});
       const result = await ack.json();
       if (result.ok) S.routes.pending = null;
     } catch (_) { /* Без отдельного ответа таймер восстановит прежние маршруты. */ }
