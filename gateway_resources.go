@@ -109,8 +109,12 @@ func gatewayResources() resourceUsage {
 			u.CPU = &v
 		}
 	}
-	const group = "/sys/fs/cgroup/system.slice/ollama.service"
-	info, _ := os.Stat(group)
+	group := "/sys/fs/cgroup/system.slice/vpnguard-ollama.service"
+	info, err := os.Stat(group)
+	if os.IsNotExist(err) {
+		group = "/sys/fs/cgroup/system.slice/ollama.service"
+		info, _ = os.Stat(group)
+	}
 	var usec uint64
 	if info != nil {
 		data, _ := os.ReadFile(group + "/memory.current")
@@ -130,6 +134,15 @@ func gatewayResources() resourceUsage {
 	}
 	if aiModel() == "" {
 		u.AIState = "Без модели"
+	}
+	if u.AICPU != nil && *u.AICPU >= 1 {
+		u.AIState = "Ollama использует CPU"
+	}
+	for _, entry := range aiEntries() {
+		if entry.Trigger == "Приоритет очереди" && entry.Finished == "" {
+			u.AIState = "Оценка приоритета очереди"
+			break
+		}
 	}
 	aiSetup.Lock()
 	if aiSetup.running {
