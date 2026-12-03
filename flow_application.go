@@ -55,15 +55,15 @@ func flowApplication(label, hint string) (string, string) {
 	service := parts[len(parts)-1]
 	switch service {
 	case "youtube", "youtubeupload":
-		return "YouTube", "nDPI В· РјРµС‚РєР° СЃРµСЂРІРёСЃР°"
+		return "YouTube", "nDPI · метка сервиса"
 	case "discord":
-		return "Discord", "nDPI В· РјРµС‚РєР° СЃРµСЂРІРёСЃР°"
-	case "", "РЅРµС‚ РїСЂРёРІСЏР·РєРё", "unknown", "tls", "quic", "http", "https", "google":
+		return "Discord", "nDPI · метка сервиса"
+	case "", "нет привязки", "unknown", "tls", "quic", "http", "https", "google":
 		if hint != "" {
-			return hint, "РџСЂРµРґРїРѕР»РѕР¶РёС‚РµР»СЊРЅРѕ В· DNS С€Р»СЋР·Р°"
+			return hint, "Предположительно · DNS шлюза"
 		}
-		return "Unknown", "РќРµРґРѕСЃС‚Р°С‚РѕС‡РЅРѕ РґР°РЅРЅС‹С…"
+		return "Unknown", "Недостаточно данных"
 	default:
-		return label, "nDPI В· РјРµС‚РєР° РїСЂРѕС‚РѕРєРѕР»Р°"
+		return label, "nDPI · метка протокола"
 	}
 }
