@@ -58,7 +58,13 @@ func readCPUSample(data string) cpuSample {
 }
 
 func counterValue(data, key string) (uint64, bool) {
-	for _, line := range strings.Split(data, "\n") {
+	for data != "" {
+		var line string
+		line, data, _ = strings.Cut(data, "\n")
+		line = strings.TrimLeft(line, " \t")
+		if !strings.HasPrefix(line, key) {
+			continue
+		}
 		f := strings.Fields(line)
 		if len(f) >= 2 && f[0] == key {
 			n, err := strconv.ParseUint(f[1], 10, 64)
@@ -102,7 +108,7 @@ func gatewayResources() resourceUsage {
 	cpu := readCPUSample(string(data))
 	mem, _ := os.ReadFile("/proc/meminfo")
 	u := resourceUsage{RAM: memoryUsage(string(mem)), Disk: resourceDisk(DataDir), AIState: "Ожидание"}
-	if c.cpu.total > 0 && cpu.total > c.cpu.total && cpu.idle >= c.cpu.idle && cpu.cores == c.cpu.cores {
+	if elapsed < 15*time.Second && c.cpu.total > 0 && cpu.total > c.cpu.total && cpu.idle >= c.cpu.idle && cpu.cores == c.cpu.cores {
 		total, idle := cpu.total-c.cpu.total, cpu.idle-c.cpu.idle
 		if idle <= total {
 			v := 100 * float64(total-idle) / float64(total)
@@ -120,7 +126,7 @@ func gatewayResources() resourceUsage {
 		data, _ = os.ReadFile(group + "/cpu.stat")
 		var ok bool
 		usec, ok = counterValue(string(data), "usage_usec")
-		if ok && c.group != nil && os.SameFile(info, c.group) && usec >= c.usec && cpu.cores > 0 && cpu.cores == c.cpu.cores {
+		if elapsed < 15*time.Second && ok && c.group != nil && os.SameFile(info, c.group) && usec >= c.usec && cpu.cores > 0 && cpu.cores == c.cpu.cores {
 			v := min(100.0, 100*float64(usec-c.usec)/(float64(elapsed.Microseconds())*float64(cpu.cores)))
 			u.AICPU = &v
 		}
