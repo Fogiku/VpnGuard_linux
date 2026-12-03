@@ -534,9 +534,9 @@ function pModule() {
   if (!setHtml(html, PAGE + JSON.stringify([st, m.tables, m.fields, m.actions, probeProblemsOnly, install, olcRoutes, traffic, traffic && S.networkTelemetry?.counters?.at]))) return;
   bindModule(m);
   if (tests) refreshStrategyProgress();
-  if (traffic) {
+  if (traffic && !document.hidden) {
     const charts = document.querySelectorAll('[data-ch^="zapret."]');
-    get('history').then(h => { for (const cv of charts) if (cv.isConnected) drawRateChart(cv, h.series[cv.dataset.ch] || []); }).catch(() => {});
+    loadHistory().then(h => { for (const cv of charts) if (cv.isConnected) drawRateChart(cv, h.series[cv.dataset.ch] || []); }).catch(() => {});
   }
 }
 // ---------------------------------------------------------------- маршруты
@@ -696,8 +696,22 @@ function networkTelemetryHtml() {
     `<div class="card"><div class="sec">Качество за 5 минут</div>${qualityWindowLines(n.qualityWindow).map(line => '<p>' + esc(line) + '</p>').join('') || '<p class="sub">Нет серий за этот период.</p>'}</div>` +
     `<div class="sec">Счётчики правил</div><div class="card"><details class="dev-stage" data-details-key="rule-counters"><summary>Срабатывания правил · ${esc(stamp(c.at))}</summary><p class="sub">Пакеты и байты с момента применения правил. Это счётчики классификации: закреплённые соединения проходят до неё. При новом применении счётчики могут сбрасываться. Отсутствующий счётчик показан прочерком.</p>${c.applied ? `<p class="sub">Применение: ${esc(c.applied)}</p>` : ''}${c.error ? `<p class="c2">${esc(c.error)}</p>` : ''}${!fresh ? '<p class="sub">Ожидаются свежие счётчики.</p>' : ''}<table><tr><th>Правило</th><th>Пакеты</th><th>Байты</th></tr>${(c.rows || []).map(r => `<tr><td>${esc(r.title)}</td><td>${fresh ? count(r.packets) : '—'}</td><td>${fresh ? count(r.bytes) : '—'}</td></tr>`).join('')}</table>${c.truncated ? '<p class="sub">Показаны первые 256 правил.</p>' : ''}</details></div>`;
 }
+let historyRequest = null;
+function loadHistory() {
+  if (!historyRequest) {
+    historyRequest = get('history', AbortSignal.timeout(15000)).finally(() => { historyRequest = null; });
+  }
+  return historyRequest;
+}
+let monitoringHistoryPending = false;
 async function pMon() {
-  let h; try { h = await get('history'); } catch (e) { return; } if (PAGE !== 'mon' || busyUI()) return;
+  if (document.hidden || monitoringHistoryPending) return;
+  monitoringHistoryPending = true;
+  let h;
+  try { h = await loadHistory(); }
+  catch { return; }
+  finally { monitoringHistoryPending = false; }
+  if (document.hidden || PAGE !== 'mon' || busyUI()) return;
   const n = h.t.length, span = n ? Math.round((h.t[n - 1] - h.t[0]) / 60) : 0, sr = k => h.series[k] || [];
   const avail = k => { const a = sr(k + '.level').filter(v => typeof v === 'number' && v >= 0); return a.length ? Math.round(100 * a.filter(v => v === 0 || v === 1).length / a.length) + '%' : '—'; };
   const mods = S.modules.filter(m => m.id !== 'block' && !m.aux), cl = S.routes.clients;
