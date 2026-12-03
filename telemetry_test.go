@@ -138,3 +138,20 @@ func BenchmarkHistoryView(b *testing.B) {
 		s.view(13595)
 	}
 }
+
+func BenchmarkHistoryRollingAppend(b *testing.B) {
+	values := map[string]float64{}
+	for i := 0; i < 32; i++ {
+		values[fmt.Sprintf("metric.%d", i)] = float64(i)
+	}
+	s := &historyStore{}
+	const slots = int(historySeconds / historyStep)
+	for i := 0; i < slots; i++ {
+		s.add(10000+int64(i)*historyStep, values)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s.add(10000+int64(i+slots)*historyStep, values)
+	}
+}

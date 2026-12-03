@@ -43,19 +43,24 @@ type historyStore struct {
 var telemetry *historyStore
 
 func cleanHistoryValues(values map[string]float64) map[string]float64 {
-	keys := make([]string, 0, len(values))
-	for k, v := range values {
-		if len(k) <= 128 && !math.IsNaN(v) && !math.IsInf(v, 0) {
-			keys = append(keys, k)
+	out := make(map[string]float64, min(len(values), historySeries))
+	var keys []string
+	for key, value := range values {
+		if len(key) > 128 || math.IsNaN(value) || math.IsInf(value, 0) {
+			continue
+		}
+		if len(values) <= historySeries {
+			out[key] = value
+		} else {
+			keys = append(keys, key)
 		}
 	}
-	sort.Strings(keys)
 	if len(keys) > historySeries {
+		sort.Strings(keys)
 		keys = keys[:historySeries]
 	}
-	out := make(map[string]float64, len(keys))
-	for _, k := range keys {
-		out[k] = values[k]
+	for _, key := range keys {
+		out[key] = values[key]
 	}
 	return out
 }
@@ -70,7 +75,8 @@ func (s *historyStore) add(at int64, values map[string]float64) {
 		first++
 	}
 	if first > 0 {
-		s.samples = append([]historySample(nil), s.samples[first:]...)
+		clear(s.samples[:first])
+		s.samples = s.samples[first:]
 	}
 	if len(s.samples) > 0 {
 		last := &s.samples[len(s.samples)-1]
@@ -212,7 +218,8 @@ func (s *historyStore) flush(now int64) error {
 		first++
 	}
 	if first > 0 {
-		s.samples = append([]historySample(nil), s.samples[first:]...)
+		clear(s.samples[:first])
+		s.samples = s.samples[first:]
 	}
 	return nil
 }
