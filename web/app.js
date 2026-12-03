@@ -994,6 +994,36 @@ function displayResources(r) {
   $('res-ai-use').textContent = r.aiCpu == null && r.aiMemory == null ? '' :
     'CPU ' + pct(r.aiCpu) + ' · RAM ' + (r.aiMemory == null ? '—' : resourceBytes(r.aiMemory));
 }
+let processRows = [];
+function renderProcesses() {
+  const key = $('process-sort').value;
+  const rows = [...processRows].sort((a,b) => (b[key] ?? -1) - (a[key] ?? -1) || a.pid-b.pid);
+  const bytes = n => n == null ? '—' : resourceBytes(n);
+  $('process-table').innerHTML = '<table><thead><tr><th>Процесс</th><th>PID</th><th>Служба</th><th>CPU</th><th>RAM</th><th>Чтение/с</th><th>Запись/с</th></tr></thead><tbody>'
+    + rows.map(r => '<tr>' + [r.name,r.pid,r.service || '—',r.cpu == null ? '—' : r.cpu.toFixed(1)+'%',bytes(r.rss),bytes(r.read),bytes(r.write)].map(v=>'<td>'+esc(String(v))+'</td>').join('') + '</tr>').join('') + '</tbody></table>';
+}
+$('process-sort').onchange = renderProcesses;
+let processGeneration = 0;
+$('process-resources').ontoggle = async () => {
+  const generation = ++processGeneration;
+  if (!$('process-resources').open) return;
+  $('process-table').textContent = 'Сбор данных…';
+  while (generation === processGeneration && $('process-resources').open) {
+    try {
+      const response = await fetch('/api/resource-processes',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+      const payload = await response.json();
+      if (!response.ok || !Array.isArray(payload.result)) throw new Error(payload.error || 'Данные процессов недоступны');
+      if (generation !== processGeneration) return;
+      processRows = payload.result;
+      renderProcesses();
+    } catch (e) {
+      if (generation !== processGeneration) return;
+      processRows = [];
+      $('process-table').textContent = e.message;
+    }
+    await new Promise(resolve=>setTimeout(resolve,3000));
+  }
+};
 async function pollResources() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);

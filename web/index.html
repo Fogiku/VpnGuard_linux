@@ -21,6 +21,10 @@
       <div title="Файловая система каталога данных VpnGuard"><span>Диск</span><strong id="res-disk">—</strong></div>
       <div title="Состояние ИИ VpnGuard и потребление службы Ollama"><span>ИИ</span><strong id="res-ai">—</strong><small id="res-ai-use"></small></div>
     </section>
+    <details class="card" id="process-resources"><summary>Нагрузка по процессам</summary>
+      <label>Сортировать по <select id="process-sort"><option value="cpu">CPU</option><option value="rss">RAM</option><option value="read">Чтению с диска</option><option value="write">Записи на диск</option></select></label>
+      <p class="sub">CPU — доля мощности всего шлюза. RAM — резидентная память процесса, включая общие страницы. Скорости рассчитываются по двум замерам.</p>
+      <div id="process-table" style="overflow-x:auto"></div></details>
     <section id="flow-watch" class="card" hidden><b>Автоматика zapret2</b><p id="flow-watch-state" role="status"></p><div class="sub" id="flow-watch-detail"></div><button hidden type="button" id="flow-watch-enable">Включить автоматический анализ</button>
     <p><button type="button" id="video-trace">Записать путь HTTPS этого ПК · 60 с</button>
     <button type="button" hidden id="video-stall">Отметить остановку ролика</button>
