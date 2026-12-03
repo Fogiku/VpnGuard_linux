@@ -115,6 +115,35 @@ def snapshot(limit=512, seconds=2):
                     return {'rows': rows, 'seen': seen, 'truncated': True}
 
 
+def label_gateway_sockets(rows, listing):
+    owners = {}
+    for line in listing.splitlines():
+        fields = line.split(None, 6)
+        if len(fields) != 7:
+            continue
+        proto, state, _, _, local, peer, users = fields
+        names = set(re.findall(r'\("([^"]{1,64})",pid=', users))
+        local = re.sub(r'%[^:]+:', ':', local)
+        if not names or proto not in ('tcp', 'udp'):
+            continue
+        if state == 'UNCONN' and proto == 'udp' and peer == '0.0.0.0:*':
+            peer = '*'
+        elif state != 'ESTAB':
+            continue
+        owners.setdefault((proto, local, peer), set()).update(names)
+    for row in rows:
+        src = f"{row['source']}:{row['sourcePort']}"
+        dst = f"{row['destination']}:{row['destinationPort']}"
+        proto = row['protocol']
+        for key, role in [((proto, src, dst), 'source'), ((proto, dst, src), 'destination'),
+                          ((proto, dst, '*'), 'listener')]:
+            names = owners.get(key)
+            if names:
+                if len(names) == 1:
+                    row.update(gatewayProcess=next(iter(names)), gatewayRole=role)
+                break
+
+
 def match_tcp(view, source, sport, destination, dport):
     if view['truncated']:
         return {'status': 'incomplete'}
@@ -200,4 +229,11 @@ if __name__ == '__main__':
             result["profileSHA256"] = profile
         print(json.dumps(result))
     else:
-        print(json.dumps(snapshot()))
+        view = snapshot()
+        try:
+            sockets = subprocess.run(['ss', '-H', '-4', '-n', '-a', '-t', '-u', '-p'],
+                                     capture_output=True, timeout=1, check=True)
+            label_gateway_sockets(view['rows'], sockets.stdout.decode(errors='replace'))
+        except (OSError, subprocess.SubprocessError):
+            pass
+        print(json.dumps(view))

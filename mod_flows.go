@@ -16,6 +16,8 @@ import (
 var flowSnapshotScript string
 
 type flowRow struct {
+	GatewayProcess  string  `json:"gatewayProcess,omitempty"`
+	GatewayRole     string  `json:"gatewayRole,omitempty"`
 	SeenReply       *bool   `json:"seenReply,omitempty"`
 	Protocol        string  `json:"protocol"`
 	Source          string  `json:"source"`
@@ -127,7 +129,7 @@ func (m *flowModule) Tick() {
 			if cfgBool("zapret.passiveDraft", false) {
 				profileArgs, _ = S.ReadFile(zArgs)
 			}
-			output, code := S.Run(3*time.Second, flowSnapshotScript, "python3", "-")
+			output, code := S.Run(4*time.Second, flowSnapshotScript, "python3", "-")
 			if code != 0 || json.Unmarshal([]byte(output), &view) != nil || len(view.Rows) > 512 {
 				level, status, why = 1, "Нет снимка", "Не удалось прочитать conntrack; нужны Python 3 и CAP_NET_ADMIN."
 				view.Rows, view.Truncated = nil, false
@@ -258,6 +260,18 @@ func (m *flowModule) Tables() []Table {
 			signal = "Нет ответа в двух снимках"
 		}
 		service, basis := flowApplication(app, hints[r.Destination])
+		if r.GatewayProcess != "" {
+			service = r.GatewayProcess
+			basis = "Шлюз · исходящий сокет"
+			if r.GatewayRole == "destination" {
+				basis = "Шлюз · принимающий сокет"
+			}
+			if r.GatewayRole == "listener" {
+				basis = "Шлюз · локальный UDP-сервис назначения"
+			}
+		} else if service == "Unknown" && r.DestinationPort == 53 {
+			service, basis = "DNS", "Предположительно · порт назначения 53; процесс неизвестен"
+		}
 		if process := sockets.process(r); process != "" {
 			if service == "Unknown" {
 				basis = "Windows · совпадение TCP-сокета за WG"
