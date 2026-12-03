@@ -229,9 +229,10 @@ func (s *historyStore) view(now int64) map[string]any {
 	if len(samples) > 0 && samples[0].At > begin {
 		begin = samples[0].At
 	}
-	if len(samples) > 0 {
-		for at := begin; at <= end; at += historyStep {
-			times = append(times, at)
+	if len(samples) > 0 && samples[len(samples)-1].At >= begin && begin <= end {
+		times = make([]int64, (end-begin)/historyStep+1)
+		for i := range times {
+			times[i] = begin + int64(i)*historyStep
 		}
 	}
 	// Ограничение действует и на объединение рядов при смене клиентов/модулей.
@@ -240,15 +241,27 @@ func (s *historyStore) view(now int64) map[string]any {
 		if samples[i].At < begin || samples[i].At > end {
 			continue
 		}
-		keys := make([]string, 0, len(samples[i].Values))
-		for key := range samples[i].Values {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			if len(allowed) < historySeries {
+		// Sorting only affects the result when new keys compete for the remaining slots.
+		values := samples[i].Values
+		remaining := historySeries - len(allowed)
+		if len(values) <= remaining {
+			for key := range values {
 				allowed[key] = true
 			}
+			continue
+		}
+		var keys []string
+		for key := range values {
+			if !allowed[key] {
+				keys = append(keys, key)
+			}
+		}
+		if len(keys) > remaining {
+			sort.Strings(keys)
+			keys = keys[:remaining]
+		}
+		for _, key := range keys {
+			allowed[key] = true
 		}
 	}
 	for _, sample := range samples {

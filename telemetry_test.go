@@ -113,3 +113,28 @@ func TestHistoryByteLimitAndSeriesChurn(t *testing.T) {
 		t.Fatal("compaction failed", err)
 	}
 }
+
+func TestHistoryViewExpiredWindow(t *testing.T) {
+	s := &historyStore{}
+	s.add(10000, map[string]float64{"vpn.rx": 1})
+	view := s.view(13600)
+	if len(view["t"].([]int64)) != 0 || len(view["series"].(map[string][]*float64)) != 0 {
+		t.Fatal("expired samples produced a nonempty chart")
+	}
+}
+
+func BenchmarkHistoryView(b *testing.B) {
+	values := map[string]float64{}
+	for i := 0; i < 32; i++ {
+		values[fmt.Sprintf("metric.%d", i)] = float64(i)
+	}
+	s := &historyStore{}
+	for i := 0; i < 720; i++ {
+		s.add(10000+int64(i)*5, values)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s.view(13595)
+	}
+}
