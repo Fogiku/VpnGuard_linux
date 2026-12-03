@@ -9,9 +9,9 @@ const FIXED = [['home', 'Главная'], ['routes', 'Маршруты']], TAIL
 let TT = 0;
 function toast(t, bad) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; el.style.color = bad ? 'var(--bad)' : ''; clearTimeout(TT); TT = setTimeout(() => { el.style.display = 'none'; }, bad ? 6000 : 2800); }
 async function get(path, signal) { const r = await fetch('/api/' + path, { cache: 'no-store', signal }); if (r.status === 401) { login(); throw new Error('нужен пароль'); } const j = await r.json(); if (j.error) throw new Error(j.error); return j.result; }
-async function post(path, body, quiet) {
+async function post(path, body, quiet, signal) {
   try {
-    const r = await fetch('/api/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-VG': '1', 'X-VG-Route-Confirm':'1' }, body: JSON.stringify(body || {}) });
+    const r = await fetch('/api/' + path, { method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'X-VG': '1', 'X-VG-Route-Confirm':'1' }, body: JSON.stringify(body || {}) });
     const j = await r.json(); if (j.error) throw new Error(j.error);
     if (!quiet && typeof j.result === 'string' && j.result) toast(j.result);
     await refresh(true); return j.result === undefined ? true : j.result;
@@ -846,7 +846,7 @@ async function pDiag(run = false) {
 }
 async function refreshDiagnostics(run) {
   let res;
-  try { res = run ? await post('diagrun', {}, true) : await get('diag', AbortSignal.timeout(15000)); }
+  try { res = run ? await post('diagrun', {}, true, AbortSignal.timeout(180000)) : await get('diag', AbortSignal.timeout(15000)); }
   catch { return; }
   if (PAGE !== 'diag' || DIAGNEW || diagnosticRunQueued || !res) return;
   let explanation;
