@@ -15,7 +15,7 @@ type flowTestSys struct {
 
 func (s *flowTestSys) Run(d time.Duration, in, name string, args ...string) (string, int) {
 	s.calls++
-	if name != "python3" || len(args) != 1 || args[0] != "-" || in != flowSnapshotScript || d != 3*time.Second {
+	if name != "python3" || len(args) != 1 || args[0] != "-" || in != flowSnapshotScript || d != 4*time.Second {
 		panic("unexpected flow command")
 	}
 	return s.output, s.code
