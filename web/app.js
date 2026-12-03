@@ -822,12 +822,37 @@ async function requestDiagnosticAdvice() {
     modal(`<div class="sec">Рекомендация провайдера</div>${advice}<b>Локальный анализ</b><p>${esc(r.local.summary)}</p><ul>${r.local.observations.map(o => `<li>${esc(o)}</li>`).join('')}</ul><button type="button" onclick="closeModal()">Закрыть</button>`);
   } finally { providerBusy = false; }
 }
-async function pDiag(run) {
-  if (DIAGNEW) { run = true; DIAGNEW = false; } // при входе на страницу проверки выполняются заново
-  let res; try { res = run ? await post('diagrun', {}, true) : await get('diag'); } catch (e) { return; } if (PAGE !== 'diag' || !res) return;
-  let explanation;
-  try { explanation = await get('diag/explanation'); } catch (e) { /* Keep the checks available. */ }
+let diagnosticPending = false;
+let diagnosticRunQueued = false;
+async function pDiag(run = false) {
   if (PAGE !== 'diag') return;
+  if (diagnosticPending) {
+    if (run) diagnosticRunQueued = true;
+    return;
+  }
+  diagnosticPending = true;
+  try {
+    do {
+      run = run || DIAGNEW || diagnosticRunQueued;
+      DIAGNEW = false;
+      diagnosticRunQueued = false;
+      await refreshDiagnostics(run);
+      run = false;
+    } while (PAGE === 'diag' && (DIAGNEW || diagnosticRunQueued));
+  } finally {
+    diagnosticPending = false;
+    diagnosticRunQueued = false;
+  }
+}
+async function refreshDiagnostics(run) {
+  let res;
+  try { res = run ? await post('diagrun', {}, true) : await get('diag', AbortSignal.timeout(15000)); }
+  catch { return; }
+  if (PAGE !== 'diag' || DIAGNEW || diagnosticRunQueued || !res) return;
+  let explanation;
+  try { explanation = await get('diag/explanation', AbortSignal.timeout(10000)); }
+  catch { /* Результаты проверок доступны и без пояснения. */ }
+  if (PAGE !== 'diag' || DIAGNEW || diagnosticRunQueued) return;
   const analysis = explanation ? `<div class="card"><div class="sec">Объяснение состояния</div><p>${esc(explanation.summary)}</p>${explanation.observations.length ? `<ul>${explanation.observations.map(text => `<li>${esc(text)}</li>`).join('')}</ul>` : ''}</div>` : '';
   const bad = res.filter(r => !r.ok);
   $('page').innerHTML = hero(bad.length ? 1 : 0, bad.length ? 'Найдено проблем: ' + bad.length : 'Проблем не найдено', `Проверок: ${res.length}. Модули чинят себя сами по лестнице восстановления; здесь видно, что именно не так и что делать руками.`, '<div class="row"><button type="button" class="p" id="drun">⟳ Проверить сейчас</button><button type="button" id="dreport">Скачать отчёт проверки</button></div>') +
