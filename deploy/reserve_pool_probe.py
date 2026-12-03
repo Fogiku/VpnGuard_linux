@@ -101,7 +101,10 @@ def endurance_probe(job, python, client, proc, initial):
         detail += (f" · Позиция {player.get('time')} из {player.get('duration')} с, конец {player.get('ended')}, "
                    f"состояние плеера {player.get('playerState')}, доступность {player.get('playability')}, "
                    f"mediaError {player.get('mediaError')}, networkState {player.get('network')}")
-    return sample, result(ok, True, detail)
+    code = sample.get("player_error_code")
+    if code:
+        detail += " · Код плеера YouTube: " + code
+    return sample, dict(result(ok, True, detail), PlayerError=code)
 
 
 def verify(job):
@@ -291,7 +294,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                        f"readyState {gap['ready_state']}, paused {gap['paused']}, seeking {gap['seeking']}, "
                                        f"последний HTTP CDN {observation['media_network'].get('last_http', 'нет ответа')}")
                             break
-                    return dict(result(ok, True, detail), Focus=focus, CompareEndurance=required == 90 and not video_ok and discord_ok)
+                    return dict(result(ok, True, detail), Focus=focus, PlayerError=samples[0].get('player_error_code') if required == 90 else None,
+                                CompareEndurance=required == 90 and not video_ok and discord_ok)
                 finally:
                     subprocess.run(['nft','delete','table','inet',table],check=True)
             finally:
@@ -349,6 +353,8 @@ def qualify(job, probe=verify):
     if first.get('CompareEndurance') and job.get('baseline') and not job.get('compare'):
         control = probe(dict(job, args=job['baseline'], enduranceOnly=True))
         detail = first['Detail'] + ' · Действующий профиль: ' + control['Detail']
+        if first.get('PlayerError') and first['PlayerError'] == control.get('PlayerError') and not control['Passed']:
+            return result(False, False, detail + ' · Одинаковый отказ плеера у кандидата и действующего профиля')
         if not control['Passed']:
             return result(False, False, detail + ' · Различие по длительной пробе не подтверждено')
         return dict(first, Detail=detail)

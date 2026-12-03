@@ -261,6 +261,20 @@ def measure(browser, target, control, discord=False, egress=None, required=5, pr
                     state, duration = playback(page, required + 15, required, progress_fd, sample["interruption"])
                 except Error:
                     state = "observation_interrupted"
+            if state != "playing":
+                try:
+                    code = page.evaluate("""() => {
+                        const raw = document.querySelector('#movie_player')?.getVideoStats?.()?.debug_error;
+                        if (!raw) return null;
+                        try {
+                            const code = (typeof raw === 'string' ? JSON.parse(raw) : raw)?.errorCode;
+                            return typeof code === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(code) ? code : null;
+                        } catch { return null; }
+                    }""")
+                    if code:
+                        sample["player_error_code"] = code
+                except Error:
+                    pass
             sample.update(page_http=page_status, playback=state, continuous_seconds=duration, media_network=media)
         if egress:
             sample["egress"] = {key: inspect_egress(context, *config) for key, config in egress.items()}
