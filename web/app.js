@@ -887,10 +887,10 @@ let watching = false;
 async function refreshWatch() {
   const box = $('flow-watch'), button = $('flow-watch-enable');
   box.hidden = !['home','zapret','flows'].includes(PAGE);
-  if (box.hidden || watching) return;
+  if (document.hidden || box.hidden || watching) return;
   watching = true;
   try {
-    const response = await fetch('/api/zapret-activity', {cache:'no-store'});
+    const response = await fetch('/api/zapret-activity', {cache:'no-store', signal:AbortSignal.timeout(10000)});
     if (response.status === 401) { box.hidden=true; return; }
     if (!response.ok) throw new Error();
     const {result} = await response.json();
@@ -1060,25 +1060,26 @@ pollResources();
 
 let pollingStrategyProgress = false;
 async function refreshStrategyProgress() {
-  if (!['ai','zapret'].includes(PAGE) || !$('zapret-progress') || pollingStrategyProgress) return;
+  const box = $('zapret-progress');
+  if (document.hidden || !['ai','zapret'].includes(PAGE) || !box || pollingStrategyProgress) return;
   pollingStrategyProgress = true;
   try {
-    const checks = await get('zapret-progress');
-    const box = $('zapret-progress');
-    if (box) box.innerHTML = !checks?.length ? '<p class="sub">Сейчас активных испытаний нет.</p>' : checks.map(p =>
+    const checks = await get('zapret-progress', AbortSignal.timeout(10000));
+    if (!box.isConnected) return;
+    box.innerHTML = !checks?.length ? '<p class="sub">Сейчас активных испытаний нет.</p>' : checks.map(p =>
       `<label class="strategy-progress">${esc(p.Label)}${p.Total ? ' · ' + p.Done + ' из ' + p.Total : ''}
       <progress ${p.Total ? `value="${Number(p.Done)}" max="${Number(p.Total)}"` : ''}></progress></label>`).join('');
-  } catch { const box = $('zapret-progress'); if (box) box.textContent = 'Не удалось получить статус испытания.'; }
+  } catch { if (box.isConnected) box.textContent = 'Не удалось получить статус испытания.'; }
   finally { pollingStrategyProgress = false; }
 }
 setInterval(refreshStrategyProgress, 1000);
 
 let loadingAIJournal = false;
 async function pAIJournal() {
-  if (loadingAIJournal) return;
+  if (document.hidden || loadingAIJournal) return;
   loadingAIJournal = true;
   try {
-    const j = await get('ai-journal');
+    const j = await get('ai-journal', AbortSignal.timeout(10000));
     if (PAGE !== 'ai') return;
     const stages = {reserve_capacity:'Пополнение резервов', failed:'Сбой приложения', intermittent:'Периодический сбой', unknown:'Нужен замер'};
     const details = (label, value, key) => value ? `<details data-details-key="ai-${key}"><summary>${label}</summary><pre>${esc(value)}</pre></details>` : '';
