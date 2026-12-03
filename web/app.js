@@ -22,11 +22,37 @@ function login() {
   modal(`<div class="sec">Вход</div><form id="lf"><div class="field"><label for="lt">Пароль веб-интерфейса (web.token)</label><input type="password" id="lt"></div><div class="row" style="margin-top:12px"><button class="p" type="submit">Войти</button><span class="err" id="le"></span></div></form>`);
   $('lf').onsubmit = async ev => { ev.preventDefault(); const r = await fetch('/api/login', { method: 'POST', body: new URLSearchParams({ token: $('lt').value }) }); if (r.ok) { closeModal(); refresh(true); } else $('le').textContent = 'Неверный пароль'; };
 }
-function modal(html) { MODAL = true; $('mbody').innerHTML = html; $('modal').style.display = 'flex'; const f = $('mbody').querySelector('input,textarea,select,button'); if (f) f.focus(); }
-function closeModal() { MODAL = null; $('modal').style.display = 'none'; }
+let pendingConfirmation = null;
+function modal(html) {
+  if (MODAL) closeModal();
+  MODAL = true;
+  $('mbody').innerHTML = html;
+  $('modal').style.display = 'flex';
+  const first = $('mbody').querySelector('input,textarea,select,button');
+  if (first) first.focus();
+}
+function closeModal() {
+  MODAL = null;
+  $('modal').style.display = 'none';
+  if (pendingConfirmation) {
+    pendingConfirmation(false);
+    pendingConfirmation = null;
+  }
+}
 $('modal').addEventListener('click', ev => { if (ev.target === $('modal')) closeModal(); });
 document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && MODAL) closeModal(); });
-function ask(text, yes) { return new Promise(res => { modal(`<p>${esc(text)}</p><div class="row"><button class="p" id="my">${esc(yes || 'Да')}</button><button id="mn">Отмена</button></div>`); $('my').onclick = () => { closeModal(); res(true); }; $('mn').onclick = () => { closeModal(); res(false); }; }); }
+function ask(text, yes) {
+  return new Promise(resolve => {
+    modal(`<p>${esc(text)}</p><div class="row"><button class="p" id="my">${esc(yes || 'Да')}</button><button id="mn">Отмена</button></div>`);
+    pendingConfirmation = resolve;
+    $('my').onclick = () => {
+      pendingConfirmation = null;
+      closeModal();
+      resolve(true);
+    };
+    $('mn').onclick = closeModal;
+  });
+}
 function fieldHtml(f, id) {
   const v = f.value == null ? '' : f.value, o = f.options || [];
   const ctl = f.type === 'bool' ? `<select id="${id}"><option value="true"${v === 'true' ? ' selected' : ''}>да</option><option value="false"${v !== 'true' ? ' selected' : ''}>нет</option></select>`
