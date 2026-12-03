@@ -297,7 +297,7 @@ func startWeb(listen string) error {
 	})
 	api("resource-processes", false, func(map[string]json.RawMessage) (any, error) { return processResources() })
 	api("resources", false, func(map[string]json.RawMessage) (any, error) { return gatewayResources(), nil })
-	api("log", false, func(map[string]json.RawMessage) (any, error) { return snapshotLog(&logRing), nil })
+	api("log", false, func(map[string]json.RawMessage) (any, error) { return snapshotAgentLog(), nil })
 	api("route-trial", true, func(b map[string]json.RawMessage) (any, error) {
 		return previewRoute(str(b, "client"), str(b, "exit"))
 	})

@@ -57,7 +57,7 @@ func TestMeduzaLoginQRAndPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.loginWork.Wait()
-	for _, l := range snapshotLog(&logRing) {
+	for _, l := range snapshotAgentLog() {
 		if strings.Contains(l.Text, "s3cret-Pass") {
 			t.Fatal("пароль попал в журнал")
 		}

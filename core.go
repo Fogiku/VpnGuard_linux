@@ -21,7 +21,7 @@ var (
 	cfgMu   sync.Mutex
 	cfgMap  = map[string]string{}
 	logMu   sync.Mutex
-	logRing []LogLine
+	logRing agentLogBuffer
 	decRing []LogLine
 	subsMu  sync.RWMutex
 	subs    []func(ev, data string)
@@ -136,6 +136,34 @@ func saveJSON(name string, v any) error {
 	return saveFile(name, b)
 }
 
+// The caller holds logMu while adding an entry or taking a snapshot.
+type agentLogBuffer struct {
+	entries     [500]LogLine
+	next, count int
+}
+
+func (b *agentLogBuffer) add(line LogLine) {
+	b.entries[b.next] = line
+	b.next = (b.next + 1) % len(b.entries)
+	if b.count < len(b.entries) {
+		b.count++
+	}
+}
+
+func (b *agentLogBuffer) snapshot() []LogLine {
+	out := make([]LogLine, b.count)
+	start := (b.next + len(b.entries) - b.count) % len(b.entries)
+	copied := copy(out, b.entries[start:])
+	copy(out[copied:], b.entries[:b.next])
+	return out
+}
+
+func snapshotAgentLog() []LogLine {
+	logMu.Lock()
+	defer logMu.Unlock()
+	return logRing.snapshot()
+}
+
 func push(ring *[]LogLine, max int, l LogLine) {
 	*ring = append(*ring, l)
 	if len(*ring) > max {
@@ -145,13 +173,14 @@ func push(ring *[]LogLine, max int, l LogLine) {
 
 // Log — обычный журнал агента (файл data/logs + последние 500 строк для веба).
 func Log(lvl, format string, a ...any) {
-	l := LogLine{time.Now().Format("2006-01-02 15:04:05"), lvl, fmt.Sprintf(format, a...)}
+	now := time.Now()
+	l := LogLine{now.Format("2006-01-02 15:04:05"), lvl, fmt.Sprintf(format, a...)}
 	logMu.Lock()
-	push(&logRing, 500, l)
+	logRing.add(l)
 	logMu.Unlock()
 	dir := filepath.Join(DataDir, "logs")
 	_ = os.MkdirAll(dir, 0o755)
-	if f, err := os.OpenFile(filepath.Join(dir, "vpnguard-"+time.Now().Format("20060102")+".log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+	if f, err := os.OpenFile(filepath.Join(dir, "vpnguard-"+now.Format("20060102")+".log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 		fmt.Fprintf(f, "%s [%s] %s\n", l.T, l.Lvl, l.Text)
 		f.Close()
 	}
