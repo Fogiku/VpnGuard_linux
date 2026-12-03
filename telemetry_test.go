@@ -155,3 +155,29 @@ func BenchmarkHistoryRollingAppend(b *testing.B) {
 		s.add(10000+int64(i+slots)*historyStep, values)
 	}
 }
+
+func TestHistoryPointsAcrossBlocks(t *testing.T) {
+	store := &historyStore{}
+	const slots = 300
+	want := make([]*float64, slots)
+	for i := 0; i < slots; i++ {
+		if i%7 == 1 {
+			continue
+		}
+		value := float64(i)
+		want[i] = &value
+		store.add(10000+int64(i)*historyStep, map[string]float64{"rate": value})
+	}
+	got := store.view(10000 + (slots-1)*historyStep)["series"].(map[string][]*float64)["rate"]
+	actual, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(actual) != string(expected) {
+		t.Fatal("history lost a reading or a gap at serialization")
+	}
+}

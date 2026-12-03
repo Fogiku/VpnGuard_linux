@@ -271,6 +271,9 @@ func (s *historyStore) view(now int64) map[string]any {
 			allowed[key] = true
 		}
 	}
+	// Keep pointers stable for JSON null gaps without allocating one object per reading.
+	var freePoints []float64
+	blockSize := min(128, len(times)*len(allowed))
 	for _, sample := range samples {
 		if sample.At < begin || sample.At > end {
 			continue
@@ -283,8 +286,12 @@ func (s *historyStore) view(now int64) map[string]any {
 			if series[key] == nil {
 				series[key] = make([]*float64, len(times))
 			}
-			v := value
-			series[key][i] = &v
+			if len(freePoints) == 0 {
+				freePoints = make([]float64, blockSize)
+			}
+			freePoints[0] = value
+			series[key][i] = &freePoints[0]
+			freePoints = freePoints[1:]
 		}
 	}
 	return map[string]any{"t": times, "series": series, "storage": map[string]any{"savedAt": saved, "error": message, "maxBytes": historyBytes, "retentionSeconds": historySeconds, "checkpointSeconds": 30}}
