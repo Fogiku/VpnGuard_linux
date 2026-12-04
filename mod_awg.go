@@ -179,7 +179,10 @@ func (m *awg) Tick() {
 			return
 		}
 		if selected != "" {
-			setCfg("awg.active", selected)
+			if err := persistAWGSelection(n, selected, true); err != nil {
+				Decide("ERROR", "AmneziaWG: %s", err)
+				return
+			}
 			Decide("WARN", "AmneziaWG: %s не отвечает → переключено на конфигурацию %s", n, selected)
 			m.fails = 0
 			Emit("routes.changed", "awg")
@@ -246,6 +249,19 @@ func (m *awg) disable() error {
 	return nil
 }
 
+// The previous selection remains authoritative if saving the new one fails.
+func persistAWGSelection(previous, selected string, switched bool) error {
+	err := setCfg("awg.active", selected)
+	if err == nil || !switched {
+		return err
+	}
+	err = fmt.Errorf("не удалось сохранить конфигурацию %s: %w", selected, err)
+	if stopErr := awgServiceAction("stop", "awg-quick@"+selected); stopErr != nil {
+		return errors.Join(err, stopErr)
+	}
+	return errors.Join(err, awgServiceAction("start", "awg-quick@"+previous))
+}
+
 func (m *awg) Set(k, v string) error {
 	m.tk.Lock()
 	defer m.tk.Unlock()
@@ -262,7 +278,9 @@ func (m *awg) Set(k, v string) error {
 		if _, err := S.ReadFile(filepath.Join(m.dir(), v+".conf")); err != nil {
 			return fmt.Errorf("конфигурация %s недоступна: %w", v, err)
 		}
-		if cfgBool("awg.enabled", true) {
+		previous := m.name()
+		enabled := cfgBool("awg.enabled", true)
+		if enabled {
 			old := m.unit()
 			if err := awgServiceAction("stop", old); err != nil {
 				return err
@@ -271,7 +289,9 @@ func (m *awg) Set(k, v string) error {
 				return errors.Join(err, awgServiceAction("start", old))
 			}
 		}
-		setCfg(k, v)
+		if err := persistAWGSelection(previous, v, enabled); err != nil {
+			return err
+		}
 		Emit("routes.changed", "awg")
 		go m.Tick()
 		return nil

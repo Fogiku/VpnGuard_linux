@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,29 @@ func TestAWGManualSwitchFailure(t *testing.T) {
 		}
 		if strings.Join(fake.calls, ",") != want {
 			t.Fatalf("service sequence: %v", fake.calls)
+		}
+	}
+}
+
+func TestAWGSelectionWriteFailure(t *testing.T) {
+	oldSys, oldDir, oldCfg := S, DataDir, cfgMap
+	defer func() { S, DataDir, cfgMap = oldSys, oldDir, oldCfg }()
+	DataDir = t.TempDir()
+	if err := os.Mkdir(filepath.Join(DataDir, "config.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []string{"true", "false"} {
+		cfgMap = map[string]string{"awg.active": "original", "awg.enabled": enabled}
+		fake := &awgManualFailure{}
+		S = fake
+		m := &awg{}
+		err := m.Set("awg.active", "backup")
+		want := ""
+		if enabled == "true" {
+			want = "stop awg-quick@original,start awg-quick@backup,stop awg-quick@backup,start awg-quick@original"
+		}
+		if err == nil || m.name() != "original" || strings.Join(fake.calls, ",") != want {
+			t.Fatalf("enabled=%s: %v %v", enabled, err, fake.calls)
 		}
 	}
 }
