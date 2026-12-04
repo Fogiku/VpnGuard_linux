@@ -125,6 +125,15 @@ func TestHistoryByteLimitAndSeriesChurn(t *testing.T) {
 	if err != nil || len(data)+len(extra)+1 <= historyBytes {
 		t.Fatalf("discarded a sample that fits: archive %d bytes, previous sample %d", len(data), len(extra))
 	}
+	liveTimes := s.view(13595)["t"].([]int64)
+	if len(liveTimes) != 720 || liveTimes[0] != 10000 {
+		t.Fatalf("saving shortened the live chart to %d samples", len(liveTimes))
+	}
+	restored, _ := loadHistory(13595)
+	restoredTimes := restored.view(13595)["t"].([]int64)
+	if restored.lastError != "" || len(restoredTimes) != len(archive.Samples) || restoredTimes[0] != oldest || restoredTimes[len(restoredTimes)-1] != 13595 {
+		t.Fatal("restored chart does not match checkpoint")
+	}
 
 }
 

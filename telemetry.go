@@ -208,7 +208,6 @@ func encodeHistoryArchive(archive *historyArchive) ([]byte, error) {
 		wire.Samples = append(wire.Samples, point)
 	}
 	slices.Reverse(wire.Samples)
-	archive.Samples = archive.Samples[len(archive.Samples)-len(wire.Samples):]
 	return json.Marshal(wire)
 }
 
@@ -240,18 +239,6 @@ func (s *historyStore) flush(now int64) error {
 		return err
 	}
 	s.savedAt, s.lastError = now, ""
-	cutoff := now - historySeconds + historyStep
-	if len(archive.Samples) > 0 {
-		cutoff = archive.Samples[0].At
-	}
-	first = 0
-	for first < len(s.samples) && s.samples[first].At < cutoff {
-		first++
-	}
-	if first > 0 {
-		clear(s.samples[:first])
-		s.samples = s.samples[first:]
-	}
 	return nil
 }
 
