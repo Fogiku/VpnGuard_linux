@@ -1,0 +1,106 @@
+"""Run a passive YouTube watchtime control on the current Linux network path."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import tempfile
+from urllib.parse import parse_qs, urlsplit
+
+
+def summarize(path, video):
+    media = set()
+    sessions = {}
+    statuses = {}
+    kinds = {}
+    received = 0
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            line = line.strip().rstrip(",")
+            if '"logEventTypes"' in line and not kinds:
+                kinds = json.loads(line.split(":", 1)[1])["logEventTypes"]
+                continue
+            if not line.startswith('{"'):
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if "source" not in event:
+                continue
+            source = event["source"]["id"]
+            params = event.get("params", {})
+            url = urlsplit(params.get("url", ""))
+            host = url.hostname or ""
+            if host.endswith(".googlevideo.com") and url.path == "/videoplayback":
+                media.add(source)
+            if source in media:
+                if event["type"] == kinds.get("URL_REQUEST_JOB_FILTERED_BYTES_READ"):
+                    received += params.get("byte_count", 0)
+                if event["type"] == kinds.get("HTTP_TRANSACTION_READ_RESPONSE_HEADERS"):
+                    headers = params.get("headers", [])
+                    if headers and (match := re.search(r"^HTTP/\S+ (\d{3})", headers[0])):
+                        code = match[1]
+                        statuses[code] = statuses.get(code, 0) + 1
+            if host not in ("www.youtube.com", "youtube.com") or url.path != "/api/stats/watchtime":
+                continue
+            q = parse_qs(url.query)
+            if q.get("docid") != [video] or not q.get("cpn"):
+                continue
+            spans = sessions.setdefault(q["cpn"][0], set())
+            for start, end in zip(q.get("st", [""])[0].split(","), q.get("et", [""])[0].split(",")):
+                if re.fullmatch(r"\d+(\.\d+)?", start) and re.fullmatch(r"\d+(\.\d+)?", end):
+                    spans.add((float(start), float(end)))
+    coverage = 0.0
+    for spans in sessions.values():
+        end = 0.0
+        for start, stop in sorted(spans):
+            if start > end + 0.01:
+                break
+            end = max(end, stop)
+        coverage = max(coverage, end)
+    passed = coverage >= 90 and received > 0 and any(c.startswith("2") for c in statuses)
+    return dict(result="watchtime_confirmed" if passed else "unconfirmed",
+                watchtime_from_start=coverage, cdn_http=statuses, cdn_bytes=received)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--video", default="aqz-KE-bpKQ")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--netlog", type=Path)
+    group.add_argument("--chromium", type=Path)
+    args = parser.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", args.video):
+        parser.error("invalid video ID")
+    if args.netlog:
+        report = summarize(args.netlog, args.video)
+    else:
+        if os.geteuid() == 0:
+            parser.error("run Chromium as an unprivileged user")
+        with tempfile.TemporaryDirectory() as directory:
+            netlog = Path(directory) / "net.json"
+            proc = subprocess.Popen([str(args.chromium), "--user-data-dir=" + directory,
+                                     "--no-first-run", "--autoplay-policy=no-user-gesture-required",
+                                     "--log-net-log=" + str(netlog),
+                                     "https://www.youtube.com/watch?v=" + args.video],
+                                    start_new_session=True, stdout=subprocess.DEVNULL)
+            try:
+                proc.wait(timeout=140)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+            finally:
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+            report = summarize(netlog, args.video)
+    print(json.dumps(report))
+    return 0 if report["result"] == "watchtime_confirmed" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
