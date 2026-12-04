@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -226,10 +227,25 @@ func (m *awg) Fields() []Field {
 		fb("awg.failChecks", "Неудачных проверок до восстановления", "number", "2", "")}
 }
 func (m *awg) Set(k, v string) error {
+	m.tk.Lock()
+	defer m.tk.Unlock()
 	if k == "awg.active" && v != m.name() {
-		run("systemctl", "stop", m.unit())
+		if v == "" || filepath.Base(v) != v {
+			return errors.New("некорректное имя конфигурации")
+		}
+		if _, err := S.ReadFile(filepath.Join(m.dir(), v+".conf")); err != nil {
+			return fmt.Errorf("конфигурация %s недоступна: %w", v, err)
+		}
+		if cfgBool("awg.enabled", true) {
+			old := m.unit()
+			if err := awgServiceAction("stop", old); err != nil {
+				return err
+			}
+			if err := awgServiceAction("start", "awg-quick@"+v); err != nil {
+				return errors.Join(err, awgServiceAction("start", old))
+			}
+		}
 		setCfg(k, v)
-		run("systemctl", "start", m.unit())
 		Emit("routes.changed", "awg")
 		go m.Tick()
 		return nil
@@ -302,8 +318,7 @@ func (m *awg) Actions() []Action {
 		{ID: "stop", Title: "Остановить", Danger: true, Confirm: "Остановить туннель AmneziaWG и выключить модуль?"},
 	}
 }
-func (m *awg) serviceAction(action string) error {
-	unit := m.unit()
+func awgServiceAction(action, unit string) error {
 	if _, code := run("systemctl", action, unit); code != 0 {
 		return fmt.Errorf("systemctl %s %s: код завершения %d", action, unit, code)
 	}
@@ -328,7 +343,7 @@ func (m *awg) Do(id string, a map[string]string) (string, error) {
 	case "restart":
 		m.tk.Lock()
 		defer m.tk.Unlock()
-		if err := m.serviceAction("restart"); err != nil {
+		if err := awgServiceAction("restart", m.unit()); err != nil {
 			return "", err
 		}
 		go m.Tick()
@@ -336,14 +351,17 @@ func (m *awg) Do(id string, a map[string]string) (string, error) {
 	case "stop":
 		m.tk.Lock()
 		defer m.tk.Unlock()
-		if err := m.serviceAction("stop"); err != nil {
+		if err := awgServiceAction("stop", m.unit()); err != nil {
 			return "", err
 		}
 		setCfg("awg.enabled", "false")
 		go m.Tick()
 		return "Туннель остановлен, модуль выключен", nil
 	case "activate":
-		return "Активна конфигурация " + row, m.Set("awg.active", row)
+		if err := m.Set("awg.active", row); err != nil {
+			return "", err
+		}
+		return "Активна конфигурация " + row, nil
 	case "view":
 		if _, err := S.ReadFile(path(row)); err != nil {
 			return "", err
@@ -399,7 +417,7 @@ func (m *awg) Checks() []Check {
 				return Finding{OK: active(m.unit()), Text: m.unit(), Hint: "Если не запускается — проверьте модуль ядра amneziawg: он пересобирается при обновлении ядра"}
 			},
 			Fix: func() (string, error) {
-				if err := m.serviceAction("restart"); err != nil {
+				if err := awgServiceAction("restart", m.unit()); err != nil {
 					return "", err
 				}
 				return "туннель перезапущен", nil
@@ -430,7 +448,7 @@ func (m *awg) Checks() []Check {
 				if err := S.WriteFile(p, n, 0o600); err != nil {
 					return "", err
 				}
-				if err := m.serviceAction("restart"); err != nil {
+				if err := awgServiceAction("restart", m.unit()); err != nil {
 					return "", err
 				}
 				return "строка добавлена, туннель перезапущен", nil
