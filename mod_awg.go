@@ -226,9 +226,35 @@ func (m *awg) Fields() []Field {
 		fb("awg.autoSwitch", "Переходить на другую конфигурацию при сбое", "bool", "true", ""),
 		fb("awg.failChecks", "Неудачных проверок до восстановления", "number", "2", "")}
 }
+
+// Caller holds tk so recovery cannot restart the unit while disabling it.
+func (m *awg) disable() error {
+	unit := m.unit()
+	if err := awgServiceAction("stop", unit); err != nil {
+		return err
+	}
+	if err := setCfg("awg.enabled", "false"); err != nil {
+		if cfgBool("awg.enabled", true) {
+			return errors.Join(err, awgServiceAction("start", unit))
+		}
+		return err
+	}
+	m.fails = 0
+	m.updateTransfer("", "", time.Time{})
+	m.lastHandshake.Store(0)
+	m.setSt(-1, false, "Выключен", "модуль отключён в настройках")
+	return nil
+}
+
 func (m *awg) Set(k, v string) error {
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	if k == "awg.enabled" && v == "false" {
+		if !cfgBool(k, true) {
+			return nil
+		}
+		return m.disable()
+	}
 	if k == "awg.active" && v != m.name() {
 		if v == "" || filepath.Base(v) != v {
 			return errors.New("некорректное имя конфигурации")
@@ -250,7 +276,9 @@ func (m *awg) Set(k, v string) error {
 		go m.Tick()
 		return nil
 	}
-	setCfg(k, v)
+	if err := setCfg(k, v); err != nil {
+		return err
+	}
 	go m.Tick()
 	return nil
 }
@@ -351,11 +379,9 @@ func (m *awg) Do(id string, a map[string]string) (string, error) {
 	case "stop":
 		m.tk.Lock()
 		defer m.tk.Unlock()
-		if err := awgServiceAction("stop", m.unit()); err != nil {
+		if err := m.disable(); err != nil {
 			return "", err
 		}
-		setCfg("awg.enabled", "false")
-		go m.Tick()
 		return "Туннель остановлен, модуль выключен", nil
 	case "activate":
 		if err := m.Set("awg.active", row); err != nil {
