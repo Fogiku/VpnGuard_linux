@@ -506,6 +506,7 @@ func (m *wgServer) Tick() {
 	m.mu.Unlock()
 	out, code := run("wg", "show", m.iface(), "dump")
 	if code != 0 {
+		m.invalidatePeerReadings()
 		m.setSt(2, false, "Не работает", strings.TrimSpace(out))
 		return
 	}
@@ -536,6 +537,21 @@ func (m *wgServer) Tick() {
 		[2]string{"Открытый ключ сервера", pub})
 }
 
+func (m *wgServer) invalidatePeerReadings() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.rates)
+	delete(m.met, "clients")
+	delete(m.met, "rx")
+	for _, client := range m.d.Clients {
+		client.On, client.Rx, client.Tx = false, 0, 0
+		client.Seen = "нет данных WireGuard"
+		if client.Off {
+			client.Seen = "отключён"
+		}
+	}
+}
+
 // Caller holds m.mu while applying one WireGuard dump to the client list.
 func (m *wgServer) updateClients(by map[string][]string, now int64) (int, float64) {
 	on, rxAll := 0, 0.0
@@ -544,9 +560,11 @@ func (m *wgServer) updateClients(by map[string][]string, now int64) (int, float6
 		f := by[c.Pub]
 		if c.Off {
 			c.Seen = "отключён"
+			delete(m.rates, c.IP)
 			continue
 		}
 		if f == nil {
+			delete(m.rates, c.IP)
 			continue
 		}
 		hs, _ := strconv.ParseInt(f[4], 10, 64)
