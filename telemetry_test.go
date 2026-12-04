@@ -181,3 +181,25 @@ func TestHistoryPointsAcrossBlocks(t *testing.T) {
 		t.Fatal("history lost a reading or a gap at serialization")
 	}
 }
+
+func TestHistoryClockRollback(t *testing.T) {
+	oldDir := DataDir
+	DataDir = t.TempDir()
+	t.Cleanup(func() { DataDir = oldDir })
+	s := &historyStore{}
+	for _, at := range []int64{10000, 10005, 10100} {
+		s.add(at, map[string]float64{"rate": 1})
+	}
+	if err := s.flush(10100); err != nil {
+		t.Fatal(err)
+	}
+	restored, _ := loadHistory(10005)
+	for _, store := range []*historyStore{s, restored} {
+		store.add(10005, map[string]float64{"rate": 0})
+		store.add(10010, map[string]float64{"rate": 2})
+		rows := store.view(10010)["series"].(map[string][]*float64)["rate"]
+		if store.lastError != "" || len(rows) != 3 || rows[0] == nil || *rows[0] != 1 || rows[1] == nil || *rows[1] != 0 || rows[2] == nil || *rows[2] != 2 || store.samples[len(store.samples)-1].At != 10010 {
+			t.Fatal("valid past or fresh measurements lost after clock rollback")
+		}
+	}
+}

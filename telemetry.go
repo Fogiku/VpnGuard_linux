@@ -78,15 +78,16 @@ func (s *historyStore) add(at int64, values map[string]float64) {
 		clear(s.samples[:first])
 		s.samples = s.samples[first:]
 	}
-	if len(s.samples) > 0 {
-		last := &s.samples[len(s.samples)-1]
-		if at < last.At {
-			return
-		}
-		if at == last.At {
-			last.Values = values
-			return
-		}
+	// The live sampler runs sequentially. A decreasing timestamp starts a new
+	// timeline; keep the valid prefix and resume recording immediately.
+	for len(s.samples) > 0 && s.samples[len(s.samples)-1].At > at {
+		last := len(s.samples) - 1
+		s.samples[last] = historySample{}
+		s.samples = s.samples[:last]
+	}
+	if n := len(s.samples); n > 0 && s.samples[n-1].At == at {
+		s.samples[n-1].Values = values
+		return
 	}
 	s.samples = append(s.samples, historySample{at, values})
 }
@@ -127,13 +128,13 @@ func loadHistory(now int64) (*historyStore, []LogLine) {
 	}
 	var previous int64
 	for _, sample := range archive.Samples {
-		if sample.At <= previous || sample.At%historyStep != 0 || sample.At > now+historyStep {
+		if sample.At <= previous || sample.At%historyStep != 0 {
 			s.lastError = "нарушен порядок времени истории"
 			s.samples = nil
 			return s, nil
 		}
 		previous = sample.At
-		if sample.At > now-historySeconds {
+		if sample.At > now-historySeconds && sample.At <= now {
 			s.add(sample.At, sample.Values)
 		}
 	}
