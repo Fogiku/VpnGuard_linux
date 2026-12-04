@@ -18,7 +18,7 @@ func TestWGHandshakeStatus(t *testing.T) {
 		{now, true, false, "отключён"},
 	} {
 		client := &WgClient{Pub: "peer", IP: "10.1.0.2", Off: tc.off}
-		m := wgServer{rates: map[string]*[2]rate{}, d: wgData{Clients: []*WgClient{client}}}
+		m := wgServer{rates: map[string]*[2]wgByteCounter{}, d: wgData{Clients: []*WgClient{client}}}
 		count, _ := m.updateClients(map[string][]string{"peer": {"", "", "", "", strconv.FormatInt(tc.stamp, 10), "0", "0"}}, now)
 		if client.On != tc.on || (count == 1) != tc.on || client.Seen != tc.seen {
 			t.Fatalf("stamp=%d disabled=%v: got online=%v count=%d seen=%q", tc.stamp, tc.off, client.On, count, client.Seen)
@@ -29,7 +29,7 @@ func TestWGHandshakeStatus(t *testing.T) {
 func TestWGDumpRecovery(t *testing.T) {
 	peer := &WgClient{IP: "10.1.0.2", Pub: "peer"}
 	disabled := &WgClient{IP: "10.1.0.3", Off: true}
-	m := wgServer{rates: map[string]*[2]rate{}, d: wgData{Clients: []*WgClient{peer, disabled}}}
+	m := wgServer{rates: map[string]*[2]wgByteCounter{}, d: wgData{Clients: []*WgClient{peer, disabled}}}
 	dump := map[string][]string{"peer": {"", "", "", "", "1000", "200", "400"}}
 	m.updateClients(dump, 1000)
 	m.metric("clients", 1)
@@ -53,7 +53,7 @@ func TestWGDumpRecovery(t *testing.T) {
 
 func TestWGPeerRateIdentity(t *testing.T) {
 	peer := &WgClient{IP: "10.1.0.2", Pub: "old"}
-	m := wgServer{rates: map[string]*[2]rate{}, d: wgData{Clients: []*WgClient{peer}}}
+	m := wgServer{rates: map[string]*[2]wgByteCounter{}, d: wgData{Clients: []*WgClient{peer}}}
 	sample := func(key, bytes string) {
 		m.updateClients(map[string][]string{key: {"", "", "", "", "1000", bytes, bytes}}, 1000)
 	}
@@ -71,5 +71,28 @@ func TestWGPeerRateIdentity(t *testing.T) {
 	sample("new", "3000")
 	if len(m.rates) != 0 {
 		t.Fatal("removed peer retained a baseline")
+	}
+}
+
+func TestWGCounterPrecisionAndRecovery(t *testing.T) {
+	peer := &WgClient{IP: "10.1.0.2", Pub: "p"}
+	m := wgServer{d: wgData{Clients: []*WgClient{peer}}}
+	sample := func(rx, tx string) { m.updateClients(map[string][]string{"p": {"", "", "", "", "1000", rx, tx}}, 1000) }
+	sample("9007199254740992", "10")
+	sample("9007199254740993", "20")
+	if !(peer.Rx > 0) {
+		t.Fatal("lost one byte above float64 integer precision")
+	}
+	sample("NaN", "30")
+	if peer.Rx != 0 || !(peer.Tx > 0) || !peer.On {
+		t.Fatal("bad RX disturbed the valid readings")
+	}
+	sample("500", "40")
+	if peer.Rx != 0 {
+		t.Fatal("rate calculated across invalid reading")
+	}
+	sample("501", "50")
+	if !(peer.Rx > 0) {
+		t.Fatal("rate did not recover")
 	}
 }

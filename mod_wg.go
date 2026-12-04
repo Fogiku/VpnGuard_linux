@@ -47,13 +47,13 @@ type wgBackup struct {
 type wgServer struct {
 	base
 	d       wgData
-	rates   map[string]*[2]rate
+	rates   map[string]*[2]wgByteCounter
 	viewIP  string // клиент, чья конфигурация показана на странице
 	viewSrv bool   // показана конфигурация сервера
 	svc     [3]string
 }
 
-var wgMod = &wgServer{rates: map[string]*[2]rate{}}
+var wgMod = &wgServer{rates: map[string]*[2]wgByteCounter{}}
 
 const wgHidden = "(скрыт)"
 
@@ -552,10 +552,30 @@ func (m *wgServer) invalidatePeerReadings() {
 	}
 }
 
+type wgByteCounter struct {
+	bytes uint64
+	at    time.Time
+}
+
+func (c *wgByteCounter) sample(raw string, at time.Time) float64 {
+	bytes, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		*c = wgByteCounter{}
+		return 0
+	}
+	var bps float64
+	if !c.at.IsZero() && bytes >= c.bytes && at.After(c.at) {
+		bps = float64(bytes-c.bytes) * 8 / at.Sub(c.at).Seconds()
+	}
+	c.bytes, c.at = bytes, at
+	return bps
+}
+
 // Caller holds m.mu while applying one WireGuard dump to the client list.
 func (m *wgServer) updateClients(by map[string][]string, now int64) (int, float64) {
+	sampledAt := time.Now()
 	on, rxAll := 0, 0.0
-	nextRates := make(map[string]*[2]rate, min(len(by), len(m.d.Clients)))
+	nextRates := make(map[string]*[2]wgByteCounter, min(len(by), len(m.d.Clients)))
 	for _, c := range m.d.Clients {
 		c.On, c.Rx, c.Tx, c.Seen = false, 0, 0, "не подключался"
 		f := by[c.Pub]
@@ -567,14 +587,12 @@ func (m *wgServer) updateClients(by map[string][]string, now int64) (int, float6
 			continue
 		}
 		hs, _ := strconv.ParseInt(f[4], 10, 64)
-		rx, _ := strconv.ParseFloat(f[5], 64)
-		tx, _ := strconv.ParseFloat(f[6], 64)
 		r := m.rates[c.Pub]
 		if r == nil {
-			r = &[2]rate{}
+			r = &[2]wgByteCounter{}
 		}
 		nextRates[c.Pub] = r
-		c.Rx, c.Tx = r[0].bps(rx), r[1].bps(tx)
+		c.Rx, c.Tx = r[0].sample(f[5], sampledAt), r[1].sample(f[6], sampledAt)
 		if hs > now {
 			c.Seen = "время рукопожатия в будущем"
 		} else if hs > 0 {
