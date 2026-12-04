@@ -24,6 +24,9 @@ var reserveNetworkWorker string
 //go:embed deploy/probe_client_playback.py
 var reservePlaybackProbe string
 
+//go:embed deploy/probe_native_watchtime.py
+var reserveNativePlayback string
+
 var validReserveVideo = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 
 const reservePoolTarget = 3
@@ -336,7 +339,7 @@ func isolatedJob(args string, targets []string, video string, compare bool, base
 	if err != nil || exeErr != nil {
 		return isolatedResult{Detail: "Не удалось определить окружение агента"}
 	}
-	job := map[string]any{"args": strings.Fields(args), "targets": targets, "video": video, "browserProbe": reservePlaybackProbe, "exe": exe, "parent": parent, "compare": compare}
+	job := map[string]any{"args": strings.Fields(args), "targets": targets, "video": video, "browserProbe": reservePlaybackProbe, "nativeProbe": reserveNativePlayback, "exe": exe, "parent": parent, "compare": compare}
 	if !compare {
 		if dir, err := os.MkdirTemp("/run", "vpnguard-probe-"); err == nil {
 			defer os.RemoveAll(dir)

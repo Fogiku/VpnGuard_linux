@@ -75,36 +75,33 @@ def progress_channel(job):
 
 
 def endurance_probe(job, python, client, proc, initial):
-    with progress_channel(job) as fds:
-        command = [python, '-', '--video-id', 'aqz-KE-bpKQ', '--discord', '--control',
-                   'https://example.com', '--path-label', 'reserve', '--runs', '1',
-                   '--continuous-seconds', '90', '--browser-sandbox']
-        if fds:
-            command.extend(['--reserve-progress-fd', str(fds[0])])
-        endurance = client(command, job['browserProbe'], 155, pass_fds=fds)
-    if endurance.returncode:
-        raise ValueError('Длительная проверка браузера не завершена')
-    sample, = json.loads(endurance.stdout)['samples']
-    end = queue(proc.pid)
-    if not end or end[:2] != initial[:2] or end[2] == initial[2]:
-        raise ValueError('Длительная проверка не подтверждена испытательной очередью')
+    controls = client([python, '-', '--discord', '--control', 'https://example.com',
+                       '--path-label', 'reserve', '--runs', '1', '--browser-sandbox'],
+                      job['browserProbe'], 45)
+    if controls.returncode:
+        return result(False, False, 'Контроли HTTPS и Discord не завершены')
+    sample, = json.loads(controls.stdout)['samples']
     if not 200 <= (sample.get('control_http') or 0) < 300:
-        return sample, dict(result(False, False, 'Контроль HTTPS длительной проверки · ' + control_failure(sample)), RetryEndurance=True)
-    seconds = sample.get('continuous_seconds', 0)
-    ok = sample_ok(sample) and seconds >= 90
-    detail = (f"Длительная проверка: видео {seconds:g}/90 с, "
-              f"CDN {'есть' if sample.get('media_network', {}).get('peers') else 'нет'}, "
-              f"Discord {sample.get('discord_gateway')}, HTTPS {sample.get('control_http')}")
-    detail += transfer_detail(sample)
-    player = sample.get('interruption', {}).get('player') or {}
-    if player:
-        detail += (f" · Позиция {player.get('time')} из {player.get('duration')} с, конец {player.get('ended')}, "
-                   f"состояние плеера {player.get('playerState')}, доступность {player.get('playability')}, "
-                   f"mediaError {player.get('mediaError')}, networkState {player.get('network')}")
-    code = sample.get("player_error_code")
-    if code:
-        detail += " · Код плеера YouTube: " + code
-    return sample, dict(result(ok, True, detail), PlayerError=code)
+        return dict(result(False, False, 'Контроль HTTPS · ' + control_failure(sample)), RetryEndurance=True)
+    before = queue(proc.pid)
+    if not before or before[:2] != initial[:2]:
+        return result(False, False, 'Очередь недоступна перед запуском Chromium')
+    native = client(['xvfb-run', '-a', python, '-', '--installed-chromium', '--video', 'aqz-KE-bpKQ'],
+                    job['nativeProbe'], 165)
+    after = queue(proc.pid)
+    if not after or after[:2] != before[:2] or after[2] == before[2]:
+        return result(False, False, 'Трафик Chromium не подтверждён испытательной очередью')
+    if native.returncode not in (0, 1) or not native.stdout.strip():
+        return result(False, False, 'Оконный Chromium не завершил проверку. Проверьте Xvfb и установку испытательного браузера.')
+    report = json.loads(native.stdout)
+    seconds = report['watchtime_from_start']
+    video = report['result'] == 'watchtime_confirmed'
+    discord = sample.get('discord_gateway') == 'hello'
+    detail = (f"Оконный Chromium: просмотр от начала {seconds:g}/90 с, CDN {report['cdn_bytes']} Б, "
+              f"HTTP CDN {report['cdn_http']}, Discord {sample.get('discord_gateway')}, HTTPS {sample['control_http']}")
+    if not video:
+        return dict(result(False, False, detail), RetryEndurance=True)
+    return dict(result(discord, True, detail), Focus='' if discord else 'discord')
 
 
 def verify(job):
@@ -174,7 +171,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                 try:
                     if job.get('enduranceOnly'):
                         progress(job, 'Действующий профиль · 90 секунд видео, CDN и Discord')
-                        return endurance_probe(job, python, client, proc, initial)[1]
+                        return endurance_probe(job, python, client, proc, initial)
                     component = job.get('component')
                     if component:
                         progress(job, phase + ' · компонент ' + component)
@@ -273,14 +270,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                       and bool(s.get('media_network', {}).get('peers')) for s in samples)))
                     if ok:
                         progress(job, 'Длительная проба · 90 секунд непрерывного видео, CDN и Discord', 2, 3)
-                        sample, outcome = endurance_probe(job, python, client, proc, final)
-                        if not outcome['Measured']:
-                            return outcome
-                        ok, detail = outcome['Passed'], outcome['Detail']
-                        samples = [sample]
-                        required = 90
-                    else:
-                        required = 5
+                        return endurance_probe(job, python, client, proc, final)
+                    required = 5
                     video_ok = all(s.get('playback') == 'playing' and s.get('continuous_seconds', 0) >= required
                                    and s.get('media_network', {}).get('peers') for s in samples)
                     discord_ok = all(s.get('discord_gateway') == 'hello' for s in samples)

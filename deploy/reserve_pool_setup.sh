@@ -4,7 +4,7 @@ umask 022
 export DEBIAN_FRONTEND=noninteractive
 export PLAYWRIGHT_BROWSERS_PATH=/opt/vpnguard-reserve/browsers
 apt-get -o DPkg::Lock::Timeout=120 update -q
-apt-get -o DPkg::Lock::Timeout=120 install -qy --no-remove python3-venv udhcpc
+apt-get -o DPkg::Lock::Timeout=120 install -qy --no-remove python3-venv udhcpc xvfb xauth
 python3 -m venv /opt/vpnguard-reserve
 /opt/vpnguard-reserve/bin/python -m pip install --disable-pip-version-check 'playwright>=1.55,<2'
 /opt/vpnguard-reserve/bin/python -m playwright install --with-deps chromium
@@ -16,6 +16,9 @@ if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null |
 abi <abi/4.0>,
 include <tunables/global>
 profile vpnguard-reserve-chromium /opt/vpnguard-reserve/browsers/chromium_headless_shell-[0-9]*/chrome-headless-shell-linux64/chrome-headless-shell flags=(unconfined) {
+  userns,
+}
+profile vpnguard-reserve-native /opt/vpnguard-reserve/browsers/chromium-[0-9]*/chrome-linux64/chrome flags=(unconfined) {
   userns,
 }
 PROFILE

@@ -72,6 +72,7 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--netlog", type=Path)
     group.add_argument("--chromium", type=Path)
+    group.add_argument("--installed-chromium", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", args.video):
         parser.error("invalid video ID")
@@ -80,6 +81,10 @@ def main():
     else:
         if os.geteuid() == 0:
             parser.error("run Chromium as an unprivileged user")
+        if args.installed_chromium:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as runtime:
+                args.chromium = Path(runtime.chromium.executable_path)
         with tempfile.TemporaryDirectory() as directory:
             netlog = Path(directory) / "net.json"
             proc = subprocess.Popen([str(args.chromium), "--user-data-dir=" + directory,
