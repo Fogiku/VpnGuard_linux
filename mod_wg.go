@@ -169,6 +169,16 @@ func (m *wgServer) Clients() []WgClient {
 	}
 	return out
 }
+func (m *wgServer) peerAddresses() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	addresses := make(map[string]string, len(m.d.Clients))
+	for _, client := range m.d.Clients {
+		addresses[client.Pub] = client.IP
+	}
+	return addresses
+}
+
 func (m *wgServer) find(ip string) *WgClient {
 	for _, c := range m.d.Clients {
 		if c.IP == ip {

@@ -97,13 +97,10 @@ func kernelBytes() map[string]byteReading {
 		return b
 	}
 	out, code := S.Run(2*time.Second, "", "wg", "show", wg, "transfer")
-	if code != 0 || trafficInterfaceIndex(wg, S.ReadFile) != index {
+	if code != 0 || strings.TrimSpace(out) == "" || trafficInterfaceIndex(wg, S.ReadFile) != index {
 		return b
 	}
-	byKey := map[string]string{}
-	for _, p := range wgMod.Clients() {
-		byKey[p.Pub] = p.IP
-	}
+	byKey := wgMod.peerAddresses()
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Fields(line)
 		if len(f) != 3 {
