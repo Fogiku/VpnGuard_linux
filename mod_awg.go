@@ -261,6 +261,13 @@ func (m *awg) Actions() []Action {
 		{ID: "stop", Title: "Остановить", Danger: true, Confirm: "Остановить туннель AmneziaWG и выключить модуль?"},
 	}
 }
+func (m *awg) serviceAction(action string) error {
+	unit := m.unit()
+	if _, code := run("systemctl", action, unit); code != 0 {
+		return fmt.Errorf("systemctl %s %s: код завершения %d", action, unit, code)
+	}
+	return nil
+}
 func (m *awg) Do(id string, a map[string]string) (string, error) {
 	row := a["row"]
 	path := func(n string) string { return m.dir() + "/" + n + ".conf" }
@@ -278,11 +285,19 @@ func (m *awg) Do(id string, a map[string]string) (string, error) {
 		}
 		return "Конфигурация " + a["name"] + " сохранена", nil
 	case "restart":
-		run("systemctl", "restart", m.unit())
+		m.tk.Lock()
+		defer m.tk.Unlock()
+		if err := m.serviceAction("restart"); err != nil {
+			return "", err
+		}
 		go m.Tick()
 		return "Туннель перезапущен", nil
 	case "stop":
-		run("systemctl", "stop", m.unit())
+		m.tk.Lock()
+		defer m.tk.Unlock()
+		if err := m.serviceAction("stop"); err != nil {
+			return "", err
+		}
 		setCfg("awg.enabled", "false")
 		go m.Tick()
 		return "Туннель остановлен, модуль выключен", nil
@@ -327,7 +342,9 @@ func (m *awg) Checks() []Check {
 				return Finding{OK: active(m.unit()), Text: m.unit(), Hint: "Если не запускается — проверьте модуль ядра amneziawg: он пересобирается при обновлении ядра"}
 			},
 			Fix: func() (string, error) {
-				run("systemctl", "restart", m.unit())
+				if err := m.serviceAction("restart"); err != nil {
+					return "", err
+				}
 				return "туннель перезапущен", nil
 			}},
 		{ID: "awg.handshake", Title: "Сервер отвечает на рукопожатие",
@@ -344,13 +361,20 @@ func (m *awg) Checks() []Check {
 			},
 			Fix: func() (string, error) {
 				p := m.dir() + "/" + m.name() + ".conf"
-				t, _ := S.ReadFile(p)
+				t, err := S.ReadFile(p)
+				if err != nil {
+					return "", err
+				}
 				n, err := normalizeAwg(t)
 				if err != nil {
 					return "", err
 				}
-				_ = S.WriteFile(p, n, 0o600)
-				run("systemctl", "restart", m.unit())
+				if err := S.WriteFile(p, n, 0o600); err != nil {
+					return "", err
+				}
+				if err := m.serviceAction("restart"); err != nil {
+					return "", err
+				}
 				return "строка добавлена, туннель перезапущен", nil
 			}},
 	}
