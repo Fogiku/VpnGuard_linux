@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const Version = "1.9.124"
+const Version = "1.9.125"
 
 var (
 	DataDir string
@@ -35,18 +35,23 @@ type LogLine struct {
 	Text string `json:"text"`
 }
 
-func loadCfg() {
+func loadCfg() error {
 	cfgMu.Lock()
 	defer cfgMu.Unlock()
-	if b, err := os.ReadFile(filepath.Join(DataDir, "config.json")); err == nil {
-		var loaded map[string]string
-		if json.Unmarshal(b, &loaded) == nil {
-			cfgMap = loaded
-			if cfgMap == nil {
-				cfgMap = map[string]string{}
-			}
+	b, err := os.ReadFile(filepath.Join(DataDir, "config.json"))
+	loaded := map[string]string{}
+	if err == nil {
+		if err := json.Unmarshal(b, &loaded); err != nil {
+			return fmt.Errorf("config.json: %w", err)
 		}
+		if loaded == nil {
+			return fmt.Errorf("config.json: ожидается объект с настройками")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
+	cfgMap = loaded
+	return nil
 }
 func cfg(key, def string) string {
 	cfgMu.Lock()

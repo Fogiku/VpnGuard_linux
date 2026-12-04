@@ -3,16 +3,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 )
 
 var (
@@ -99,7 +102,10 @@ func main() {
 		fmt.Println("не удалось создать папку данных:", err)
 		os.Exit(1)
 	}
-	loadCfg()
+	if err := loadCfg(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	if *networkCheck {
 		if _, err := parseLocalNetworks(cfg("net.localNetworks", "")); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -131,7 +137,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	loadCfg()
+	if err := loadCfg(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	if *imp != "" {
 		r, err := importWindows(*imp)
 		if err != nil {
@@ -172,12 +181,8 @@ func main() {
 			Log("ERROR", "Остановка отключённого модуля: %v", err)
 		}
 	}
-	if !Sim {
-		z := mod("zapret").(*zapret2)
-		stopped := make(chan os.Signal, 1)
-		signal.Notify(stopped, syscall.SIGTERM, os.Interrupt)
-		go func() { <-stopped; z.drainProbe(); os.Exit(0) }()
-	}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
 	routeAgentRunning = true
 	startRoutes()
 	startModules()
@@ -185,15 +190,50 @@ func main() {
 	if Sim {
 		fmt.Printf("VpnGuard %s — режим имитации. Откройте в браузере: http://%s/\n", Version, addr)
 	}
-	if err := startWeb(addr); err != nil {
+	srv := &http.Server{Addr: addr}
+	webDone := make(chan error, 1)
+	go func() { webDone <- startWeb(srv) }()
+	select {
+	case <-ctx.Done():
+		deadline, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if err := shutdownGateway(deadline, srv.Shutdown, mod("zapret").(*zapret2).drainProbe, func() error { return telemetry.flush(time.Now().Unix()) }); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case err := <-webDone:
+		if err == nil {
+			return
+		}
 		fmt.Println("веб-сервер не запустился:", err)
 		os.Exit(1)
 	}
 }
 
+// Both cleanup operations must finish before the process exits.
+func shutdownGateway(ctx context.Context, stopWeb func(context.Context) error, drain func(), flush func() error) error {
+	done := make(chan error, 3)
+	go func() { done <- stopWeb(ctx) }()
+	go func() { drain(); done <- nil }()
+	go func() { done <- flush() }()
+	var result error
+	for i := 0; i < cap(done); i++ {
+		select {
+		case err := <-done:
+			result = errors.Join(result, err)
+		case <-ctx.Done():
+			return errors.Join(result, ctx.Err())
+		}
+	}
+	return result
+}
+
 // seedSim наполняет имитацию примером: шесть клиентов и три профиля.
 func seedSim() {
-	wgMod.ensure()
+	if err := wgMod.ensure(); err != nil {
+		Log("ERROR", "WG-Server: %v", err)
+		return
+	}
 	if len(wgMod.d.Clients) > 0 {
 		return
 	}

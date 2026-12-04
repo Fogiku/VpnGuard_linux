@@ -72,12 +72,18 @@ func (m *wgServer) confPath() string {
 	return "/etc/wireguard/" + m.iface() + ".conf"
 }
 func key(cmd, stdin string) string {
-	o, _ := S.Run(5*time.Second, stdin, "wg", cmd)
+	o, code := S.Run(5*time.Second, stdin, "wg", cmd)
+	if code != 0 {
+		return ""
+	}
 	return strings.TrimSpace(o)
 }
 
 // conf — файл сервера; hide — закрытый ключ и общие ключи заменены на «(скрыт)» (для показа и правки в вебе).
 func (m *wgServer) conf(hide bool) string {
+	return m.confData(m.d, hide)
+}
+func (m *wgServer) confData(d wgData, hide bool) string {
 	h := func(s string) string {
 		if hide {
 			return wgHidden
@@ -85,14 +91,14 @@ func (m *wgServer) conf(hide bool) string {
 		return s
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Файл создаёт VpnGuard. Меняйте его на вкладке WG-Server («Править конфигурацию сервера») — ручные правки будут перезаписаны\n[Interface]\nAddress = %s.1/24\nListenPort = %s\nPrivateKey = %s\n", m.subnet(), cfg("wg.port", "51820"), h(m.d.Priv))
+	fmt.Fprintf(&b, "# Файл создаёт VpnGuard. Меняйте его на вкладке WG-Server («Править конфигурацию сервера») — ручные правки будут перезаписаны\n[Interface]\nAddress = %s.1/24\nListenPort = %s\nPrivateKey = %s\n", m.subnet(), cfg("wg.port", "51820"), h(d.Priv))
 	if mtu := cfg("wg.mtu", "1420"); mtu != "" {
 		fmt.Fprintf(&b, "MTU = %s\n", mtu)
 	}
-	for _, l := range m.d.Extra {
+	for _, l := range d.Extra {
 		b.WriteString(l + "\n")
 	}
-	for _, c := range m.d.Clients {
+	for _, c := range d.Clients {
 		if !c.Off {
 			fmt.Fprintf(&b, "\n[Peer]\n# %s\nPublicKey = %s\n", c.Name, c.Pub)
 			if c.Psk != "" {
@@ -105,34 +111,6 @@ func (m *wgServer) conf(hide bool) string {
 		}
 	}
 	return b.String()
-}
-func (m *wgServer) save() {
-	saveJSON("wg.json", m.d)
-	_ = S.WriteFile(m.confPath(), m.conf(false), 0o600)
-	if active(m.unit()) {
-		run("bash", "-c", "wg syncconf "+m.iface()+" <(wg-quick strip "+m.iface()+")")
-	}
-	Emit("routes.changed", "wg")
-}
-
-// restart — после смены адреса, MTU или ключа: wg syncconf их не применяет.
-func (m *wgServer) restart(why string) {
-	Decide("INFO", "WG-Server: %s → перезапуск %s (клиенты переподключатся сами)", why, m.unit())
-	run("systemctl", "restart", m.unit())
-}
-func (m *wgServer) ensure() {
-	if m.d.Priv != "" {
-		return
-	}
-	if loadJSON("wg.json", &m.d) && m.d.Priv != "" {
-		return
-	}
-	if m.d.Priv == "" {
-		m.d.Priv = key("genkey", "")
-		m.d.Pub = key("pubkey", m.d.Priv)
-		Decide("INFO", "WG-Server: сервер создан (%s.1/24, UDP %s)", m.subnet(), cfg("wg.port", "51820"))
-	}
-	m.save()
 }
 func (m *wgServer) add(name string) (*WgClient, error) {
 	name = strings.TrimSpace(name)
@@ -151,8 +129,14 @@ func (m *wgServer) add(name string) (*WgClient, error) {
 		if !used[ip] {
 			p := key("genkey", "")
 			c := &WgClient{Name: name, IP: ip, Priv: p, Pub: key("pubkey", p), Psk: key("genpsk", "")}
-			m.d.Clients = append(m.d.Clients, c)
-			m.save()
+			if !validKey(p) || !validKey(c.Psk) {
+				return nil, errors.New("не удалось создать ключи клиента")
+			}
+			next := m.d.clone()
+			next.Clients = append(next.Clients, c)
+			if err := m.commit(next, nil, false); err != nil {
+				return nil, err
+			}
 			return c, nil
 		}
 	}
@@ -188,45 +172,26 @@ func (m *wgServer) find(ip string) *WgClient {
 	return nil
 }
 
-// remapRoutes — клиенты сменили адреса (новая подсеть, правка файла): профили и свои правила переезжают за ними.
-func remapRoutes(moved map[string]string) {
-	if len(moved) == 0 {
-		return
-	}
-	rtMu.Lock()
-	cl, ov := map[string]string{}, map[string][]Rule{}
-	for ip, p := range rt.Clients {
-		if n, ok := moved[ip]; ok {
-			ip = n
-		}
-		cl[ip] = p
-	}
-	for ip, r := range rt.Overrides {
-		if n, ok := moved[ip]; ok {
-			ip = n
-		}
-		ov[ip] = r
-	}
-	rt.Clients, rt.Overrides = cl, ov
-	saveJSON("routes.json", rt)
-	rtMu.Unlock()
-}
-
 // ---------------------------------------------------------------- резервные копии
 func wgBackupDir() string { return filepath.Join(DataDir, "wg-backup") }
-func (m *wgServer) backup(why string) {
+func (m *wgServer) backup(why string) error {
 	c := map[string]string{}
 	for _, k := range wgKeys {
 		c[k] = cfg(k, "\x00")
 	}
 	b := wgBackup{At: time.Now().Format("02.01.2006 15:04:05"), Why: why, D: m.d, Cfg: c, Conf: m.conf(false)}
-	_ = os.MkdirAll(wgBackupDir(), 0o700)
+	if err := os.MkdirAll(wgBackupDir(), 0o700); err != nil {
+		return err
+	}
 	name := "wg-" + time.Now().Format("20060102-150405.000") + ".json"
-	saveJSON(filepath.Join("wg-backup", name), b)
+	if err := saveJSON(filepath.Join("wg-backup", name), b); err != nil {
+		return err
+	}
 	files := m.backupFiles()
 	for i := 30; i < len(files); i++ { // хранить последние 30
 		_ = os.Remove(filepath.Join(wgBackupDir(), files[i]))
 	}
+	return nil
 }
 func (m *wgServer) backupFiles() []string {
 	var out []string
@@ -247,29 +212,12 @@ func (m *wgServer) restore(file string) error {
 	if !loadJSON(filepath.Join("wg-backup", file), &b) || b.D.Priv == "" {
 		return errors.New("копия не читается")
 	}
-	m.backup("перед восстановлением копии от " + b.At)
-	old := map[string]string{}
-	for _, c := range m.d.Clients {
-		old[c.Pub] = c.IP
-	}
-	moved := map[string]string{}
-	for _, c := range b.D.Clients {
-		if ip, ok := old[c.Pub]; ok && ip != c.IP {
-			moved[ip] = c.IP
+	if m.d.Priv != "" {
+		if err := m.backup("перед восстановлением копии от " + b.At); err != nil {
+			return err
 		}
 	}
-	m.d = b.D
-	for k, v := range b.Cfg {
-		if v == "\x00" {
-			delCfg(k)
-		} else {
-			setCfg(k, v)
-		}
-	}
-	remapRoutes(moved)
-	m.save()
-	m.restart("восстановлена копия конфигурации от " + b.At)
-	return nil
+	return m.commit(b.D, b.Cfg, true)
 }
 
 // ---------------------------------------------------------------- правка файла целиком
@@ -428,16 +376,19 @@ func (m *wgServer) applyConf(text string) (string, error) {
 			}
 		}
 	}
-	m.backup("перед правкой конфигурации сервера")
-	if priv != wgHidden && priv != m.d.Priv {
-		m.d.Priv, m.d.Pub = priv, key("pubkey", priv)
+	if err := m.backup("перед правкой конфигурации сервера"); err != nil {
+		return "", err
+	}
+	next := m.d.clone()
+	if priv != wgHidden && priv != next.Priv {
+		next.Priv, next.Pub = priv, key("pubkey", priv)
 	}
 	byPub := map[string]*WgClient{}
-	for _, c := range m.d.Clients {
+	for _, c := range next.Clients {
 		byPub[c.Pub] = c
 	}
 	var list []*WgClient
-	moved, added, removed := map[string]string{}, 0, []string{}
+	added, removed := 0, []string{}
 	kept := map[string]bool{}
 	for i, p := range peers {
 		c := byPub[p.pub]
@@ -449,9 +400,6 @@ func (m *wgServer) applyConf(text string) (string, error) {
 			c = &WgClient{Name: name, Pub: p.pub}
 			added++
 		}
-		if c.IP != "" && c.IP != p.ip {
-			moved[c.IP] = p.ip
-		}
 		c.IP, c.Extra = p.ip, p.extra
 		if p.name != "" {
 			c.Name = p.name
@@ -462,7 +410,7 @@ func (m *wgServer) applyConf(text string) (string, error) {
 		kept[c.Pub] = true
 		list = append(list, c)
 	}
-	for _, c := range m.d.Clients {
+	for _, c := range next.Clients {
 		switch {
 		case c.Off:
 			list = append(list, c)
@@ -470,13 +418,10 @@ func (m *wgServer) applyConf(text string) (string, error) {
 			removed = append(removed, c.Name)
 		}
 	}
-	m.d.Clients, m.d.Extra = list, extra
-	setCfg("wg.subnet", sub)
-	setCfg("wg.port", port)
-	setCfg("wg.mtu", mtu)
-	remapRoutes(moved)
-	m.save()
-	m.restart("конфигурация сервера изменена вручную")
+	next.Clients, next.Extra = list, extra
+	if err := m.commit(next, map[string]string{"wg.subnet": sub, "wg.port": port, "wg.mtu": mtu}, true); err != nil {
+		return "", err
+	}
 	msg := fmt.Sprintf("Конфигурация сохранена: клиентов %d", len(peers))
 	if added > 0 {
 		msg += fmt.Sprintf(", новых %d (их конфигураций у шлюза нет)", added)
@@ -492,7 +437,10 @@ func (m *wgServer) applyConf(text string) (string, error) {
 func (m *wgServer) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
-	m.ensure()
+	if err := m.ensure(); err != nil {
+		m.setSt(2, false, "Ошибка загрузки WG-Server", err.Error())
+		return
+	}
 	if !active(m.unit()) {
 		run("systemctl", "enable", "--now", m.unit())
 		run("systemctl", "start", m.unit())
@@ -694,30 +642,26 @@ func (m *wgServer) Set(k, v string) error {
 	}
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	if err := m.ensure(); err != nil {
+		return err
+	}
 	if v == cfg(k, "\x00") {
 		return nil
 	}
-	m.backup("перед изменением " + k)
-	oldSubnet := m.subnet()
-	if err := setCfg(k, v); err != nil {
+	if err := m.backup("перед изменением " + k); err != nil {
 		return err
 	}
+	next := m.d.clone()
 	if k == "wg.subnet" {
-		moved := map[string]string{}
-		for _, c := range m.d.Clients {
-			n := v + strings.TrimPrefix(c.IP, oldSubnet)
-			moved[c.IP], c.IP = n, n
+		for _, c := range next.Clients {
+			c.IP = v + strings.TrimPrefix(c.IP, m.subnet())
 		}
-		remapRoutes(moved)
 	}
-	m.save()
-	switch k {
-	case "wg.subnet", "wg.port", "wg.mtu":
-		m.restart("изменена настройка " + k)
-		Decide("INFO", "WG-Server: %s = %s; конфигурации клиентов нужно загрузить на устройства заново", k, orDash(v))
-	default:
-		Decide("INFO", "WG-Server: %s = %s; конфигурации клиентов нужно загрузить на устройства заново (QR)", k, orDash(v))
+	restart := k == "wg.port" || k == "wg.subnet" || k == "wg.mtu"
+	if err := m.commit(next, map[string]string{k: v}, restart); err != nil {
+		return err
 	}
+	Decide("INFO", "WG-Server: изменена настройка %s", k)
 	return nil
 }
 func (m *wgServer) endpoint() string {
@@ -771,6 +715,9 @@ func (m *wgServer) Actions() []Action {
 func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	if err := m.ensure(); err != nil && id != "restore" {
+		return "", err
+	}
 	switch id {
 	case "add":
 		n, err := m.add(a["name"])
@@ -781,7 +728,9 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 		Decide("INFO", "WG-Server: создан клиент %s (%s)", n.Name, n.IP)
 		return "Клиент " + n.Name + " создан (" + n.IP + "), QR и конфигурация — ниже", nil
 	case "restart":
-		run("systemctl", "restart", m.unit())
+		if err := wgService("restart", m.unit()); err != nil {
+			return "", err
+		}
 		return "Сервер перезапущен", nil
 	case "showconf":
 		m.viewSrv, m.viewIP = !m.viewSrv, ""
@@ -789,28 +738,37 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 	case "editconf":
 		return m.applyConf(a["text"])
 	case "fixsvc":
-		m.save()
-		run("systemctl", "enable", m.unit())
-		m.restart("починка службы")
+		if err := m.commit(m.d, nil, true); err != nil {
+			return "", err
+		}
+		if err := wgService("enable", m.unit()); err != nil {
+			return "", err
+		}
 		return "Файл записан, автозапуск включён, сервер перезапущен", nil
 	case "regen":
-		m.backup("перед сменой ключа сервера")
-		m.d.Priv = key("genkey", "")
-		m.d.Pub = key("pubkey", m.d.Priv)
-		m.save()
-		m.restart("ключ сервера сменён")
+		if err := m.backup("перед сменой ключа сервера"); err != nil {
+			return "", err
+		}
+		next := m.d.clone()
+		next.Priv = key("genkey", "")
+		next.Pub = key("pubkey", next.Priv)
+		if err := m.commit(next, nil, true); err != nil {
+			return "", err
+		}
 		return "Новый ключ сервера. Конфигурации клиентов обновились — загрузите их на устройства заново (QR)", nil
 	case "recreate":
 		if strings.ToUpper(strings.TrimSpace(a["word"])) != "ЗАНОВО" {
 			return "", errors.New("не подтверждено: нужно ввести слово ЗАНОВО")
 		}
-		m.backup("перед созданием сервера заново")
+		if err := m.backup("перед созданием сервера заново"); err != nil {
+			return "", err
+		}
 		n := len(m.d.Clients)
-		m.d = wgData{Priv: key("genkey", "")}
-		m.d.Pub = key("pubkey", m.d.Priv)
+		priv := key("genkey", "")
+		if err := m.commit(wgData{Priv: priv, Pub: key("pubkey", priv)}, nil, true); err != nil {
+			return "", err
+		}
 		m.viewIP, m.viewSrv = "", false
-		m.save()
-		m.restart("сервер создан заново")
 		Decide("WARN", "WG-Server: сервер создан заново, удалено клиентов: %d (копия — в резервных копиях)", n)
 		return fmt.Sprintf("Сервер создан заново, удалено клиентов: %d", n), nil
 	case "restore":
@@ -819,7 +777,14 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 		}
 		return "Конфигурация восстановлена, сервер перезапущен", nil
 	}
-	c := m.find(a["row"])
+	next := m.d.clone()
+	var c *WgClient
+	for _, peer := range next.Clients {
+		if peer.IP == a["row"] {
+			c = peer
+			break
+		}
+	}
 	if c == nil {
 		return "", errors.New("клиент не найден")
 	}
@@ -836,7 +801,9 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 		return "QR и конфигурация показаны ниже", nil
 	case "toggle":
 		c.Off = !c.Off
-		m.save()
+		if err := m.commit(next, nil, false); err != nil {
+			return "", err
+		}
 		if c.Off {
 			return c.Name + " отключён", nil
 		}
@@ -846,25 +813,29 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 		if nm == "" {
 			return "", errors.New("введите имя")
 		}
-		for _, x := range m.d.Clients {
+		for _, x := range next.Clients {
 			if x != c && strings.EqualFold(x.Name, nm) {
 				return "", errors.New("клиент с таким именем уже есть")
 			}
 		}
 		c.Name = nm
-		m.save()
+		if err := m.commit(next, nil, false); err != nil {
+			return "", err
+		}
 		return "Клиент переименован", nil
 	case "delete":
-		for i, x := range m.d.Clients {
+		for i, x := range next.Clients {
 			if x == c {
-				m.d.Clients = append(m.d.Clients[:i], m.d.Clients[i+1:]...)
+				next.Clients = append(next.Clients[:i], next.Clients[i+1:]...)
 				break
 			}
+		}
+		if err := m.commit(next, nil, false); err != nil {
+			return "", err
 		}
 		if m.viewIP == c.IP {
 			m.viewIP = ""
 		}
-		m.save()
 		Decide("INFO", "WG-Server: клиент %s (%s) удалён", c.Name, c.IP)
 		return "Клиент " + c.Name + " удалён", nil
 	}
@@ -881,6 +852,8 @@ func (m *wgServer) Tables() []Table {
 	return m.tablesAt(currentTraffic())
 }
 func (m *wgServer) tablesAt(window *trafficWindow) []Table {
+	m.tk.Lock()
+	defer m.tk.Unlock()
 	var rows [][]string
 	for _, c := range m.Clients() {
 		st := "не на связи"
@@ -947,8 +920,7 @@ func (m *wgServer) Checks() []Check {
 	return []Check{{ID: "wg.unit", Title: "Интерфейс WG-Server поднят", FixTitle: "Перезапустить",
 		Run: func() Finding { return Finding{OK: active(m.unit()), Text: m.unit()} },
 		Fix: func() (string, error) {
-			run("systemctl", "restart", m.unit())
-			return "сервер перезапущен", nil
+			return m.Do("restart", nil)
 		}},
 		{ID: "wg.enabled", Title: "WG-Server запускается при загрузке", FixTitle: "Включить автозапуск",
 			Run: func() Finding {
@@ -956,7 +928,9 @@ func (m *wgServer) Checks() []Check {
 				return Finding{OK: strings.TrimSpace(o) == "enabled", Text: "systemctl is-enabled " + m.unit() + ": " + strings.TrimSpace(o), Hint: "Без автозапуска после перезагрузки клиенты не подключатся"}
 			},
 			Fix: func() (string, error) {
-				run("systemctl", "enable", m.unit())
+				if err := wgService("enable", m.unit()); err != nil {
+					return "", err
+				}
 				return "автозапуск включён", nil
 			}},
 		{ID: "wg.file", Title: "Файл конфигурации сервера — от VpnGuard", FixTitle: "Записать заново",
@@ -965,8 +939,14 @@ func (m *wgServer) Checks() []Check {
 				return Finding{OK: disk == m.conf(false), Text: m.confPath(), Hint: "Файл изменили в обход VpnGuard. Правьте конфигурацию на вкладке WG-Server; «Записать заново» вернёт файл к настройкам VpnGuard"}
 			},
 			Fix: func() (string, error) {
-				m.save()
-				m.restart("файл записан заново")
+				m.tk.Lock()
+				defer m.tk.Unlock()
+				if err := m.ensure(); err != nil {
+					return "", err
+				}
+				if err := m.commit(m.d, nil, true); err != nil {
+					return "", err
+				}
 				return "файл записан, сервер перезапущен", nil
 			}},
 		{ID: "wg.endpoint", Title: "Задан внешний адрес для клиентов",

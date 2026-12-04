@@ -6,13 +6,11 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -324,18 +322,7 @@ func initTelemetry() {
 	if telemetry.lastError != "" {
 		Log("WARN", "История мониторинга: %s; сбор продолжится в памяти", telemetry.lastError)
 	}
-	shutdown := make(chan os.Signal, 1)
-	signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-shutdown
-		done := make(chan struct{})
-		go func() { _ = telemetry.flush(time.Now().Unix()); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-		}
-		os.Exit(0)
-	}()
+
 }
 
 func collectHistory(sampler *zapretHistorySampler) {

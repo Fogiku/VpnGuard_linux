@@ -409,6 +409,13 @@ func (s *simSys) Run(_ time.Duration, stdin, name string, a ...string) (string, 
 			v = 1.5e6
 		}
 		return fmt.Sprintf("PEER\t%.0f\t%.0f\n", s.grow("awg.rx", v), s.grow("awg.tx", v/8)), 0
+	case "wg-quick":
+		if arg(0) == "strip" {
+			if conf, ok := s.files["/etc/wireguard/"+arg(1)+".conf"]; ok {
+				return conf, 0
+			}
+			return "", 1
+		}
 	case "wg":
 		switch arg(0) {
 		case "genkey", "genpsk":

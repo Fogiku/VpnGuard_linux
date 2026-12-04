@@ -178,8 +178,8 @@ func allowed(r *http.Request) bool {
 	}
 	return r.Header.Get("X-VG-Token") == webToken()
 }
-func startWeb(listen string) error {
-	listenAddr = listen
+func startWeb(srv *http.Server) error {
+	listenAddr = srv.Addr
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(webFS, "web")
 	files := http.FileServer(http.FS(sub))
@@ -474,6 +474,7 @@ func startWeb(listen string) error {
 		}
 		return "Имитация: состояние изменено", nil
 	})
-	Log("INFO", "веб-интерфейс: http://%s/", listen)
-	return http.ListenAndServe(listen, mux)
+	Log("INFO", "веб-интерфейс: http://%s/", srv.Addr)
+	srv.Handler = mux
+	return srv.ListenAndServe()
 }
