@@ -86,8 +86,11 @@ def endurance_probe(job, python, client, proc, initial):
     before = queue(proc.pid)
     if not before or before[:2] != initial[:2]:
         return result(False, False, 'Очередь недоступна перед запуском Chromium')
-    native = client(['xvfb-run', '-a', python, '-', '--installed-chromium', '--video', 'aqz-KE-bpKQ'],
-                    job['nativeProbe'], 165)
+    with progress_channel(job) as fds:
+        command = ['xvfb-run', '-a', python, '-', '--installed-chromium', '--video', 'aqz-KE-bpKQ']
+        if fds:
+            command.extend(['--progress-fd', str(fds[0])])
+        native = client(command, job['nativeProbe'], 165, pass_fds=fds)
     after = queue(proc.pid)
     if not after or after[:2] != before[:2] or after[2] == before[2]:
         return result(False, False, 'Трафик Chromium не подтверждён испытательной очередью')

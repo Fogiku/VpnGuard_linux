@@ -7,6 +7,7 @@ import re
 import signal
 import subprocess
 import tempfile
+import time
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -69,6 +70,7 @@ def summarize(path, video):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--video", default="aqz-KE-bpKQ")
+    parser.add_argument("--progress-fd", type=int, help=argparse.SUPPRESS)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--netlog", type=Path)
     group.add_argument("--chromium", type=Path)
@@ -93,9 +95,21 @@ def main():
                                      "https://www.youtube.com/watch?v=" + args.video],
                                     start_new_session=True, stdout=subprocess.DEVNULL)
             try:
-                proc.wait(timeout=140)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
+                start = time.monotonic()
+                while proc.poll() is None:
+                    elapsed = int(time.monotonic() - start)
+                    if elapsed >= 140:
+                        proc.terminate()
+                        break
+                    if args.progress_fd is not None:
+                        data = json.dumps(dict(Label="Chromium · время наблюдения, секунд",
+                                               Done=elapsed, Total=140)).encode()
+                        try:
+                            os.pwrite(args.progress_fd, data, 0)
+                            os.ftruncate(args.progress_fd, len(data))
+                        except OSError:
+                            args.progress_fd = None
+                    time.sleep(1)
             finally:
                 try:
                     proc.wait(timeout=8)
