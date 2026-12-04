@@ -239,6 +239,8 @@ func (m *awg) Set(k, v string) error {
 	return nil
 }
 
+var awgPreviewKey = regexp.MustCompile(`(?im)^([ \t]*(?:[#;][ \t]*)?(?:PrivateKey|PresharedKey)[ \t]*=[ \t]*)[^\r\n]*`)
+
 var reAwgName = regexp.MustCompile(`^[a-z0-9_-]{1,15}$`)
 
 // Inspect only active Table directives inside [Interface]. In repair mode
@@ -343,24 +345,40 @@ func (m *awg) Do(id string, a map[string]string) (string, error) {
 	case "activate":
 		return "Активна конфигурация " + row, m.Set("awg.active", row)
 	case "view":
-		t, err := S.ReadFile(path(row))
-		if err != nil {
+		if _, err := S.ReadFile(path(row)); err != nil {
 			return "", err
 		}
-		m.view = row + ".conf\n\n" + regexp.MustCompile(`(?m)^(\s*(PrivateKey|PresharedKey)\s*=\s*).+$`).ReplaceAllString(t, "${1}(скрыто)")
+		m.mu.Lock()
+		m.view = row
+		m.mu.Unlock()
 		return "Конфигурация показана ниже, ключи скрыты", nil
 	case "delete":
 		if row == m.name() {
 			return "", errors.New("нельзя удалить активную конфигурацию — сначала выберите другую")
 		}
-		return "Конфигурация " + row + " удалена", S.Remove(path(row))
+		if err := S.Remove(path(row)); err != nil {
+			return "", err
+		}
+		m.mu.Lock()
+		if m.view == row {
+			m.view = ""
+		}
+		m.mu.Unlock()
+		return "Конфигурация " + row + " удалена", nil
 	}
 	return "", errors.New("неизвестное действие")
 }
 func (m *awg) Tables() []Table {
+	m.mu.Lock()
+	selected := m.view
+	m.mu.Unlock()
+	var preview string
 	var rows [][]string
 	for _, c := range m.configs() {
-		t, _ := S.ReadFile(m.dir() + "/" + c + ".conf")
+		t, err := S.ReadFile(m.dir() + "/" + c + ".conf")
+		if selected == c && err == nil {
+			preview = c + ".conf\n\n" + awgPreviewKey.ReplaceAllString(t, "${1}(скрыто)")
+		}
 		st := "в запасе"
 		if c == m.name() {
 			st = "активна"
@@ -369,8 +387,8 @@ func (m *awg) Tables() []Table {
 	}
 	out := []Table{{Title: "Конфигурации", Cols: []string{"Имя", "Сервер", "Адрес", "Состояние"}, Rows: rows, Empty: "Конфигураций нет — загрузите файл .conf",
 		Actions: []Action{{ID: "activate", Title: "Сделать активной"}, {ID: "view", Title: "Показать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить конфигурацию?"}}}}
-	if m.view != "" {
-		out = append(out, Table{Title: "Просмотр", Text: m.view})
+	if preview != "" {
+		out = append(out, Table{Title: "Просмотр", Text: preview})
 	}
 	return out
 }
