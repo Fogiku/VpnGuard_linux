@@ -397,6 +397,9 @@ func (m *awg) Do(id string, a map[string]string) (string, error) {
 	case "restart":
 		m.tk.Lock()
 		defer m.tk.Unlock()
+		if !cfgBool("awg.enabled", true) {
+			return "", errors.New("сначала включите модуль AmneziaWG в настройках")
+		}
 		if err := awgServiceAction("restart", m.unit()); err != nil {
 			return "", err
 		}
@@ -472,10 +475,7 @@ func (m *awg) Checks() []Check {
 				return Finding{OK: active(m.unit()), Text: m.unit(), Hint: "Если не запускается — проверьте модуль ядра amneziawg: он пересобирается при обновлении ядра"}
 			},
 			Fix: func() (string, error) {
-				if err := awgServiceAction("restart", m.unit()); err != nil {
-					return "", err
-				}
-				return "туннель перезапущен", nil
+				return m.Do("restart", nil)
 			}},
 		{ID: "awg.handshake", Title: "Сервер отвечает на рукопожатие",
 			Run: func() Finding {
@@ -491,6 +491,8 @@ func (m *awg) Checks() []Check {
 				return Finding{OK: found && off, Text: m.name() + ".conf", Hint: "Без этой строки awg-quick заберёт себе весь трафик шлюза в обход правил"}
 			},
 			Fix: func() (string, error) {
+				m.tk.Lock()
+				defer m.tk.Unlock()
 				p := m.dir() + "/" + m.name() + ".conf"
 				t, err := S.ReadFile(p)
 				if err != nil {
@@ -502,6 +504,9 @@ func (m *awg) Checks() []Check {
 				}
 				if err := S.WriteFile(p, n, 0o600); err != nil {
 					return "", err
+				}
+				if !cfgBool("awg.enabled", true) {
+					return "Конфигурация исправлена, модуль выключен", nil
 				}
 				if err := awgServiceAction("restart", m.unit()); err != nil {
 					return "", err

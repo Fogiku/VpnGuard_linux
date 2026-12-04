@@ -48,3 +48,39 @@ func TestAWGActionFailures(t *testing.T) {
 		t.Fatalf("expected no restart after failed write, got %d service calls", fake.calls)
 	}
 }
+
+type awgRepairRecorder struct {
+	awgActionFailure
+	content string
+}
+
+func (s *awgRepairRecorder) WriteFile(_ string, content string, _ os.FileMode) error {
+	s.content = content
+	return nil
+}
+
+func TestAWGDisabledRestartAndRepair(t *testing.T) {
+	oldSys, oldCfg := S, cfgMap
+	defer func() { S, cfgMap = oldSys, oldCfg }()
+	fake := &awgRepairRecorder{}
+	S, cfgMap = fake, map[string]string{"awg.enabled": "false"}
+	m := &awg{}
+	if _, err := m.Do("restart", nil); err == nil {
+		t.Fatal("restart accepted for disabled module")
+	}
+	for _, c := range m.Checks() {
+		switch c.ID {
+		case "awg.unit":
+			if _, err := c.Fix(); err == nil {
+				t.Fatal("diagnostic restart accepted for disabled module")
+			}
+		case "awg.table":
+			if _, err := c.Fix(); err != nil || !strings.Contains(fake.content, "Table = off") {
+				t.Fatalf("configuration repair: %v", err)
+			}
+		}
+	}
+	if fake.calls != 0 {
+		t.Fatalf("disabled module issued %d commands", fake.calls)
+	}
+}
