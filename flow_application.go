@@ -1,6 +1,10 @@
 package main
 
 import (
+	_ "embed"
+	"fmt"
+	"net/netip"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -14,13 +18,63 @@ var flowServiceDomains = map[string][]string{
 	"Twitch":   {"twitch.tv", "ttvnw.net", "jtvnw.net"},
 }
 
-func flowDNSService(name string) string {
-	for app, roots := range flowServiceDomains {
-		for _, root := range roots {
-			if dnsMatches(name, root) {
-				return app
-			}
+//go:embed catalogs/services.txt
+var publicFlowRules string
+
+type flowCatalog map[string]string
+
+var flowDomainLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func parseFlowCatalog(text string) (flowCatalog, error) {
+	rules := flowCatalog{}
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
 		}
+		app, rule, ok := strings.Cut(line, "|")
+		app, rule = strings.TrimSpace(app), strings.TrimSpace(rule)
+		kind, host, tagged := strings.Cut(rule, ":")
+		if !tagged {
+			kind, host = "domain", rule
+		}
+		host = dnsName(host)
+		_, ipErr := netip.ParseAddr(host)
+		valid := ok && len(app) > 0 && len(app) <= 80 && len(host) <= 253 && strings.Contains(host, ".") && ipErr != nil && (kind == "domain" || kind == "full")
+		for _, label := range strings.Split(host, ".") {
+			valid = valid && flowDomainLabel.MatchString(label)
+		}
+		key := kind + ":" + host
+		if !valid || rules[key] != "" && rules[key] != app {
+			return nil, fmt.Errorf("строка %d: проверьте название, домен и повторяющиеся правила", i+1)
+		}
+		rules[key] = app
+	}
+	return rules, nil
+}
+
+var builtinFlowRules = func() flowCatalog {
+	rules, err := parseFlowCatalog(publicFlowRules)
+	if err != nil {
+		panic(err)
+	}
+	for app, domains := range flowServiceDomains {
+		for _, d := range domains {
+			rules["domain:"+d] = app
+		}
+	}
+	return rules
+}()
+
+func (rules flowCatalog) service(name string) string {
+	if app := rules["full:"+name]; app != "" {
+		return app
+	}
+	for name != "" {
+		if app := rules["domain:"+name]; app != "" {
+			return app
+		}
+		_, name, _ = strings.Cut(name, ".")
 	}
 	return ""
 }
@@ -31,11 +85,15 @@ func flowDNSHints(e *dnsEngine, now time.Time) map[string]string {
 	if e == nil {
 		return nil
 	}
+	custom, _ := parseFlowCatalog(cfg("flows.catalog", ""))
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	hints := map[string]string{}
-	for name, entry := range e.entries {
-		service := flowDNSService(name)
+	observe := func(name string, entry dnsEntry) {
+		service := custom.service(name)
+		if service == "" {
+			service = builtinFlowRules.service(name)
+		}
 		for ip, expires := range entry.Addresses {
 			if !expires.After(now) {
 				continue
@@ -46,6 +104,12 @@ func flowDNSHints(e *dnsEngine, now time.Time) map[string]string {
 				hints[ip] = service
 			}
 		}
+	}
+	for name, entry := range e.entries {
+		observe(name, entry)
+	}
+	for name, entry := range e.flowNames {
+		observe(name, entry)
 	}
 	return hints
 }

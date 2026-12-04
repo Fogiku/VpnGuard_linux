@@ -30,3 +30,23 @@ func TestFlowDNSHintsAndClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowCatalogRules(t *testing.T) {
+	rules, err := parseFlowCatalog("Music | domain:music.example\nPlayer | full:cdn.music.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"cdn.music.example": "Player", "x.cdn.music.example": "Music", "badmusic.example": "", "music.example": "Music"} {
+		if got := rules.service(name); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	for _, line := range []string{"X | 1.2.3.4", "X | *.com", "X | domain:bad..org", "X | a.test\nY | a.test"} {
+		if _, err := parseFlowCatalog(line); err == nil {
+			t.Errorf("accepted %q", line)
+		}
+	}
+	if builtinFlowRules.service("audio-ak-spotify-com.akamaized.net") != "Spotify" || builtinFlowRules.service("other.akamaized.net") != "" {
+		t.Fatal("shared CDN name matching")
+	}
+}

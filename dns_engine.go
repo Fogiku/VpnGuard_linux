@@ -21,6 +21,7 @@ type dnsEntry struct {
 	Seen      time.Time
 }
 type dnsEngine struct {
+	flowNames         map[string]dnsEntry
 	videoHosts        map[string]time.Time
 	peers             map[dnsPeerKey]*dnsPeerStats
 	mu                sync.Mutex
@@ -169,10 +170,37 @@ func (e *dnsEngine) learn(m dnsmessage.Message, generation uint64, source string
 	name := dnsName(m.Questions[0].Name.String())
 	now := e.now()
 	addresses, until := dnsAddresses(m, now)
+	collectFlows := cfgBool("flows.enabled", false)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if generation != e.generation {
 		return false
+	}
+	if collectFlows && len(addresses) > 0 {
+		if e.flowNames == nil {
+			e.flowNames = make(map[string]dnsEntry)
+		}
+		if _, found := e.flowNames[name]; !found && len(e.flowNames) >= 512 {
+			var oldest string
+			for key, entry := range e.flowNames {
+				if oldest == "" || entry.Seen.Before(e.flowNames[oldest].Seen) {
+					oldest = key
+				}
+			}
+			delete(e.flowNames, oldest)
+		}
+		observed := make(map[string]time.Time)
+		for ip, expiry := range addresses {
+			if len(observed) < 64 {
+				observed[ip] = expiry
+			}
+		}
+		for ip, expiry := range e.flowNames[name].Addresses {
+			if old, ok := observed[ip]; expiry.After(now) && expiry.After(old) && (ok || len(observed) < 64) {
+				observed[ip] = expiry
+			}
+		}
+		e.flowNames[name] = dnsEntry{Addresses: observed, Seen: now}
 	}
 	if !e.watchedLocked(name) {
 		return true
