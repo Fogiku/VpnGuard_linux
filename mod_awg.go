@@ -241,6 +241,40 @@ func (m *awg) Set(k, v string) error {
 
 var reAwgName = regexp.MustCompile(`^[a-z0-9_-]{1,15}$`)
 
+// Inspect only active Table directives inside [Interface]. In repair mode
+// keep comments, spacing and the contents of peer sections intact.
+func awgTable(lines []string, repair bool) (header int, found, allOff bool) {
+	header = -1
+	allOff = true
+	inInterface := false
+	for i, line := range lines {
+		code, _, _ := strings.Cut(line, "#")
+		trimmed := strings.TrimSpace(code)
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			inInterface = strings.EqualFold(trimmed, "[Interface]")
+			if inInterface && header < 0 {
+				header = i
+			}
+			continue
+		}
+		key, value, ok := strings.Cut(code, "=")
+		if !inInterface || !ok || !strings.EqualFold(strings.TrimSpace(key), "Table") {
+			continue
+		}
+		found = true
+		old := strings.TrimSpace(value)
+		if old == "off" {
+			continue
+		}
+		allOff = false
+		if repair {
+			start := len(key) + 1 + len(value) - len(strings.TrimLeft(value, " \t"))
+			lines[i] = line[:start] + "off" + line[start+len(old):]
+		}
+	}
+	return
+}
+
 // normalizeAwg проверяет конфигурацию и добавляет Table = off: маршрутами управляет VpnGuard, а не awg-quick.
 func normalizeAwg(text string) (string, error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
@@ -249,10 +283,15 @@ func normalizeAwg(text string) (string, error) {
 			return "", errors.New("в конфигурации нет «" + need + "»")
 		}
 	}
-	if confVal(text, "Table") == "" {
-		text = strings.Replace(text, "[Interface]", "[Interface]\nTable = off", 1)
+	lines := strings.Split(text, "\n")
+	header, found, _ := awgTable(lines, true)
+	if header < 0 {
+		return "", errors.New("в конфигурации нет секции [Interface]")
 	}
-	return strings.TrimSpace(text) + "\n", nil
+	if !found {
+		lines[header] += "\nTable = off"
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n")) + "\n", nil
 }
 func (m *awg) Actions() []Action {
 	return []Action{
@@ -357,7 +396,8 @@ func (m *awg) Checks() []Check {
 		{ID: "awg.table", Title: "В конфигурации стоит Table = off", FixTitle: "Исправить конфигурацию",
 			Run: func() Finding {
 				t, _ := S.ReadFile(m.dir() + "/" + m.name() + ".conf")
-				return Finding{OK: strings.EqualFold(confVal(t, "Table"), "off"), Text: m.name() + ".conf", Hint: "Без этой строки awg-quick заберёт себе весь трафик шлюза в обход правил"}
+				_, found, off := awgTable(strings.Split(t, "\n"), false)
+				return Finding{OK: found && off, Text: m.name() + ".conf", Hint: "Без этой строки awg-quick заберёт себе весь трафик шлюза в обход правил"}
 			},
 			Fix: func() (string, error) {
 				p := m.dir() + "/" + m.name() + ".conf"
