@@ -4,7 +4,7 @@
 let DIAGNEW = true, S = null, PAGE = location.hash.slice(1) || 'home', DRAG = null, WIRE = null, SELP = '', SELC = '', OPENX = '', LASTKEY = '', MODAL = null;
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const rate = b => b >= 1e6 ? (b / 1e6).toFixed(1).replace('.', ',') + ' Мбит/с' : Math.round((b || 0) / 1e3) + ' кбит/с';
+const rate = b => b >= 1e6 ? (b / 1e6).toFixed(1).replace('.', ',') + ' Мбит/с' : b > 0 && b < 1000 ? (b < 1 ? 'менее 1' : Math.round(b)) + ' бит/с' : Math.round((b || 0) / 1e3) + ' кбит/с';
 const FIXED = [['home', 'Главная'], ['routes', 'Маршруты']], TAIL = [['ai', 'Действия ИИ'], ['mon', 'Мониторинг'], ['diag', 'Диагностика'], ['logs', 'Журнал'], ['updates', 'Обновления']];
 let TT = 0;
 function toast(t, bad) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; el.style.color = bad ? 'var(--bad)' : ''; clearTimeout(TT); TT = setTimeout(() => { el.style.display = 'none'; }, bad ? 6000 : 2800); }

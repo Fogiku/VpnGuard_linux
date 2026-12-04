@@ -19,3 +19,21 @@ func TestTrafficWindowDeltas(t *testing.T) {
 		t.Fatal("stale interval")
 	}
 }
+
+func TestTrafficSnapshotClockRollback(t *testing.T) {
+	previous := latestTraffic.Load()
+	t.Cleanup(func() { latestTraffic.Store(previous) })
+	now := time.Now()
+	for _, tc := range []struct {
+		offset time.Duration
+		fresh  bool
+	}{
+		{time.Minute, false}, {-time.Minute, false}, {-time.Second, true},
+	} {
+		snapshot := &trafficWindow{At: now.Add(tc.offset).UnixMilli(), Rates: map[string]float64{"wg.rx": 10}}
+		latestTraffic.Store(snapshot)
+		if got := currentTraffic(); (got == snapshot) != tc.fresh {
+			t.Fatalf("offset %s: unexpected traffic snapshot", tc.offset)
+		}
+	}
+}

@@ -22,8 +22,11 @@ var latestTraffic atomic.Pointer[trafficWindow]
 
 func currentTraffic() *trafficWindow {
 	s := latestTraffic.Load()
-	if s != nil && time.Since(time.UnixMilli(s.At)) <= 15*time.Second {
-		return s
+	if s != nil {
+		age := time.Since(time.UnixMilli(s.At))
+		if age >= 0 && age <= 15*time.Second {
+			return s
+		}
 	}
 	return &trafficWindow{Rates: map[string]float64{}}
 }

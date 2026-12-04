@@ -878,6 +878,12 @@ func fmtRate(bps float64) string {
 	if bps >= 1e6 {
 		return fmt.Sprintf("%.1f Мбит/с", bps/1e6)
 	}
+	if bps > 0 && bps < 1000 {
+		if bps < 1 {
+			return "менее 1 бит/с"
+		}
+		return fmt.Sprintf("%.0f бит/с", bps)
+	}
 	return fmt.Sprintf("%.0f кбит/с", bps/1e3)
 }
 func (m *wgServer) Checks() []Check {
