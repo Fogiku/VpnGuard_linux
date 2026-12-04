@@ -112,6 +112,20 @@ func TestHistoryByteLimitAndSeriesChurn(t *testing.T) {
 	if err := json.Unmarshal(data, &archive); err != nil || len(archive.Samples) >= 720 || len(archive.Decisions[0].Text) > 4100 {
 		t.Fatal("compaction failed", err)
 	}
+	if len(archive.Samples) == 0 || archive.Samples[len(archive.Samples)-1].At != 13595 {
+		t.Fatal("latest measurement missing")
+	}
+	oldest := archive.Samples[0].At
+	previous := map[string]float64{}
+	idx := int((oldest-10000)/5) - 1
+	for j := 0; j < 140; j++ {
+		previous[fmt.Sprintf("metric.%s.%d.%d", strings.Repeat("a", 80), idx, j)] = 123456789.123456
+	}
+	extra, err := json.Marshal(historySample{oldest - 5, cleanHistoryValues(previous)})
+	if err != nil || len(data)+len(extra)+1 <= historyBytes {
+		t.Fatalf("discarded a sample that fits: archive %d bytes, previous sample %d", len(data), len(extra))
+	}
+
 }
 
 func TestHistoryViewExpiredWindow(t *testing.T) {

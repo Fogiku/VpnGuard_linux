@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -170,6 +171,47 @@ func cleanHistoryDecisions(lines []LogLine) []LogLine {
 	return out
 }
 
+// Keep the newest contiguous sequence that fits the encoded byte budget.
+func encodeHistoryArchive(archive *historyArchive) ([]byte, error) {
+	if len(archive.Samples) == 0 {
+		data, err := json.Marshal(archive)
+		if err == nil && len(data) > historyBytes {
+			return nil, fmt.Errorf("метаданные истории превышают 4 МиБ")
+		}
+		return data, err
+	}
+	wire := struct {
+		*historyArchive
+		Samples []json.RawMessage `json:"samples"`
+	}{archive, make([]json.RawMessage, 0, len(archive.Samples))}
+	metadata, err := json.Marshal(wire)
+	if err != nil {
+		return nil, err
+	}
+	remaining := historyBytes - len(metadata)
+	if remaining < 0 {
+		return nil, fmt.Errorf("метаданные истории превышают 4 МиБ")
+	}
+	for i := len(archive.Samples) - 1; i >= 0; i-- {
+		point, err := json.Marshal(archive.Samples[i])
+		if err != nil {
+			return nil, err
+		}
+		size := len(point)
+		if len(wire.Samples) > 0 {
+			size++
+		} // comma between samples
+		if size > remaining {
+			break
+		}
+		remaining -= size
+		wire.Samples = append(wire.Samples, point)
+	}
+	slices.Reverse(wire.Samples)
+	archive.Samples = archive.Samples[len(archive.Samples)-len(wire.Samples):]
+	return json.Marshal(wire)
+}
+
 func (s *historyStore) flush(now int64) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -187,19 +229,7 @@ func (s *historyStore) flush(now int64) error {
 		first++
 	}
 	archive.Samples = archive.Samples[first:]
-	var data []byte
-	var err error
-	for {
-		data, err = json.Marshal(archive)
-		if err != nil || len(data) <= historyBytes {
-			break
-		}
-		if len(archive.Samples) == 0 {
-			err = fmt.Errorf("слишком большой журнал решений")
-			break
-		}
-		archive.Samples = archive.Samples[max(1, len(archive.Samples)/4):]
-	}
+	data, err := encodeHistoryArchive(&archive)
 	if err == nil {
 		err = saveFile("telemetry.json", data)
 	}
