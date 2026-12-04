@@ -516,34 +516,7 @@ func (m *wgServer) Tick() {
 		}
 	}
 	m.mu.Lock()
-	on, rxAll := 0, 0.0
-	for _, c := range m.d.Clients {
-		c.On, c.Rx, c.Tx, c.Seen = false, 0, 0, "не подключался"
-		f := by[c.Pub]
-		if c.Off {
-			c.Seen = "отключён"
-		}
-		if f == nil {
-			continue
-		}
-		hs, _ := strconv.ParseInt(f[4], 10, 64)
-		rx, _ := strconv.ParseFloat(f[5], 64)
-		tx, _ := strconv.ParseFloat(f[6], 64)
-		r := m.rates[c.IP]
-		if r == nil {
-			r = &[2]rate{}
-			m.rates[c.IP] = r
-		}
-		c.Rx, c.Tx = r[0].bps(rx), r[1].bps(tx)
-		if age := time.Now().Unix() - hs; hs > 0 {
-			c.On = age < 180
-			c.Seen = ago(age)
-		}
-		if c.On {
-			on++
-			rxAll += c.Tx
-		}
-	}
+	on, rxAll := m.updateClients(by, time.Now().Unix())
 	n, pub, svc := len(m.d.Clients), m.d.Pub, m.svc
 	m.mu.Unlock()
 	m.metric("rx", rxAll)
@@ -562,6 +535,44 @@ func (m *wgServer) Tick() {
 		[2]string{"Адрес для клиентов", m.endpoint()},
 		[2]string{"Открытый ключ сервера", pub})
 }
+
+// Caller holds m.mu while applying one WireGuard dump to the client list.
+func (m *wgServer) updateClients(by map[string][]string, now int64) (int, float64) {
+	on, rxAll := 0, 0.0
+	for _, c := range m.d.Clients {
+		c.On, c.Rx, c.Tx, c.Seen = false, 0, 0, "не подключался"
+		f := by[c.Pub]
+		if c.Off {
+			c.Seen = "отключён"
+			continue
+		}
+		if f == nil {
+			continue
+		}
+		hs, _ := strconv.ParseInt(f[4], 10, 64)
+		rx, _ := strconv.ParseFloat(f[5], 64)
+		tx, _ := strconv.ParseFloat(f[6], 64)
+		r := m.rates[c.IP]
+		if r == nil {
+			r = &[2]rate{}
+			m.rates[c.IP] = r
+		}
+		c.Rx, c.Tx = r[0].bps(rx), r[1].bps(tx)
+		if hs > now {
+			c.Seen = "время рукопожатия в будущем"
+		} else if hs > 0 {
+			age := now - hs
+			c.On = age < 180
+			c.Seen = ago(age)
+		}
+		if c.On {
+			on++
+			rxAll += c.Tx
+		}
+	}
+	return on, rxAll
+}
+
 func ago(sec int64) string {
 	switch {
 	case sec < 120:
