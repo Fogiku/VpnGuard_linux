@@ -169,26 +169,51 @@ func (m *awg) Tick() {
 		Decide("WARN", "AmneziaWG: трафик не проходит %d проверки подряд → перезапуск туннеля %s", m.fails, n)
 		run("systemctl", "restart", m.unit())
 	} else if m.fails == need+1 && cfgBool("awg.autoSwitch", true) {
-		for _, c := range m.configs() {
-			if c == n {
-				continue
-			}
-			run("systemctl", "stop", m.unit())
-			setCfg("awg.active", c)
-			run("systemctl", "start", m.unit())
-			if m.ok() {
-				Decide("WARN", "AmneziaWG: %s не отвечает → переключено на конфигурацию %s", n, c)
-				m.fails = 0
-				Emit("routes.changed", "awg")
-				return
-			}
+		selected, err := tryAWGFallback(n, m.configs(), func(action, name string) bool {
+			_, code := run("systemctl", action, "awg-quick@"+name)
+			return code == 0
+		}, func(name string) bool { return probe(name, cfg("vpn.probeUrl", "https://1.1.1.1")) })
+		if err != nil {
+			Decide("ERROR", "AmneziaWG: %s", err)
+			return
 		}
-		run("systemctl", "stop", m.unit())
-		setCfg("awg.active", n)
-		run("systemctl", "start", m.unit())
-		Decide("ERROR", "AmneziaWG: ни одна конфигурация не пропускает трафик")
+		if selected != "" {
+			setCfg("awg.active", selected)
+			Decide("WARN", "AmneziaWG: %s не отвечает → переключено на конфигурацию %s", n, selected)
+			m.fails = 0
+			Emit("routes.changed", "awg")
+		}
 	}
 }
+
+func tryAWGFallback(current string, configs []string, service func(string, string) bool, check func(string) bool) (string, error) {
+	stopped := false
+	for _, candidate := range configs {
+		if candidate == current {
+			continue
+		}
+		if !stopped {
+			if !service("stop", current) {
+				return "", fmt.Errorf("не удалось остановить %s", current)
+			}
+			stopped = true
+		}
+		if service("start", candidate) && check(candidate) {
+			return candidate, nil
+		}
+		if !service("stop", candidate) {
+			return "", fmt.Errorf("не удалось остановить резервный туннель %s", candidate)
+		}
+	}
+	if !stopped {
+		return "", nil
+	}
+	if !service("start", current) {
+		return "", fmt.Errorf("не удалось восстановить туннель %s", current)
+	}
+	return "", fmt.Errorf("резервные туннели не прошли проверку, запущена исходная конфигурация %s", current)
+}
+
 func (m *awg) Exit() *Exit { return &Exit{Iface: m.name(), Table: 102, Mark: 0x12} }
 func (m *awg) Fields() []Field {
 	var o []Opt
