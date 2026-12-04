@@ -87,7 +87,8 @@ def endurance_probe(job, python, client, proc, initial):
     if not before or before[:2] != initial[:2]:
         return result(False, False, 'Очередь недоступна перед запуском Chromium')
     with progress_channel(job) as fds:
-        command = ['xvfb-run', '-a', python, '-', '--installed-chromium', '--video', 'aqz-KE-bpKQ']
+        command = ['xvfb-run', '-a', 'sh', '-c', 'exec "$@" 2>/dev/null', 'native-probe',
+                   python, '-', '--installed-chromium', '--video', 'aqz-KE-bpKQ']
         if fds:
             command.extend(['--progress-fd', str(fds[0])])
         native = client(command, job['nativeProbe'], 165, pass_fds=fds)
