@@ -42,47 +42,62 @@ func windowRates(a, b map[string]byteReading, dt time.Duration) map[string]float
 	}
 	return rates
 }
+func trafficInterfaceIndex(name string, read func(string) (string, error)) string {
+	if !qualityIface.MatchString(name) {
+		return ""
+	}
+	v, err := read("/sys/class/net/" + name + "/ifindex")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(v)
+}
+
+// Only publish counters if both reads refer to the same interface instance.
+func interfaceBytes(b map[string]byteReading, name, rx, tx string, read func(string) (string, error)) string {
+	index := trafficInterfaceIndex(name, read)
+	if index == "" {
+		return ""
+	}
+	source := name + ":" + index
+	var counts [2]byteReading
+	for i, file := range []string{"rx_bytes", "tx_bytes"} {
+		data, err := read("/sys/class/net/" + name + "/statistics/" + file)
+		if err != nil {
+			continue
+		}
+		if n, err := strconv.ParseUint(strings.TrimSpace(data), 10, 64); err == nil {
+			counts[i] = byteReading{source, n}
+		}
+	}
+	if trafficInterfaceIndex(name, read) != index {
+		return ""
+	}
+	for i, key := range []string{rx, tx} {
+		if counts[i].source != "" {
+			b[key] = counts[i]
+		}
+	}
+	return index
+}
+
 func kernelBytes() map[string]byteReading {
 	b := map[string]byteReading{}
-	ifaceIndex := func(name string) string {
-		if !qualityIface.MatchString(name) {
-			return ""
-		}
-		v, err := S.ReadFile("/sys/class/net/" + name + "/ifindex")
-		if err != nil {
-			return ""
-		}
-		return strings.TrimSpace(v)
-	}
-	iface := func(name, id string, rx, tx string) {
-		index := ifaceIndex(name)
-		if index == "" {
-			return
-		}
-		for _, v := range [][2]string{{rx, "rx_bytes"}, {tx, "tx_bytes"}} {
-			if s, e := S.ReadFile("/sys/class/net/" + name + "/statistics/" + v[1]); e == nil {
-				if n, e := strconv.ParseUint(strings.TrimSpace(s), 10, 64); e == nil {
-					b[v[0]] = byteReading{id + index, n}
-				}
-			}
-		}
-	}
 	wan := wanIface()
-	iface(wan, wan, "inet.rx", "inet.tx")
+	interfaceBytes(b, wan, "inet.rx", "inet.tx", S.ReadFile)
 	wg := wgMod.iface()
-	iface(wg, wg, "wg.tx", "wg.rx") // WG dashboard directions are from the clients' perspective.
+	index := interfaceBytes(b, wg, "wg.tx", "wg.rx", S.ReadFile) // WG dashboard directions are from the clients' perspective.
 	if m, ok := mod("meduza").(*meduza); ok {
 		m.mu.Lock()
 		name := m.iface
 		m.mu.Unlock()
-		iface(name, name, "meduza.rx", "meduza.tx")
+		interfaceBytes(b, name, "meduza.rx", "meduza.tx", S.ReadFile)
 	}
-	index := ifaceIndex(wg)
 	if index == "" {
 		return b
 	}
 	out, code := S.Run(2*time.Second, "", "wg", "show", wg, "transfer")
-	if code != 0 {
+	if code != 0 || trafficInterfaceIndex(wg, S.ReadFile) != index {
 		return b
 	}
 	byKey := map[string]string{}

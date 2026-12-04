@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -35,5 +36,28 @@ func TestTrafficSnapshotClockRollback(t *testing.T) {
 		if got := currentTraffic(); (got == snapshot) != tc.fresh {
 			t.Fatalf("offset %s: unexpected traffic snapshot", tc.offset)
 		}
+	}
+}
+
+func TestInterfaceBytesIdentity(t *testing.T) {
+	read := func(first, last string) func(string) (string, error) {
+		return func(path string) (string, error) {
+			if strings.HasSuffix(path, "/ifindex") {
+				value := first
+				first = last
+				return value, nil
+			}
+			return "0", nil
+		}
+	}
+	a, b := map[string]byteReading{}, map[string]byteReading{}
+	interfaceBytes(a, "wg1", "rx", "tx", read("23", "23"))
+	interfaceBytes(b, "wg12", "rx", "tx", read("3", "3"))
+	if len(a) != 2 || len(b) != 2 || len(windowRates(a, b, time.Second)) != 0 {
+		t.Fatal("interface names and indexes must identify distinct counters")
+	}
+	changed := map[string]byteReading{}
+	if index := interfaceBytes(changed, "wg1", "rx", "tx", read("23", "24")); index != "" || len(changed) != 0 {
+		t.Fatal("published counters during interface replacement")
 	}
 }
