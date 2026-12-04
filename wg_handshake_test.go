@@ -50,3 +50,26 @@ func TestWGDumpRecovery(t *testing.T) {
 		t.Fatal("missing peer retained baseline")
 	}
 }
+
+func TestWGPeerRateIdentity(t *testing.T) {
+	peer := &WgClient{IP: "10.1.0.2", Pub: "old"}
+	m := wgServer{rates: map[string]*[2]rate{}, d: wgData{Clients: []*WgClient{peer}}}
+	sample := func(key, bytes string) {
+		m.updateClients(map[string][]string{key: {"", "", "", "", "1000", bytes, bytes}}, 1000)
+	}
+	sample("old", "1")
+	peer.Pub = "new"
+	sample("new", "1000")
+	if peer.Rx != 0 || peer.Tx != 0 {
+		t.Fatal("new peer inherited the old peer's counters")
+	}
+	sample("new", "2000")
+	if peer.Rx <= 0 || peer.Tx <= 0 {
+		t.Fatal("same peer lost its baseline")
+	}
+	m.d.Clients = nil
+	sample("new", "3000")
+	if len(m.rates) != 0 {
+		t.Fatal("removed peer retained a baseline")
+	}
+}

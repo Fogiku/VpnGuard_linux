@@ -555,26 +555,25 @@ func (m *wgServer) invalidatePeerReadings() {
 // Caller holds m.mu while applying one WireGuard dump to the client list.
 func (m *wgServer) updateClients(by map[string][]string, now int64) (int, float64) {
 	on, rxAll := 0, 0.0
+	nextRates := make(map[string]*[2]rate, min(len(by), len(m.d.Clients)))
 	for _, c := range m.d.Clients {
 		c.On, c.Rx, c.Tx, c.Seen = false, 0, 0, "не подключался"
 		f := by[c.Pub]
 		if c.Off {
 			c.Seen = "отключён"
-			delete(m.rates, c.IP)
 			continue
 		}
 		if f == nil {
-			delete(m.rates, c.IP)
 			continue
 		}
 		hs, _ := strconv.ParseInt(f[4], 10, 64)
 		rx, _ := strconv.ParseFloat(f[5], 64)
 		tx, _ := strconv.ParseFloat(f[6], 64)
-		r := m.rates[c.IP]
+		r := m.rates[c.Pub]
 		if r == nil {
 			r = &[2]rate{}
-			m.rates[c.IP] = r
 		}
+		nextRates[c.Pub] = r
 		c.Rx, c.Tx = r[0].bps(rx), r[1].bps(tx)
 		if hs > now {
 			c.Seen = "время рукопожатия в будущем"
@@ -588,6 +587,7 @@ func (m *wgServer) updateClients(by map[string][]string, now int64) (int, float6
 			rxAll += c.Tx
 		}
 	}
+	m.rates = nextRates
 	return on, rxAll
 }
 
