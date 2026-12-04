@@ -73,3 +73,14 @@ func TestAWGSelectionWriteFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestAWGProfileActionsRequireSingleName(t *testing.T) {
+	m := &awg{}
+	for _, action := range []string{"activate", "view", "delete"} {
+		for _, row := range []string{"", "../other", "/other", "dir/profile"} {
+			if _, err := m.Do(action, map[string]string{"row": row}); err == nil || err.Error() != "некорректное имя конфигурации" {
+				t.Errorf("%s(%q): %v", action, row, err)
+			}
+		}
+	}
+}

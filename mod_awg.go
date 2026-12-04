@@ -374,6 +374,12 @@ func awgServiceAction(action, unit string) error {
 }
 func (m *awg) Do(id string, a map[string]string) (string, error) {
 	row := a["row"]
+	switch id {
+	case "activate", "view", "delete":
+		if row == "" || filepath.Base(row) != row {
+			return "", errors.New("некорректное имя конфигурации")
+		}
+	}
 	path := func(n string) string { return m.dir() + "/" + n + ".conf" }
 	switch id {
 	case "add":
@@ -417,6 +423,8 @@ func (m *awg) Do(id string, a map[string]string) (string, error) {
 		m.mu.Unlock()
 		return "Конфигурация показана ниже, ключи скрыты", nil
 	case "delete":
+		m.tk.Lock()
+		defer m.tk.Unlock()
 		if row == m.name() {
 			return "", errors.New("нельзя удалить активную конфигурацию — сначала выберите другую")
 		}
@@ -438,13 +446,14 @@ func (m *awg) Tables() []Table {
 	m.mu.Unlock()
 	var preview string
 	var rows [][]string
+	activeName := m.name()
 	for _, c := range m.configs() {
 		t, err := S.ReadFile(m.dir() + "/" + c + ".conf")
 		if selected == c && err == nil {
 			preview = c + ".conf\n\n" + awgPreviewKey.ReplaceAllString(t, "${1}(скрыто)")
 		}
 		st := "в запасе"
-		if c == m.name() {
+		if c == activeName {
 			st = "активна"
 		}
 		rows = append(rows, []string{c, confVal(t, "Endpoint"), confVal(t, "Address"), st})
