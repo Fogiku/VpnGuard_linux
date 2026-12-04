@@ -16,7 +16,9 @@ type awg struct {
 	base
 	fails         int
 	lastHandshake atomic.Int64
-	rx            rate
+	transferIface string
+	transferAt    time.Time
+	peerBytes     map[string][2]uint64
 	view          string
 }
 
@@ -61,16 +63,69 @@ func awgHandshakeStatus(stamp, now int64) (bool, string) {
 	return age < 180, fmt.Sprintf("%d с назад", age)
 }
 
+// Tick serializes samples. Publish only complete directions from comparable dumps.
+func (m *awg) updateTransfer(name, output string, at time.Time) {
+	var next map[string][2]uint64
+	var totals [2]float64
+	complete := [2]bool{true, true}
+	elapsed := at.Sub(m.transferAt).Seconds()
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			next = nil
+			break
+		}
+		rx, e1 := strconv.ParseUint(fields[1], 10, 64)
+		tx, e2 := strconv.ParseUint(fields[2], 10, 64)
+		if e1 != nil || e2 != nil {
+			next = nil
+			break
+		}
+		if next == nil {
+			next = make(map[string][2]uint64)
+		}
+		if _, duplicate := next[fields[0]]; duplicate {
+			next = nil
+			break
+		}
+		counts := [2]uint64{rx, tx}
+		next[fields[0]] = counts
+		old, found := m.peerBytes[fields[0]]
+		for i, n := range counts {
+			if !found || n < old[i] {
+				complete[i] = false
+				continue
+			}
+			totals[i] += float64(n - old[i])
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, key := range []string{"rx", "tx"} {
+		if next == nil || name != m.transferIface || elapsed <= 0 || !complete[i] {
+			delete(m.met, key)
+			continue
+		}
+		if m.met == nil {
+			m.met = make(map[string]float64)
+		}
+		m.met[key] = totals[i] * 8 / elapsed
+	}
+	m.transferIface, m.transferAt, m.peerBytes = name, at, next
+}
+
 func (m *awg) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
 	if cfg("awg.enabled", "true") != "true" {
+		m.updateTransfer("", "", time.Time{})
 		m.lastHandshake.Store(0)
 		m.setSt(-1, false, "Выключен", "модуль отключён в настройках")
 		return
 	}
 	n := m.name()
 	if _, err := S.ReadFile(m.dir() + "/" + n + ".conf"); err != nil {
+		m.updateTransfer("", "", time.Time{})
 		m.lastHandshake.Store(0)
 		m.setSt(2, false, "Нет конфигурации", "Загрузите конфигурацию AmneziaWG на этой странице")
 		return
@@ -89,12 +144,11 @@ func (m *awg) Tick() {
 	}
 	m.lastHandshake.Store(stamp)
 	recent, hs := awgHandshakeStatus(stamp, now)
-	if out, c := run("awg", "show", n, "transfer"); c == 0 {
-		if f := strings.Fields(out); len(f) >= 2 {
-			v, _ := strconv.ParseFloat(f[1], 64)
-			m.metric("rx", m.rx.bps(v))
-		}
+	transfer, code := run("awg", "show", n, "transfer")
+	if code != 0 {
+		transfer = ""
 	}
+	m.updateTransfer(n, transfer, time.Now())
 	kv := [][2]string{{"Конфигурация", n}, {"Рукопожатие", hs}, {"Служба", m.unit()}}
 	if m.ok() {
 		if m.fails > 0 {
