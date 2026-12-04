@@ -8,15 +8,16 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 type awg struct {
 	base
-	fails int
-	hsAge int64
-	rx    rate
-	view  string
+	fails         int
+	lastHandshake atomic.Int64
+	rx            rate
+	view          string
 }
 
 func init()                  { Register(&awg{}) }
@@ -37,15 +38,40 @@ func (m *awg) configs() []string {
 	return out
 }
 func (m *awg) ok() bool { return probe(m.name(), cfg("vpn.probeUrl", "https://1.1.1.1")) }
+func latestAWGHandshake(output string, now int64) int64 {
+	var latest int64
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		stamp, err := strconv.ParseInt(fields[1], 10, 64)
+		if err == nil && stamp > latest && stamp <= now {
+			latest = stamp
+		}
+	}
+	return latest
+}
+
+func awgHandshakeStatus(stamp, now int64) (bool, string) {
+	if stamp <= 0 || stamp > now {
+		return false, "нет данных о рукопожатии"
+	}
+	age := now - stamp
+	return age < 180, fmt.Sprintf("%d с назад", age)
+}
+
 func (m *awg) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
 	if cfg("awg.enabled", "true") != "true" {
+		m.lastHandshake.Store(0)
 		m.setSt(-1, false, "Выключен", "модуль отключён в настройках")
 		return
 	}
 	n := m.name()
 	if _, err := S.ReadFile(m.dir() + "/" + n + ".conf"); err != nil {
+		m.lastHandshake.Store(0)
 		m.setSt(2, false, "Нет конфигурации", "Загрузите конфигурацию AmneziaWG на этой странице")
 		return
 	}
@@ -55,23 +81,19 @@ func (m *awg) Tick() {
 			Decide("WARN", "AmneziaWG: туннель %s не запущен → запуск", n)
 		}
 	}
-	m.hsAge = -1
-	if out, c := run("awg", "show", n, "latest-handshakes"); c == 0 {
-		if f := strings.Fields(out); len(f) >= 2 {
-			if t, _ := strconv.ParseInt(f[1], 10, 64); t > 0 {
-				m.hsAge = time.Now().Unix() - t
-			}
-		}
+	var stamp int64
+	now := time.Now().Unix()
+	if out, code := run("awg", "show", n, "latest-handshakes"); code == 0 {
+		now = time.Now().Unix()
+		stamp = latestAWGHandshake(out, now)
 	}
+	m.lastHandshake.Store(stamp)
+	recent, hs := awgHandshakeStatus(stamp, now)
 	if out, c := run("awg", "show", n, "transfer"); c == 0 {
 		if f := strings.Fields(out); len(f) >= 2 {
 			v, _ := strconv.ParseFloat(f[1], 64)
 			m.metric("rx", m.rx.bps(v))
 		}
-	}
-	hs := "нет"
-	if m.hsAge >= 0 {
-		hs = fmt.Sprintf("%d с назад", m.hsAge)
 	}
 	kv := [][2]string{{"Конфигурация", n}, {"Рукопожатие", hs}, {"Служба", m.unit()}}
 	if m.ok() {
@@ -84,7 +106,7 @@ func (m *awg) Tick() {
 	}
 	m.fails++
 	why := "проверка через " + n + " не проходит"
-	if m.hsAge < 0 || m.hsAge > 180 {
+	if !recent {
 		why = "сервер не отвечает на рукопожатие: недоступен или блокируется провайдером"
 	}
 	m.setSt(2, false, "Нет трафика", why, kv...)
@@ -231,7 +253,8 @@ func (m *awg) Checks() []Check {
 			}},
 		{ID: "awg.handshake", Title: "Сервер отвечает на рукопожатие",
 			Run: func() Finding {
-				return Finding{OK: m.hsAge >= 0 && m.hsAge < 180, Text: fmt.Sprintf("последнее %d с назад", m.hsAge), Hint: "Сервер недоступен, сменил ключи или блокируется. Проверьте сервер или загрузите другую конфигурацию"}
+				recent, text := awgHandshakeStatus(m.lastHandshake.Load(), time.Now().Unix())
+				return Finding{OK: recent, Text: text, Hint: "Сервер недоступен, сменил ключи или блокируется. Проверьте сервер или загрузите другую конфигурацию"}
 			}},
 		{ID: "awg.traffic", Title: "Трафик проходит через туннель",
 			Run: func() Finding { return Finding{OK: m.ok(), Text: "HTTPS-запрос через " + m.name()} }},
