@@ -104,7 +104,16 @@ def endurance_probe(job, python, client, proc, initial):
     detail = (f"Оконный Chromium: просмотр от начала {seconds:g}/90 с, CDN {report['cdn_bytes']} Б, "
               f"HTTP CDN {report['cdn_http']}, Discord {sample.get('discord_gateway')}, HTTPS {sample['control_http']}")
     if not video:
-        return dict(result(False, False, detail), RetryEndurance=True)
+        codes = sorted(report['cdn_http'])
+        finding = ''
+        if codes and all(code.startswith(('4', '5')) for code in codes):
+            finding = 'cdn_http_' + '_'.join(codes)
+        elif 0 < seconds < 90 and report['cdn_bytes'] and any(c.startswith('2') for c in codes):
+            finding = 'short_watchtime'
+        outcome = dict(result(False, False, detail), RetryEndurance=True)
+        if finding and discord:
+            outcome['EnduranceFinding'] = finding
+        return outcome
     return dict(result(discord, True, detail), Focus='' if discord else 'discord')
 
 
@@ -174,7 +183,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
                     if job.get('enduranceOnly'):
-                        progress(job, 'Действующий профиль · 90 секунд видео, CDN и Discord')
+                        progress(job, phase + ' · 90 секунд видео, CDN и Discord')
                         return endurance_probe(job, python, client, proc, initial)
                     component = job.get('component')
                     if component:
@@ -217,6 +226,9 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                 seconds = sample.get('continuous_seconds', 0)
                                 outcome = result(measured and seconds >= 30 and sample['playback']=='playing', measured,
                                                  f"Отбор компонента: видео {seconds:g}/30 с · CDN " + (', '.join(sorted(protocols)) or 'не определён') + transfer_detail(sample))
+                                if (component == 'quic' and protocols and protocols <= {'h2', 'http/1.1'}
+                                        and not sample['media_network']['truncated'] and seconds >= 30 and sample['playback'] == 'playing'):
+                                    outcome['OnlyTCP'] = True
                         if plain:
                             return outcome
                         after = queue(proc.pid)
@@ -273,7 +285,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                   sum(s.get('playback') == 'playing' and s.get('continuous_seconds', 0) >= 5
                                       and bool(s.get('media_network', {}).get('peers')) for s in samples)))
                     if ok:
-                        progress(job, 'Длительная проба · 90 секунд непрерывного видео, CDN и Discord', 2, 3)
+                        progress(job, 'Длительная проба · 90 секунд просмотра видео, CDN и Discord', 2, 3)
                         return endurance_probe(job, python, client, proc, final)
                     required = 5
                     video_ok = all(s.get('playback') == 'playing' and s.get('continuous_seconds', 0) >= required
@@ -289,8 +301,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                        f"readyState {gap['ready_state']}, paused {gap['paused']}, seeking {gap['seeking']}, "
                                        f"последний HTTP CDN {observation['media_network'].get('last_http', 'нет ответа')}")
                             break
-                    return dict(result(ok, True, detail), Focus=focus, PlayerError=samples[0].get('player_error_code') if required == 90 else None,
-                                CompareEndurance=required == 90 and not video_ok and discord_ok)
+                    return dict(result(False, True, detail), Focus=focus)
                 finally:
                     subprocess.run(['nft','delete','table','inet',table],check=True)
             finally:
@@ -303,13 +314,14 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
 
 
 def qualify(job, probe=verify):
+    started = time.monotonic()
     if job.get('component'):
         candidate = dict(job, phase='Кандидат')
         reference = dict(job, args=job['baseline'], phase='Сравнение')
         first, second = (reference, candidate) if job.get('reverse') else (candidate, reference)
         a = probe(first)
         diagnostic = job['component'] == 'tcp' and bool(job.get('activeArgs'))
-        if not a['Measured'] and not diagnostic:
+        if not a['Measured'] and not diagnostic and not a.get('OnlyTCP'):
             return result(False, False, first['phase'] + ' · ' + a['Detail'])
         if a.get('Player'):
             second['player'] = a['Player']
@@ -328,6 +340,8 @@ def qualify(job, probe=verify):
                 detail += ' · ' + label + ': ' + obs['Detail']
                 if obs['Measured'] and obs['Passed'] and c['Measured']:
                     measured = True
+        if job['component'] == 'quic' and c.get('OnlyTCP') and r.get('OnlyTCP'):
+            return dict(result(False, False, detail + ' · Оба профиля получили видео по TCP, проверка HTTP/3 отложена'), QUICUnavailable=True)
         return result(c['Passed'] and measured, measured, detail)
     focus = job.get('focus')
     if not job.get('compare') and job.get('baseline') and focus in ('video', 'discord'):
@@ -345,14 +359,27 @@ def qualify(job, probe=verify):
             if not repeat['Passed']:
                 return dict(result(False, True, 'Короткая проверка: ' + focus + ' дважды не прошёл у кандидата, у действующего профиля прошёл'), Focus=focus)
     first = probe(job)
-    if first.get('CompareEndurance') and job.get('baseline') and not job.get('compare'):
-        control = probe(dict(job, args=job['baseline'], enduranceOnly=True))
-        detail = first['Detail'] + ' · Действующий профиль: ' + control['Detail']
-        if first.get('PlayerError') and first['PlayerError'] == control.get('PlayerError') and not control['Passed']:
-            return result(False, False, detail + ' · Одинаковый отказ плеера у кандидата и действующего профиля')
-        if not control['Passed']:
-            return result(False, False, detail + ' · Различие по длительной пробе не подтверждено')
-        return dict(first, Detail=detail)
+    finding = first.get('EnduranceFinding')
+    if (finding and job.get('baseline') and job['baseline'] != job['args']
+            and not job.get('compare') and not job.get('enduranceOnly')):
+        detail = first['Detail']
+        for label, args in [('Действующий профиль', job['baseline']), ('Повтор кандидата', job['args'])]:
+            # Leave room for setup, HTTPS/Discord and the full native observation
+            # within the bootstrap worker's 810-second deadline.
+            if time.monotonic() - started > 520:
+                return dict(result(False, False, detail + ' · Сравнение отложено по лимиту времени'), RetryEndurance=True)
+            observed = probe(dict(job, args=args, phase=label, enduranceOnly=True))
+            detail += ' · ' + label + ': ' + observed['Detail']
+            if label == 'Действующий профиль':
+                if not (observed['Passed'] and observed['Measured']):
+                    reason = ('Одинаковый исход на обоих профилях' if observed.get('EnduranceFinding') == finding
+                              else 'Нет успешного контрольного измерения')
+                    return dict(result(False, False, detail + ' · ' + reason), RetryEndurance=True)
+            elif observed.get('EnduranceFinding') == finding:
+                if finding == 'short_watchtime':
+                    return dict(result(False, False, detail + ' · Повторно получен неполный отчёт просмотра'), RetryEndurance=True)
+                return dict(result(False, True, detail + ' · Исход воспроизведён дважды только у кандидата'), Focus='video')
+        return dict(result(False, False, detail + ' · Прежний исход при повторе не воспроизведён'), RetryEndurance=True)
     if job.get('compare') or not first.get('Outcomes') or first['Passed']:
         return first
     failed = [(target, reason) for target, ok, reason in

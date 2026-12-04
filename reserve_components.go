@@ -151,6 +151,16 @@ func (p armPool) update(i int, v string, res isolatedResult, now time.Time) {
 		}
 	}
 	p[k] = a
+	if i == 3 && !res.Measured && res.QUICUnavailable {
+		for _, other := range armOptions(i) {
+			key := armKey(i, other)
+			peer := p[key]
+			if peer.Next.Before(a.Next) {
+				peer.Next = a.Next
+				p[key] = peer
+			}
+		}
+	}
 }
 
 type armChoice struct {

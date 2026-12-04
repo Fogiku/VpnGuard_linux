@@ -1,5 +1,9 @@
+import json
+from types import SimpleNamespace
 import unittest
-from reserve_pool_probe import qualify, sample_ok
+from unittest.mock import patch
+
+from reserve_pool_probe import endurance_probe, qualify, sample_ok
 
 
 class ReservePlaybackTests(unittest.TestCase):
@@ -31,18 +35,49 @@ class ReservePlaybackTests(unittest.TestCase):
             self.assertEqual(outcome["Measured"], direct_passes)
             self.assertFalse(outcome["Passed"])
 
-    def test_endurance_failure_compared_with_exact_active_profile(self):
-        for active_passes in (False, True):
+    def test_native_endurance_control_and_repeat(self):
+        forbidden = dict(result="unconfirmed", watchtime_from_start=0, cdn_http={"403": 6}, cdn_bytes=96)
+        unknown = dict(forbidden, cdn_http={}, cdn_bytes=0)
+        short = dict(forbidden, watchtime_from_start=45, cdn_http={"200": 3})
+        good = dict(short, result="watchtime_confirmed", watchtime_from_start=103, cdn_http={"403": 1, "200": 5})
+        for reports, baseline, measured, passed in [
+                ([forbidden, good, forbidden], ["active"], True, False),
+                ([forbidden, forbidden], ["active"], False, False),
+                ([forbidden, unknown], ["active"], False, False),
+                ([forbidden, good, good], ["active"], False, False),
+                ([short, good, short], ["active"], False, False),
+                ([forbidden], ["candidate"], False, False),
+                ([forbidden], [], False, False), ([unknown], ["active"], False, False),
+                ([good], ["active"], True, True)]:
             calls = []
             def probe(job):
-                calls.append(job["args"])
-                if job.get("enduranceOnly"):
-                    return dict(Passed=active_passes, Measured=True, Detail="control")
-                return dict(Passed=False, Measured=True, CompareEndurance=True, Detail="candidate")
-            outcome = qualify(dict(args=["candidate"], baseline=["active"]), probe)
-            self.assertEqual(calls, [["candidate"], ["active"]])
-            self.assertEqual(outcome["Measured"], active_passes)
-            self.assertFalse(outcome["Passed"])
+                record = reports[len(calls)]
+                calls.append((job["args"], job.get("enduranceOnly", False)))
+                controls = dict(samples=[dict(control_http=204, discord_gateway="hello")])
+                def client(command, data, timeout, **kwargs):
+                    payload = record if data == "native" else controls
+                    return SimpleNamespace(returncode=int(payload is record and payload["result"] == "unconfirmed"),
+                                           stdout=json.dumps(payload))
+                with patch("reserve_pool_probe.queue", side_effect=[(0, 0, 1), (0, 0, 3)]):
+                    return endurance_probe(dict(job, nativeProbe="native", browserProbe="controls"),
+                                           "python", client, SimpleNamespace(pid=1), (0, 0, 1))
+            with self.subTest(reports=reports, baseline=baseline):
+                answer = qualify(dict(args=["candidate"], baseline=baseline), probe)
+                self.assertEqual((answer["Measured"], answer["Passed"]), (measured, passed))
+                self.assertEqual(bool(answer.get("RetryEndurance")), not measured)
+                self.assertEqual(calls, [(["candidate"], False), (baseline, True), (["candidate"], True)][:len(reports)])
+
+    def test_quic_shared_tcp_requires_two_observations(self):
+        for reverse in (False, True):
+            for both in (False, True):
+                calls = []
+                def probe(job):
+                    calls.append(job["args"])
+                    return dict(Passed=False, Measured=False, OnlyTCP=len(calls) == 1 or both, Detail="TCP")
+                result = qualify(dict(args=["candidate"], baseline=["active"], component="quic", reverse=reverse), probe)
+                self.assertEqual(calls, [["active"], ["candidate"]] if reverse else [["candidate"], ["active"]])
+                self.assertEqual(bool(result.get("QUICUnavailable")), both)
+                self.assertFalse(result["Measured"])
 
     def test_requires_control_websocket_and_observed_media(self):
         sample = dict(control_http=204, discord_gateway='hello', playback='playing',

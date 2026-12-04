@@ -51,3 +51,24 @@ func TestComponentPoolConfirmationAndAssembly(t *testing.T) {
 		t.Fatal("noncanonical profile")
 	}
 }
+
+func TestQUICUnavailableDefersOnlyQUICSiblings(t *testing.T) {
+	now := time.Now()
+	pool := armPool{}
+	other := armKey(3, "3")
+	preserved := armRecord{Confirmed: now, Next: now.Add(time.Hour), OK: 2}
+	pool[other] = preserved
+	pool.update(3, "2", isolatedResult{QUICUnavailable: true}, now)
+	sibling := pool[armKey(3, "1")]
+	if sibling.Unknown != 0 || sibling.Failed != 0 || !sibling.Next.Equal(now.Add(15*time.Minute)) {
+		t.Fatal(sibling)
+	}
+	if pool[other] != preserved || len(pool) != len(udpOptions) {
+		t.Fatal(pool)
+	}
+	pool = armPool{}
+	pool.update(3, "2", isolatedResult{}, now)
+	if len(pool) != 1 {
+		t.Fatal("unobserved reference deferred other options")
+	}
+}

@@ -316,6 +316,7 @@ func (m *zapret2) maintainPool(current int) {
 }
 
 type isolatedResult struct {
+	QUICUnavailable  bool `json:",omitempty"`
 	RetryEndurance   bool `json:",omitempty"`
 	Passed, Measured bool
 	Detail           string
