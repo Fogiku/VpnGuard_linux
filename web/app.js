@@ -760,18 +760,22 @@ function nodeSpeed(m) {
   return `<div class="sub">${labels[0]} ↓ ${rx == null ? '—' : rate(rx)}<br>${labels[1]} ↑ ${tx == null ? '—' : rate(tx)}</div>`;
 }
 function drawRateChart(cv, a) {
-    if (!a.length || !cv.clientHeight) return; const w = cv.width = cv.clientWidth * 2, hh = cv.height = cv.clientHeight * 2, g = cv.getContext('2d'), mx = Math.max(...a.filter(v => typeof v === 'number'), 1);
+    if (!cv.clientHeight || !cv.clientWidth) return;
+    const w = cv.width = cv.clientWidth * 2, hh = cv.height = cv.clientHeight * 2, g = cv.getContext('2d');
+    let peak = -Infinity;
+    for (const value of a) if (Number.isFinite(value)) peak = Math.max(peak, value);
     const css = getComputedStyle(document.documentElement); g.strokeStyle = css.getPropertyValue('--grid'); g.lineWidth = 1; for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(0, hh * i / 4); g.lineTo(w, hh * i / 4); g.stroke(); }
-    if (!a.some(Number.isFinite)) { g.fillStyle = css.getPropertyValue('--dim'); g.font = '20px Segoe UI, sans-serif'; g.fillText('Нет замеров', 8, 22); return; }
+    if (peak === -Infinity) { g.fillStyle = css.getPropertyValue('--dim'); g.font = '20px Segoe UI, sans-serif'; g.fillText('Нет замеров', 8, 22); return; }
+    const scale = peak || 1;
     const x = i => a.length > 1 ? i * w / (a.length - 1) : 0;
     g.strokeStyle = css.getPropertyValue('--accent'); g.lineWidth = 3; g.fillStyle = 'rgba(57,208,255,.12)';
     let start = -1;
     for (let i = 0; i <= a.length; i++) {
       const v = a[i];
-      if (typeof v === 'number') { const y = hh - 4 - v / mx * (hh - 12); if (start < 0) { g.beginPath(); g.moveTo(x(i), y); start = i; } else g.lineTo(x(i), y); }
-      else if (start >= 0) { if (i - start === 1) g.lineTo(x(start)+2, hh - 4 - a[start] / mx * (hh - 12)); g.stroke(); g.lineTo(x(i - 1), hh); g.lineTo(x(start), hh); g.closePath(); g.fill(); start = -1; }
+      if (Number.isFinite(v)) { const y = hh - 4 - v / scale * (hh - 12); if (start < 0) { g.beginPath(); g.moveTo(x(i), y); start = i; } else g.lineTo(x(i), y); }
+      else if (start >= 0) { if (i - start === 1) g.lineTo(x(start) + (start === a.length - 1 && start > 0 ? -2 : 2), hh - 4 - a[start] / scale * (hh - 12)); g.stroke(); g.lineTo(x(i - 1), hh); g.lineTo(x(start), hh); g.closePath(); g.fill(); start = -1; }
     }
-    g.fillStyle = css.getPropertyValue('--dim'); g.font = '20px Segoe UI, sans-serif'; g.fillText('макс. ' + rate(mx), 8, 22);
+    g.fillStyle = css.getPropertyValue('--dim'); g.font = '20px Segoe UI, sans-serif'; g.fillText('макс. ' + rate(peak), 8, 22);
 }
 // ---------------------------------------------------------------- диагностика
 function zapretObservationText(counts, truncated) {
