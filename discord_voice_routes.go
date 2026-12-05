@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const discordIPDiscovery = "udp length 82 @th,64,32 0x00010046 @th,128,128 0 @th,256,128 0 @th,384,128 0 @th,512,128 0 @th,640,16 0"
+
 const discordVoiceToken = "service:discord-voice"
 
 // Linux connlabels use bit numbers. Only this label on original WG IPv4
@@ -151,8 +153,8 @@ func (d *discordRouting) classify() string {
 	// bytes and two zero port bytes. Ordinary RTP, STUN and QUIC do not match.
 	return fmt.Sprintf(`    meta nfproto ipv4 ct direction original ip saddr @voice_clients ip daddr @voice_control_ips meta l4proto tcp ct label set ct label | %[1]d
     meta nfproto ipv4 ct direction original ip saddr @voice_clients ct label %[1]d meta l4proto tcp ct state established update @voice_recent { ip saddr timeout 2m }
-    ct direction original ip saddr @voice_clients ip daddr != { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } udp length 82 @th,64,32 0x00010046 @th,128,128 0 @th,256,128 0 @th,384,128 0 @th,512,128 0 @th,640,16 0 ip saddr @voice_recent counter ct label set ct label | %[1]d comment "voice.discovery"
-    ct direction original ip saddr @voice_clients ip daddr != { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } udp length 82 @th,64,32 0x00010046 @th,128,128 0 @th,256,128 0 @th,384,128 0 @th,512,128 0 @th,640,16 0 ct label != %[1]d counter drop comment "voice.await-control"
+    ct direction original ip saddr @voice_clients ip daddr != { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } %[2]s ip saddr @voice_recent counter ct label set ct label | %[1]d comment "voice.discovery"
+    ct direction original ip saddr @voice_clients ip daddr != { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } %[2]s ct label != %[1]d counter drop comment "voice.await-control"
     meta nfproto ipv4 ct direction original ct label %[1]d jump voice_policy
-`, discordVoiceLabel)
+`, discordVoiceLabel, discordIPDiscovery)
 }

@@ -463,7 +463,12 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		b.WriteString(zapretCounterChain(q, incoming))
 		if voice.usesExit(int(z.Exit().Mark)) {
 			plan.discordQueue = true
-			fmt.Fprintf(&b, "  chain discord_control {\n    type filter hook postrouting priority mangle; policy accept;\n    iifname %q %s ct label %d tcp dport != { 80, 443 } ct original packets 1-9 counter queue num 210 bypass comment \"discord.voice.control\"\n  }\n", wg, q, discordVoiceLabel)
+			fmt.Fprintf(&b, `  chain discord_control {
+    type filter hook postrouting priority mangle; policy accept;
+    iifname %[1]q %[2]s ct label %[3]d tcp dport != { 80, 443 } ct original packets 1-9 counter queue num 210 bypass comment "discord.voice.control"
+    iifname %[1]q %[2]s ct label %[3]d %[4]s counter queue num 210 bypass comment "discord.voice.discovery"
+  }
+`, wg, q, discordVoiceLabel, discordIPDiscovery)
 		}
 	}
 	if cfgBool("dns.enabled", true) && cfgBool("dns.serveWG", false) && cfgBool("dns.zapretPublic", false) {
