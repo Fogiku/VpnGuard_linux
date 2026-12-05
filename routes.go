@@ -60,10 +60,11 @@ var (
 )
 
 var presets = map[string][2]string{
-	"yt":    {"YouTube и Discord", "youtube.com, www.youtube.com, googlevideo.com, ytimg.com, i.ytimg.com, youtu.be, discord.com, discord.gg, discordapp.com, cdn.discordapp.com, gateway.discord.gg"},
-	"bank":  {"Банки и госуслуги", "gosuslugi.ru, nalog.gov.ru, online.sberbank.ru, sberbank.ru, tbank.ru, vtb.ru, alfabank.ru"},
-	"tg":    {"Telegram", "149.154.160.0/20, 91.108.4.0/22, 91.108.56.0/22, 91.108.8.0/22"},
-	"games": {"Игры (UDP 27000–27100)", "udp:27000-27100"},
+	"yt":      {"YouTube и Discord", "youtube.com, www.youtube.com, googlevideo.com, ytimg.com, i.ytimg.com, youtu.be, discord.com, discord.gg, discordapp.com, cdn.discordapp.com, gateway.discord.gg"},
+	"discord": {"Discord · голос и сообщения", "discord.com, discord.gg, discordapp.com, discordapp.net, discordcdn.com, discord.media, service:discord-voice"},
+	"bank":    {"Банки и госуслуги", "gosuslugi.ru, nalog.gov.ru, online.sberbank.ru, sberbank.ru, tbank.ru, vtb.ru, alfabank.ru"},
+	"tg":      {"Telegram", "149.154.160.0/20, 91.108.4.0/22, 91.108.56.0/22, 91.108.8.0/22"},
+	"games":   {"Игры (UDP 27000–27100)", "udp:27000-27100"},
 }
 
 func defaultRoutes() Routes {
@@ -136,6 +137,11 @@ func parseMatch(text string, resolve bool) (addrs, ports []string, err error) {
 		tok = strings.ToLower(strings.TrimSpace(tok))
 		switch {
 		case tok == "":
+		case tok == discordVoiceToken:
+			if resolve {
+				ips, _, _ := parseMatch("discord.media", true)
+				addrs = append(addrs, ips...)
+			}
 		case rePort.MatchString(tok):
 			p := strings.SplitN(tok, ":", 2)
 			ports = append(ports, p[0]+" dport "+p[1])
@@ -187,6 +193,9 @@ func validateRoutes(r *Routes) error {
 	}
 	check := func(where string, rules []Rule) error {
 		for _, x := range rules {
+			if strings.Contains(strings.ToLower(matchText(x)), discordVoiceToken) && !discordRule(x) {
+				return fmt.Errorf("%s: для Discord Voice нужно отдельное условие без ограничения портов", where)
+			}
 			if m := mod(x.Exit); m == nil || m.Exit() == nil {
 				return errors.New(where + ": у правила «" + x.Title + "» неизвестный выход")
 			}
@@ -232,6 +241,8 @@ func Compile() (script string, ipCmds [][]string) {
 }
 
 type compiledRoutes struct {
+	discordVoice        bool
+	discordQueue        bool
 	nft                 string
 	beforeNFT, afterNFT [][]string
 }
@@ -270,6 +281,8 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		return compiledRoutes{nft: "error_invalid_local_networks\n"}
 	}
 	var sets, lines []string
+	voice := newDiscordRouting(model, clients)
+	plan.discordVoice = voice.enabled()
 	mark := func(id string) int {
 		eff, _, _ := resolveExit(id, model.Policy)
 		return int(byOwner[eff].Mark)
@@ -281,8 +294,12 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			pin = fmt.Sprintf("ct mark set (ct mark & 0xff00ffff) | 0x%x ", exitMark<<16)
 		}
 		mk := fmt.Sprintf("counter meta mark set 0x%x %sreturn comment \"%s\"", exitMark, pin, tag)
+		emitMatch := func(condition string) {
+			lines = append(lines, fmt.Sprintf("    %s %s", condition, mk))
+			voice.add(condition, exitMark, tag)
+		}
 		if r.Last {
-			lines = append(lines, fmt.Sprintf("    %s %s", src, mk))
+			emitMatch(src)
 			return
 		}
 		addrs, ports, _ := parseMatch(matchText(r), true)
@@ -303,10 +320,10 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		switch {
 		case len(ports) > 0:
 			for _, p := range ports {
-				lines = append(lines, fmt.Sprintf("    %s%s %s %s", src, dst, p, mk))
+				emitMatch(src + dst + " " + p)
 			}
 		case dst != "":
-			lines = append(lines, fmt.Sprintf("    %s%s %s", src, dst, mk))
+			emitMatch(src + dst)
 		default:
 			lines = append(lines, "    # правило «"+r.Title+"» пропущено: адреса не определились")
 		}
@@ -335,6 +352,24 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 				emit(src, r, p.ID+"_"+r.ID)
 			}
 		}
+		// A media IP obtained over the encrypted voice socket may have no DNS entry.
+		// Honour all explicit destination rules before considering this evidence.
+		for _, ip := range members[p.ID] {
+			if selected, ok := voice.peers[ip]; ok {
+				voice.serviceExits[mark(selected.exit)] = true
+				fallback := p.Rules[len(p.Rules)-1].Exit
+				for _, rule := range model.Overrides[ip] {
+					if rule.Last {
+						fallback = rule.Exit
+						break
+					}
+				}
+				// A protocol signature alone may not grant access through a default deny.
+				if mark(fallback) != mark("block") || mark(selected.exit) == mark("block") {
+					voice.add("ip saddr "+ip, mark(selected.exit), selected.tag)
+				}
+			}
+		}
 		// A peer fallback replaces only the profile fallback for this source.
 		for _, ip := range members[p.ID] {
 			for _, r := range model.Overrides[ip] {
@@ -352,6 +387,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	var b strings.Builder
 	b.WriteString("# VpnGuard: создано автоматически, вручную не править\ntable inet vpnguard\ndelete table inet vpnguard\ntable inet vpnguard {\n")
 	b.WriteString(strings.Join(sets, "\n"))
+	b.WriteString(voice.objects())
 	flowRestore := ""
 	localBypass := ""
 	if len(localNetworks) > 0 {
@@ -368,7 +404,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 		flowRestore = "    ct mark & 0x00ff0000 { " + strings.Join(marks, ", ") + " } meta mark set (ct mark & 0x00ff0000) >> 16 return\n"
 	}
-	fmt.Fprintf(&b, "\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname != \"%s\" return\n%s%s%s\n  }\n", wg, localBypass, flowRestore, strings.Join(lines, "\n"))
+	fmt.Fprintf(&b, "\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname != \"%s\" return\n%s%s%s\n  }\n", wg, localBypass, voice.classify()+flowRestore, strings.Join(lines, "\n"))
 	if len(localNetworks) > 0 {
 		fmt.Fprintf(&b, "  chain management_output {\n    type route hook output priority mangle; policy accept;\n    meta mark & 0x40000000 != 0 return\n    ip daddr { %s } meta mark set 0x14 comment \"local management bypass\"\n  }\n", strings.Join(localNetworks, ", "))
 	}
@@ -425,6 +461,10 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			incoming = fmt.Sprintf("    iifname %q oifname %q ct direction reply ct mark & 0x00ff0000 == 0x%x counter comment \"zapret.in\"\n", wan, wg, z.Exit().Mark<<16)
 		}
 		b.WriteString(zapretCounterChain(q, incoming))
+		if voice.usesExit(int(z.Exit().Mark)) {
+			plan.discordQueue = true
+			fmt.Fprintf(&b, "  chain discord_control {\n    type filter hook postrouting priority mangle; policy accept;\n    iifname %q %s ct label %d tcp dport != { 80, 443 } ct original packets 1-9 counter queue num 210 bypass comment \"discord.voice.control\"\n  }\n", wg, q, discordVoiceLabel)
+		}
 	}
 	if cfgBool("dns.enabled", true) && cfgBool("dns.serveWG", false) && cfgBool("dns.zapretPublic", false) {
 		fmt.Fprintf(&b, "  chain wg_public_dns {\n    type nat hook prerouting priority dstnat; policy accept;\n")
@@ -494,6 +534,16 @@ func applyLocked(reason string) error {
 	}
 	plan := compileRoutes(reg)
 	script := plan.nft
+	if plan.discordVoice && !Sim {
+		if err := recordVoiceLabel(); err != nil {
+			return err
+		}
+	}
+	if plan.discordQueue && !Sim {
+		if err := ensureDiscordVoiceQueue(); err != nil {
+			return err
+		}
+	}
 	ipBytes, _ := json.Marshal(plan.ipCommands())
 	if script == applied && string(ipBytes) == appliedIP {
 		return nil

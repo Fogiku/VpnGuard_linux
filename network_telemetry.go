@@ -317,7 +317,7 @@ func parseRuleCounts(output string, labels map[string]string, traffic *zapretTra
 			}
 			continue
 		}
-		if _, ok := labels[r.Comment]; !ok || r.Chain != "classify" {
+		if _, ok := labels[r.Comment]; !ok || (r.Chain != "classify" && r.Chain != "voice_policy") {
 			continue
 		}
 		for _, expr := range r.Expr {

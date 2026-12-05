@@ -123,7 +123,7 @@ func buildState() map[string]any {
 	}
 	rtMu.Unlock()
 	var pres []map[string]string
-	for _, k := range []string{"yt", "bank", "tg", "games"} {
+	for _, k := range []string{"yt", "discord", "bank", "tg", "games"} {
 		pres = append(pres, map[string]string{"id": k, "title": presets[k][0], "match": presets[k][1]})
 	}
 	title := []string{"Всё работает", "Есть предупреждения", "Сбой"}[level]
