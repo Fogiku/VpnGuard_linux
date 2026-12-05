@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,7 +46,17 @@ type mdzLogin struct {
 	Result  string // итог последней попытки входа
 	Bad     bool
 }
+
+// The controller publishes immutable catalog slices after replacing them.
+type meduzaView struct {
+	services, protos                           []mdzItem
+	tests                                      []mdzTest
+	signed                                     bool
+	ver, remote, testAt, catErr, out, outTitle string
+}
+
 type meduza struct {
+	view      atomic.Pointer[meduzaView]
 	loginWork sync.WaitGroup // завершение обновления состояния после входа
 	base
 	startProbeSeries bool
@@ -96,6 +107,19 @@ func (m *meduza) ID() string    { return "meduza" }
 func (m *meduza) Name() string  { return "MeduzaVPN" }
 func (m *meduza) Color() string { return "#39d0ff" }
 func (m *meduza) Order() int    { return 10 }
+func (m *meduza) publishView() {
+	m.view.Store(&meduzaView{services: m.services, protos: m.protos, tests: m.tests, signed: m.signed,
+		ver: m.ver, remote: m.remote, testAt: m.testAt, catErr: m.catErr, out: m.out, outTitle: m.outTitle})
+}
+
+func (m *meduza) finishOperation() { m.publishView(); m.tk.Unlock() }
+func (m *meduza) currentView() *meduzaView {
+	if view := m.view.Load(); view != nil {
+		return view
+	}
+	return &meduzaView{}
+}
+
 func (m *meduza) proto() string {
 	if m.override != "" {
 		return m.override
@@ -196,7 +220,7 @@ func meduzaIface(st map[string]any) string {
 	return "meduza0"
 }
 func (m *meduza) readStatus() bool {
-	out, code := m.cli("status", "--json")
+	out, _, code := runJSONCommand(time.Duration(cfgInt("meduza.connectTimeoutSec", 90)+30)*time.Second, "", "meduzavpn", "status", "--json")
 	if code != 0 {
 		return false
 	}
@@ -506,8 +530,10 @@ func (m *meduza) loginQR() (string, error) {
 		m.lmu.Unlock()
 		Decide(map[bool]string{true: "INFO", false: "WARN"}[code == 0], "MeduzaVPN: вход по QR — %s", res)
 		if code == 0 {
+			m.tk.Lock()
 			m.readStatus()
 			m.catalog(true)
+			m.finishOperation()
 		}
 		m.Tick()
 	}()
@@ -545,7 +571,14 @@ func (m *meduza) loginPassword(email, pass string) (string, error) {
 	m.lg = mdzLogin{Result: "Вход выполнен"}
 	m.lmu.Unlock()
 	m.loginWork.Add(1)
-	go func() { defer m.loginWork.Done(); m.readStatus(); m.catalog(true); m.Tick() }()
+	go func() {
+		defer m.loginWork.Done()
+		m.tk.Lock()
+		m.readStatus()
+		m.catalog(true)
+		m.finishOperation()
+		m.Tick()
+	}()
 	return "Вход выполнен", nil
 }
 
@@ -604,7 +637,7 @@ func (m *meduza) restart(why string) bool {
 
 func (m *meduza) Tick() {
 	m.tk.Lock()
-	defer m.tk.Unlock()
+	defer m.finishOperation()
 	if m.updating {
 		m.setSt(1, false, "Обновляется", "идёт установка новой версии MeduzaVPN")
 		return
@@ -861,7 +894,7 @@ func (m *meduza) checkVersion(force bool) {
 	if f := m.releaseFile(); f != nil {
 		m.remote = pickStr(f, "version")
 		if !routesStarting.Load() && !m.updating && cfgBool("meduza.autoUpdate", false) && m.remote != "" && m.ver != "" && verLess(m.ver, m.remote) {
-			go m.update()
+			go func() { m.tk.Lock(); defer m.finishOperation(); m.update() }()
 		}
 	}
 }
@@ -926,7 +959,11 @@ func (m *meduza) update() (string, error) {
 }
 
 // ---------------------------------------------------------------- страница
-func (m *meduza) Exit() *Exit { return &Exit{Iface: m.iface, Table: 101, Mark: 0x11} }
+func (m *meduza) Exit() *Exit {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return &Exit{Iface: m.iface, Table: 101, Mark: 0x11}
+}
 
 // настройки самой службы (/etc/meduzavpn/config.json), меняются через meduzavpn config set/unset
 var mdzDaemonKeys = []struct{ Key, Title, Type, Help string }{
@@ -959,16 +996,17 @@ func (m *meduza) daemonVal(k string) string {
 	return fmt.Sprint(v)
 }
 func (m *meduza) Fields() []Field {
+	v := m.currentView()
 	var sv, pr []Opt
 	sv = append(sv, Opt{"", "по умолчанию"})
-	for _, s := range m.services {
+	for _, s := range v.services {
 		t := s.Name
 		if s.Info != "" {
 			t += " · " + s.Info
 		}
 		sv = append(sv, Opt{s.ID, t + " · " + m.pingText(s.ID)})
 	}
-	for _, p := range m.protos {
+	for _, p := range v.protos {
 		t := p.Name
 		if p.Info != "" {
 			t += " — " + p.Info
@@ -1009,6 +1047,11 @@ func (m *meduza) Fields() []Field {
 var reCIDRish = regexp.MustCompile(`^[0-9a-fA-F:.]+(/\d{1,3})?$`)
 
 func (m *meduza) Set(k, v string) error {
+	m.tk.Lock()
+	defer m.finishOperation()
+	return m.setLocked(k, v)
+}
+func (m *meduza) setLocked(k, v string) error {
 	if strings.HasPrefix(k, "meduza.cfg.") {
 		key := strings.TrimPrefix(k, "meduza.cfg.")
 		v = strings.TrimSpace(v)
@@ -1037,19 +1080,22 @@ func (m *meduza) Set(k, v string) error {
 		Decide("INFO", "MeduzaVPN: настройка службы %s = %s (применится при следующем подключении)", key, orDash(v))
 		return nil
 	}
-	setCfg(k, v)
+	if err := setCfg(k, v); err != nil {
+		return err
+	}
 	if k == "meduza.protocol" || k == "meduza.serviceId" {
 		m.override = ""
-		go func() { m.cli("disconnect"); m.connect(m.proto()); m.Tick() }()
+		go func() { m.tk.Lock(); m.cli("disconnect"); m.connect(m.proto()); m.finishOperation(); m.Tick() }()
 	}
 	return nil
 }
 func (m *meduza) Actions() []Action {
+	v := m.currentView()
 	a := []Action{
 		{ID: "reconnect", Title: "Переподключить", Confirm: "Клиенты на этом выходе на несколько секунд потеряют связь. Переподключить?"},
 		{ID: "disconnect", Title: "Отключить", Danger: true, Confirm: "Отключить туннель MeduzaVPN? Модуль будет выключен, агент перестанет его подключать."},
 	}
-	if !m.signed {
+	if !v.signed {
 		a = append(a, Action{ID: "login", Title: "Войти по QR-коду"},
 			Action{ID: "loginpw", Title: "Войти по почте и паролю", Args: []Field{{Key: "email", Title: "Почта аккаунта", Type: "text"}, {Key: "password", Title: "Пароль", Type: "password"}}})
 	}
@@ -1062,10 +1108,10 @@ func (m *meduza) Actions() []Action {
 		Action{ID: "journal", Title: "Журнал службы"},
 		Action{ID: "version", Title: "Проверить обновление"},
 	)
-	if m.remote != "" && m.ver != "" && verLess(m.ver, m.remote) {
-		a = append(a, Action{ID: "update", Title: "Обновить до " + m.remote, Confirm: "Скачать и установить MeduzaVPN " + m.remote + "? Служба перезапустится, туннель переподключится."})
+	if v.remote != "" && v.ver != "" && verLess(v.ver, v.remote) {
+		a = append(a, Action{ID: "update", Title: "Обновить до " + v.remote, Confirm: "Скачать и установить MeduzaVPN " + v.remote + "? Служба перезапустится, туннель переподключится."})
 	}
-	if m.signed {
+	if v.signed {
 		a = append(a, Action{ID: "locations", Title: "Сменить локацию"},
 			Action{ID: "revoke-others", Title: "Отключить все устройства, кроме шлюза", Danger: true, Confirm: "Отключить от аккаунта ВСЕ устройства, кроме этого шлюза? На телефонах и ПК придётся войти заново."},
 			Action{ID: "logout", Title: "Выйти из аккаунта", Danger: true, Confirm: "Выйти из аккаунта MeduzaVPN на шлюзе? Туннель отключится, пока не будет выполнен вход снова."})
@@ -1073,6 +1119,15 @@ func (m *meduza) Actions() []Action {
 	return a
 }
 func (m *meduza) Do(id string, a map[string]string) (string, error) {
+	if id == "test" {
+		if !m.tk.TryLock() {
+			return "", errors.New("уже выполняется операция MeduzaVPN")
+		}
+		go m.protoTestLocked()
+		return "Тест запущен, результаты появятся в таблице", nil
+	}
+	m.tk.Lock()
+	defer m.finishOperation()
 	switch id {
 	case "change-location":
 		return m.changeLocation(a)
@@ -1084,8 +1139,12 @@ func (m *meduza) Do(id string, a map[string]string) (string, error) {
 		go m.Tick()
 		return "Туннель переподключён", nil
 	case "disconnect":
-		setCfg("meduza.enabled", "false")
-		m.cli("disconnect")
+		if err := setCfg("meduza.enabled", "false"); err != nil {
+			return "", err
+		}
+		if out, code := m.cli("disconnect"); code != 0 {
+			return "", fmt.Errorf("модуль выключен, ошибка отключения туннеля: %s", firstLine(out))
+		}
 		go m.Tick()
 		return "Туннель отключён, модуль выключен", nil
 	case "login":
@@ -1156,9 +1215,7 @@ func (m *meduza) Do(id string, a map[string]string) (string, error) {
 		m.readDevices()
 		Decide("WARN", "MeduzaVPN: все остальные устройства отключены от аккаунта (из веб-интерфейса)")
 		return "Остальные устройства отключены", nil
-	case "test":
-		go m.protoTest()
-		return "Тест запущен, результаты появятся в таблице", nil
+
 	}
 	return "", errors.New("неизвестное действие")
 }
@@ -1166,7 +1223,10 @@ func (m *meduza) protoTest() {
 	if !m.tk.TryLock() {
 		return
 	}
-	defer m.tk.Unlock()
+	m.protoTestLocked()
+}
+func (m *meduza) protoTestLocked() {
+	defer m.finishOperation()
 	m.catalog(true)
 	protos := m.protos
 	if len(protos) == 0 {
@@ -1193,6 +1253,7 @@ func (m *meduza) protoTest() {
 		Log("INFO", "MeduzaVPN: тест %s: %s, подключение %.1f с, отклик %d мс %s", p.ID, r.Result, r.ConnSec, r.Ms, r.Err)
 		res = append(res, r)
 		m.tests = append([]mdzTest(nil), res...)
+		m.publishView()
 	}
 	m.testAt = time.Now().Format("02.01 15:04")
 	m.busy("возвращаю протокол " + m.proto())
@@ -1209,6 +1270,7 @@ func (m *meduza) protoTest() {
 	Decide("INFO", "MeduzaVPN: тест протоколов завершён, работают: %s; возвращён %s", orDash(strings.Join(good, ", ")), m.proto())
 }
 func (m *meduza) Tables() []Table {
+	v := m.currentView()
 	var t []Table
 	m.lmu.Lock()
 	lg := m.lg
@@ -1227,13 +1289,13 @@ func (m *meduza) Tables() []Table {
 		t = append(t, Table{Title: "Вход по QR-коду", Img: qrImage(lg.URL), Note: note, Text: txt, Top: true})
 	case lg.Running:
 		t = append(t, Table{Title: "Вход по QR-коду", Text: "Запрашиваю код у сервера MeduzaVPN…", Top: true})
-	case lg.Result != "" && !m.signed:
+	case lg.Result != "" && !v.signed:
 		t = append(t, Table{Title: "Вход", Text: lg.Result, Top: true})
 	}
 	t = append(t, m.probeHistoryTable())
 	var sv [][]string
 	cur := cfg("meduza.serviceId", "")
-	for _, s := range m.services {
+	for _, s := range v.services {
 		mark := ""
 		if s.ID == cur {
 			mark = "выбран"
@@ -1244,14 +1306,14 @@ func (m *meduza) Tables() []Table {
 		sv = append(sv, []string{s.ID, s.Name, s.Info, m.pingText(s.ID), orDash(host), mark})
 	}
 	empty := "Список пуст — выполните вход"
-	if m.catErr != "" {
-		empty = "Список не получен: " + m.catErr
+	if v.catErr != "" {
+		empty = "Список не получен: " + v.catErr
 	}
 	t = append(t, Table{Title: "VPN на аккаунте", Cols: []string{"id", "Название", "Сведения", "Пинг", "Сервер", ""}, Rows: sv, Empty: empty,
 		Note:    "Пинг — с интерфейса провайдера в обход туннелей: ICMP, а если сервер его не пропускает — время TCP-соединения. Адрес сервера берётся из профиля подключения (meduzavpn profile).",
 		Actions: []Action{{ID: "ping", Title: "Пинг заново (с поиском адреса)"}}})
 	var tr [][]string
-	for _, r := range m.tests {
+	for _, r := range v.tests {
 		ms := "—"
 		if r.Ms >= 0 {
 			ms = fmt.Sprintf("%d мс", r.Ms)
@@ -1263,11 +1325,11 @@ func (m *meduza) Tables() []Table {
 		tr = append(tr, []string{r.Proto, name, r.Result, fmt.Sprintf("%.1f с", r.ConnSec), ms, r.Err})
 	}
 	tn := ""
-	if m.testAt != "" {
-		tn = "Последний тест: " + m.testAt + ". Автоподбор при сбое сначала пробует рабочие протоколы с меньшим откликом."
+	if v.testAt != "" {
+		tn = "Последний тест: " + v.testAt + ". Автоподбор при сбое сначала пробует рабочие протоколы с меньшим откликом."
 	}
 	t = append(t, Table{Title: "Тест протоколов", Cols: []string{"id", "Протокол", "Результат", "Подключение", "Отклик", "Ошибка"}, Rows: tr, Empty: "Тест ещё не запускался", Note: tn})
-	if m.signed {
+	if v.signed {
 		m.mu.Lock()
 		dv := m.devices
 		m.mu.Unlock()
@@ -1275,8 +1337,8 @@ func (m *meduza) Tables() []Table {
 			Empty: "Список устройств не получен", Note: "Устройства, вошедшие в этот аккаунт MeduzaVPN. Незнакомое — отключите; кнопка «Отключить все устройства, кроме шлюза» — в управлении.",
 			Actions: []Action{{ID: "revoke", Title: "Отключить", Danger: true, Confirm: "Отключить это устройство от аккаунта MeduzaVPN?"}}})
 	}
-	if m.out != "" {
-		t = append(t, Table{Title: m.outTitle, Text: m.out})
+	if v.out != "" {
+		t = append(t, Table{Title: v.outTitle, Text: v.out})
 	}
 	return t
 }
@@ -1284,42 +1346,65 @@ func (m *meduza) Checks() []Check {
 	return []Check{
 		{ID: "meduza.daemon", Title: "Служба meduzavpnd работает", FixTitle: "Перезапустить службу",
 			Run: func() Finding {
+				m.tk.Lock()
+				defer m.finishOperation()
 				return Finding{OK: active("meduzavpnd"), Text: "systemctl is-active meduzavpnd", Hint: "Смотрите журнал службы: кнопка «Журнал службы» на вкладке MeduzaVPN"}
 			},
 			Fix: func() (string, error) {
+				m.tk.Lock()
+				defer m.finishOperation()
 				run("systemctl", "restart", "meduzavpnd")
 				return "служба перезапущена", nil
 			}},
 		{ID: "meduza.signin", Title: "Выполнен вход в аккаунт",
 			Run: func() Finding {
+				m.tk.Lock()
+				defer m.finishOperation()
 				m.readStatus()
 				return Finding{OK: m.signed, Text: "meduzavpn status · " + orDash(m.account), Hint: "Автоматически не чинится: войдите по QR-коду или по почте на вкладке MeduzaVPN. Если вход слетает снова — проверьте подписку и список устройств"}
 			}},
 		{ID: "meduza.killswitch", Title: "Kill switch службы не мешает другим выходам", FixTitle: "Выключить kill switch",
 			Run: func() Finding {
+				m.tk.Lock()
+				defer m.finishOperation()
 				m.readDaemonCfg()
 				return Finding{OK: m.daemonVal("kill_switch") == "false", Text: "kill_switch = " + orDash(m.daemonVal("kill_switch")),
 					Hint: "Со включённым kill switch служба блокирует трафик мимо своего туннеля: «Напрямую», AmneziaWG и zapret не работают. По умолчанию он может быть включён"}
 			},
 			Fix: func() (string, error) {
-				return "kill switch выключен", m.Set("meduza.cfg.kill_switch", "false")
+				m.tk.Lock()
+				defer m.finishOperation()
+				return "kill switch выключен", m.setLocked("meduza.cfg.kill_switch", "false")
 			}},
 		{ID: "meduza.connected", Title: "Туннель подключён", FixTitle: "Подключить",
 			Run: func() Finding {
+				m.tk.Lock()
+				defer m.finishOperation()
 				m.readStatus()
 				return Finding{OK: m.conn, Text: "протокол " + orDash(m.curProto)}
 			},
-			Fix: func() (string, error) { m.connect(m.proto()); return "выполнено подключение", nil }},
+			Fix: func() (string, error) {
+				m.tk.Lock()
+				defer m.finishOperation()
+				m.connect(m.proto())
+				return "выполнено подключение", nil
+			}},
 		{ID: "meduza.iface", Title: "Интерфейс туннеля существует",
 			Run: func() Finding {
+				m.tk.Lock()
+				defer m.finishOperation()
 				_, c := run("ip", "-o", "link", "show", m.iface)
 				return Finding{OK: c == 0, Text: m.iface, Hint: "Служба подключена, но интерфейса нет — перезапустите службу"}
 			}},
 		{ID: "meduza.traffic", Title: "Трафик проходит через туннель", FixTitle: "Запустить восстановление",
 			Run: func() Finding {
+				m.tk.Lock()
+				defer m.finishOperation()
 				return Finding{OK: m.ok(), Text: "HTTPS-запрос через " + m.iface, Hint: "Сервер VPN недоступен или протокол блокируется провайдером — поможет другой протокол или другая страна (смотрите пинг)"}
 			},
 			Fix: func() (string, error) {
+				m.tk.Lock()
+				defer m.finishOperation()
 				m.fbAt = time.Time{}
 				m.fails = cfgInt("meduza.failChecks", 2)
 				m.ladder()
@@ -1329,9 +1414,11 @@ func (m *meduza) Checks() []Check {
 			}},
 		{ID: "meduza.version", Title: "Установлена актуальная версия MeduzaVPN", FixTitle: "Обновить",
 			Run: func() Finding {
+				m.tk.Lock()
+				defer m.finishOperation()
 				return Finding{OK: m.remote == "" || m.ver == "" || !verLess(m.ver, m.remote), Text: "установлена " + orDash(m.ver) + ", на сервере сборок " + orDash(m.remote)}
 			},
-			Fix: func() (string, error) { return m.update() }},
+			Fix: func() (string, error) { m.tk.Lock(); defer m.finishOperation(); return m.update() }},
 	}
 }
 func (m *meduza) Metrics() map[string]float64 {

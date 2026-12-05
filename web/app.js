@@ -34,6 +34,7 @@ function modal(html) {
 function closeModal() {
   MODAL = null;
   $('modal').style.display = 'none';
+  $('mbody').replaceChildren();
   if (pendingConfirmation) {
     pendingConfirmation(false);
     pendingConfirmation = null;
@@ -182,6 +183,30 @@ function showZapretDraft(draft) {
   }
 }
 async function runAction(modId, a, row) {
+  if (modId === 'wg' && a.id === 'config') {
+    const conf = await post('wg-client-config', {row}, true);
+    if (!conf) return;
+    modal('<div class="sec">' + esc(conf.title) + '</div><img alt="QR WireGuard" src="' + esc(conf.img) + '"><textarea readonly id="wg-export"></textarea><div class="row"><button id="wg-copy">Скопировать</button><button id="wg-download">Скачать</button><button id="wg-close">Закрыть</button></div>');
+    $('wg-export').value = conf.text;
+    $('wg-copy').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(conf.text);
+        toast('Скопировано');
+      } catch {
+        $('wg-export').select();
+        toast('Текст выделен для копирования');
+      }
+    };
+    $('wg-download').onclick = () => {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([conf.text], {type:'text/plain'}));
+      link.download = conf.file;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+    };
+    $('wg-close').onclick = closeModal;
+    return;
+  }
   if (modId === 'whitelist-bypass' && a.id === 'room') {
     const room = await post('do', {module: modId, action: 'room'}, true);
     if (typeof room === 'string') {
@@ -330,8 +355,18 @@ async function runRefreshes(force) {
     } while (force);
   } finally { stateRefresh = null; }
 }
+let releaseNotes, flowOffset = 0;
 async function refreshState(force, signal) {
-  try { S = await get('state', signal); } catch (e) { $('agent').textContent = 'нет связи с агентом'; $('adot').className = 'dot l2'; return; }
+  const page = PAGE;
+  try {
+    const state = await get('state?page=' + encodeURIComponent(page) + (page === 'flows' ? '&offset=' + flowOffset + '&client=' + encodeURIComponent(flowClient) : ''), signal);
+    if (page === 'updates') {
+      if (releaseNotes?.version !== state.version) releaseNotes = await get('release-notes', signal);
+      Object.assign(state, releaseNotes);
+    }
+    if (PAGE !== page) return;
+    S = state;
+  } catch (e) { $('agent').textContent = 'нет связи с агентом'; $('adot').className = 'dot l2'; return; }
   const olcModal = $('olc-install-modal');
   if (MODAL && olcModal && S.olcInstall) olcModal.innerHTML = olcInstallHtml(S.olcInstall);
   const pending = S.routes.pending;
@@ -420,10 +455,10 @@ function blockHtml(t, ti) {
   if (t.id === 'client-ipv4-flows') {
     const all = t.rows || [];
     const client = r => r[2].split(':')[0];
-    const clients = new Set(all.map(client));
+    const clients = new Set(t.page?.clients || all.map(client));
     if (flowClient) clients.add(flowClient);
     const rows = flowClient ? all.filter(r => client(r) === flowClient) : all;
-    tools = `<label>IPv4 устройства <select data-flow-client><option value="">Все устройства</option>${[...clients].sort().map(ip => `<option value="${esc(ip)}" ${ip === flowClient ? 'selected' : ''}>${esc(ip)}</option>`).join('')}</select></label><p class="sub">Потоков в снимке: ${rows.length} · Unknown: ${rows.filter(r => r[11] === 'Unknown').length}</p>`;
+    tools = `<label>IPv4 устройства <select data-flow-client><option value="">Все устройства</option>${[...clients].sort().map(ip => `<option value="${esc(ip)}" ${ip === flowClient ? 'selected' : ''}>${esc(ip)}</option>`).join('')}</select></label><p class="sub">Потоков в выборке: ${t.page?.total ?? rows.length} · Unknown на странице: ${rows.filter(r => r[11] === 'Unknown').length}</p>`;
     const measurable = rows.filter(r => /^\d+$/.test(r[6]));
     if (measurable.length) tools += `<form data-session-check><div class="row"><label>Соединение <select name="flow">${measurable.map(r => {
       const [source,sp]=r[2].split(':'), [destination,dp]=r[3].split(':');
@@ -455,7 +490,7 @@ function fieldsHtml(m, pre, title) {
 function bindModule(m, root, pre) {
   root = root || $('page'); pre = pre || 'mf';
   root.querySelectorAll('[data-session-check]').forEach(form => form.onsubmit = ev => {ev.preventDefault(); checkClientSession(JSON.parse(form.elements.flow.value),form.elements.scenario.value);});
-  root.querySelectorAll('[data-flow-client]').forEach(el => { el.onchange = () => { flowClient = el.value; LASTKEY = ""; el.blur(); render(); }; });
+  root.querySelectorAll('[data-flow-client]').forEach(el => { el.onchange = () => { flowClient = el.value; flowOffset = 0; LASTKEY = ""; el.blur(); refresh(true); }; });
   root.querySelectorAll('[data-probe-filter]').forEach(el => { el.onchange = () => { probeProblemsOnly = el.checked; pModule(); }; });
   root.querySelectorAll('[data-probe-csv]').forEach(el => { el.onclick = () => {
     const url = URL.createObjectURL(new Blob([probeCsv(m.tables[Number(el.dataset.probeCsv)])], {type:'text/csv;charset=utf-8'}));
@@ -553,12 +588,18 @@ function pModule() {
     <a href="#${olcExits.length ? 'routes' : 'diag'}">${olcExits.length ? 'Открыть маршруты' : 'Открыть диагностику и настройки Интернета'}</a></div>` : '';
   const install = m.id === 'olcrtc-server' && S.olcInstall
     ? `<div class="card"><div class="sec">Установка olcRTC</div>${olcInstallHtml(S.olcInstall)}</div>` : '';
+  const flowPage = m.id === 'flows' && tb[0]?.[0].page;
+  const pagination = flowPage && flowPage.total > flowPage.limit ? '<div class="row"><button id="flows-prev"' + (flowPage.offset ? '' : ' disabled') + '>Назад</button><span>Потоки ' + (flowPage.offset + 1) + '–' + Math.min(flowPage.total,flowPage.offset + flowPage.limit) + ' из ' + flowPage.total + '</span><button id="flows-next"' + (flowPage.offset + flowPage.limit < flowPage.total ? '' : ' disabled') + '>Далее</button></div>' : '';
   const html = m.id === 'zapret' ? zapretPageHtml(m, tests, traffic) : hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why) + tests +
     (st.kv.length ? `<div class="card"><table class="kv">${st.kv.map(k => `<tr><td>${esc(k[0])}</td><td>${esc(k[1])}</td></tr>`).join('')}</table></div>` : '') + traffic + install + top +
     (m.actions && m.actions.length ? `<div class="sec">Управление</div><div class="row">${m.actions.map((a, i) => `<button type="button" class="${a.danger ? 'bad' : ''}" data-ma="${i}">${esc(a.title)}</button>`).join('')}</div>` : '') +
-    (m.fieldsTop ? fieldsHtml(m) + rest : rest + fieldsHtml(m)) + olcRoutes;
+    pagination + (m.fieldsTop ? fieldsHtml(m) + rest : rest + fieldsHtml(m)) + olcRoutes;
   if (!setHtml(html, PAGE + JSON.stringify([st, m.tables, m.fields, m.actions, probeProblemsOnly, install, olcRoutes, traffic, traffic && S.networkTelemetry?.counters?.at]))) return;
   bindModule(m);
+  if (pagination) {
+    $('flows-prev').onclick = () => {flowOffset = flowPage.offset - flowPage.limit; refresh(true);};
+    $('flows-next').onclick = () => {flowOffset = flowPage.offset + flowPage.limit; refresh(true);};
+  }
   if (tests) refreshStrategyProgress();
   if (traffic && !document.hidden) {
     const charts = document.querySelectorAll('[data-ch^="zapret."]');
@@ -1209,7 +1250,7 @@ async function pAIJournal() {
         ${e.Finished ? `<small>Завершено · ${esc(e.Finished)}</small>` : ''}</article>`;
     });
     const reserveNote = M('zapret')?.tables?.find(t => t.title === 'Стратегии')?.note || '';
-    setHtml('<div class="sec">Испытания стратегий zapret2</div><div class="card"><div id="zapret-progress"></div><p class="sub">'+esc(reserveNote)+'</p></div>' + blockHtml(j.setup, 0) + `<div class="sec">Наблюдение за потоками</div><div class="card">${esc(j.activity.state)}</div>
+    setHtml('<div class="sec">Испытания стратегий zapret2</div><div class="card"><div id="zapret-progress"></div><p class="sub">'+esc(reserveNote)+'</p></div>' + blockHtml(j.setup, 0) + `<p class="sub">Сохраняются до 32 последних результатов за 30 дней. Запрос и ответ модели доступны до перезапуска агента.</p><div class="sec">Наблюдение за потоками</div><div class="card">${esc(j.activity.state)}</div>
       <div class="sec">История действий</div><p class="sub">Последние 32 события с запуска агента. Время UTC.</p><div class="strategy-list">${entries.join('') || 'Обращений пока не было.'}</div>`);
   } catch (e) { if (PAGE === 'ai') setHtml(`<div class="card">${esc(e.message)}</div>`); }
   finally { loadingAIJournal = false; }

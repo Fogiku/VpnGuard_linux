@@ -93,7 +93,25 @@ type installReceipt struct {
 
 func readInstallReceipt() (installReceipt, error) {
 	var r installReceipt
-	data, err := os.ReadFile(repositoryReceipt)
+	marker, err := os.ReadFile(filepath.Join(DataDir, "release-pending.json"))
+	if err == nil {
+		if err = json.Unmarshal(marker, &r); err != nil || !releaseJob.MatchString(r.Job) {
+			return r, errors.New("повреждён журнал обновления")
+		}
+		job, err := os.ReadFile(filepath.Join("/var/backups/vpnguard/updates", r.Job, "job.json"))
+		if err != nil {
+			return r, err
+		}
+		err = json.Unmarshal(job, &r)
+		return r, err
+	}
+	if !os.IsNotExist(err) {
+		return r, err
+	}
+	data, err := os.ReadFile(filepath.Join(DataDir, "repository-update.json"))
+	if os.IsNotExist(err) {
+		data, err = os.ReadFile(repositoryReceipt)
+	}
 	if err != nil {
 		return r, err
 	}

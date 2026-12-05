@@ -15,8 +15,11 @@ DATA = Path('/var/lib/vpnguard')
 
 def api(path, body=None):
     data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
-    request = urllib.request.Request('http://127.0.0.1:8765/api/' + path, data=data,
-                                     headers={'Content-Type': 'application/json', 'X-VG': '1', 'X-VG-Route-Confirm': '1'})
+    headers = {'Content-Type': 'application/json', 'X-VG': '1', 'X-VG-Route-Confirm': '1'}
+    config = DATA / 'config.json'
+    if config.exists():
+        headers['X-VG-Token'] = json.loads(config.read_text()).get('web.token', '')
+    request = urllib.request.Request('http://127.0.0.1:8765/api/' + path, data=data, headers=headers)
     with urllib.request.urlopen(request, timeout=10) as response:
         result = json.load(response)
     if result.get('error'):

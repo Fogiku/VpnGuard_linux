@@ -193,7 +193,9 @@ func (m *meduza) availableLocations(service string) ([]mdzLocation, error) {
 	return locations, nil
 }
 func (m *meduza) locationAction() (Action, error) {
+	m.tk.Lock()
 	service, err := m.locationService()
+	m.tk.Unlock()
 	if err != nil {
 		return Action{}, err
 	}

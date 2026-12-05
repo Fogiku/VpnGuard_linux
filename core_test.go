@@ -8,7 +8,7 @@ import (
 )
 
 // Проверки логики на имитации: без изменений в системе.
-func setup(t *testing.T) *simSys {
+func setup(t testing.TB) *simSys {
 	t.Helper()
 	DataDir = t.TempDir()
 	if m, ok := mod("meduza").(*meduza); ok {

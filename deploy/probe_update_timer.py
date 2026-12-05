@@ -39,7 +39,7 @@ if __name__ == '__main__':
         (directory / 'previous-binary').write_text('previous')
         (directory / 'current').write_text('candidate')
         (directory / 'job.json').write_text(json.dumps({'status': 'installed', 'version': 'probe', 'network': {}}))
-        for name in ['guarded_update.py', 'probe_update_timer.py']:
+        for name in ['guarded_update.py', 'probe_update_timer.py', 'route_guard.py']:
             shutil.copyfile(Path(__file__).with_name(name), directory / name)
         unit = 'vpnguard-timer-probe-' + directory.name.rsplit('-', 1)[1]
         subprocess.run(['systemd-run', '--unit=' + unit, '--on-active=2s', '--timer-property=AccuracySec=1s',

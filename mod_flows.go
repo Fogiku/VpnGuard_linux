@@ -30,6 +30,7 @@ type flowRow struct {
 	Zone            uint16  `json:"zone"`
 }
 type flowModule struct {
+	resources       []routeResource
 	sampleInterface string
 	lanTurn         bool
 	lastLAN         string
@@ -138,7 +139,7 @@ func (m *flowModule) Tick() {
 			if cfgBool("zapret.passiveDraft", false) {
 				profileArgs, _ = S.ReadFile(zArgs)
 			}
-			output, code := S.Run(4*time.Second, flowSnapshotScript, "python3", "-")
+			output, _, code := runJSONCommand(4*time.Second, flowSnapshotScript, "python3", "-")
 			if code != 0 || json.Unmarshal([]byte(output), &view) != nil || len(view.Rows) > 512 {
 				level, status, why = 1, "Нет снимка", "Не удалось прочитать conntrack; нужны Python 3 и CAP_NET_ADMIN."
 				view.Rows, view.Truncated = nil, false
@@ -154,7 +155,12 @@ func (m *flowModule) Tick() {
 			}
 		}
 	}
+	var resources []routeResource
+	if !at.IsZero() {
+		resources, _ = currentRouteResources()
+	}
 	m.mu.Lock()
+	m.resources = resources
 	stableProfile := profileArgs != "" && profileArgs == m.profileArgs
 	m.profileArgs = profileArgs
 	m.unanswered = repeatedUnanswered(m.rows, view.Rows, !m.truncated && !view.Truncated && !m.at.IsZero() && at.After(m.at) && at.Sub(m.at) <= time.Minute)
@@ -241,15 +247,38 @@ func flowPinLabel(mark uint32, resources []routeResource) string {
 	return fmt.Sprintf("0x%02x", pin)
 }
 
-func (m *flowModule) Tables() []Table {
+func (m *flowModule) Tables() []Table { return m.pageTables(0, 0, "") }
+
+func (m *flowModule) pageTables(offset, limit int, client string) []Table {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sockets := recentSocketSnapshot(time.Now(), m.at)
 	labels := m.snapshotLabels()
 	hints := flowDNSHints(routingDNS, time.Now())
 	rows := [][]string{}
-	fixedResources := legacyRouteResources()
+	resources := m.resources
+	indices := make([]int, 0, len(m.rows))
+	var clients []string
+	seen := map[string]bool{}
 	for i, r := range m.rows {
+		if limit > 0 && !seen[r.Source] {
+			clients = append(clients, r.Source)
+			seen[r.Source] = true
+		}
+		if client == "" || r.Source == client {
+			indices = append(indices, i)
+		}
+	}
+	sort.Strings(clients)
+	end := len(indices)
+	if limit > 0 && end > 0 {
+		offset = min(max(0, offset), ((end-1)/limit)*limit)
+		end = min(end, offset+limit)
+	} else {
+		offset = 0
+	}
+	for _, i := range indices[offset:end] {
+		r := m.rows[i]
 		id := "нет ID"
 		source := "—"
 		app, observedAt := "Нет привязки", "—"
@@ -289,7 +318,7 @@ func (m *flowModule) Tables() []Table {
 			}
 			service = process
 		}
-		rows = append(rows, []string{strconv.Itoa(i), r.Protocol, fmt.Sprintf("%s:%d", r.Source, r.SourcePort), fmt.Sprintf("%s:%d", r.Destination, r.DestinationPort), fmt.Sprintf("0x%08x", r.Mark), app, id, strconv.Itoa(int(r.Zone)), observedAt, flowPinLabel(r.Mark, fixedResources), signal, service, basis, source})
+		rows = append(rows, []string{strconv.Itoa(i), r.Protocol, fmt.Sprintf("%s:%d", r.Source, r.SourcePort), fmt.Sprintf("%s:%d", r.Destination, r.DestinationPort), fmt.Sprintf("0x%08x", r.Mark), app, id, strconv.Itoa(int(r.Zone)), observedAt, flowPinLabel(r.Mark, resources), signal, service, basis, source})
 	}
 	note := "DNS-подсказка использует активные записи кэша шлюза. Общий IP может обслуживать разные сервисы. nDPI 4.2 не сообщает вероятность в процентах. Метка nDPI относится к последней выборке и подтверждённому поколению conntrack. Unknown означает, что nDPI обработал поток и вернул Unknown. Для привязки включите наблюдение жизненного цикла и сбор nDPI. Маршруты не изменяются."
 	if !m.at.IsZero() {
@@ -302,7 +331,10 @@ func (m *flowModule) Tables() []Table {
 			note += " Нет свежих данных подписки на события."
 		}
 	}
-	tables := []Table{{ID: "client-ipv4-flows", Title: "Соединения IPv4", Cols: []string{"ID", "Протокол", "Источник", "Назначение", "ct mark", "Метка nDPI", "Conntrack ID", "Zone", "Наблюдение nDPI", "Закрепление (биты 16–23)", "Наблюдение zapret", "Приложение", "Основание оценки", "Интерфейс выборки"}, Rows: rows, Empty: "Нет снимка", Note: note + " Для дополнительных выходов показан код закрепления. Фактический интерфейс пакета проверяется отдельно. Conntrack ID может повторно использоваться; он не доказывает непрерывность соединения между снимками."}}
+	tables := []Table{{ID: "client-ipv4-flows", Title: "Соединения IPv4", Cols: []string{"ID", "Протокол", "Источник", "Назначение", "ct mark", "Метка nDPI", "Conntrack ID", "Zone", "Наблюдение nDPI", "Закрепление (биты 16–23)", "Наблюдение zapret", "Приложение", "Основание оценки", "Интерфейс выборки"}, Rows: rows, Empty: "Нет снимка", Note: note + " Имя выхода соответствует реестру на момент снимка. Неизвестная метка показана числом. Фактический интерфейс пакета проверяется отдельно. Conntrack ID может повторно использоваться; он не доказывает непрерывность соединения между снимками."}}
+	if limit > 0 {
+		tables[0].Page = &tablePage{Offset: offset, Limit: limit, Total: len(indices), Clients: clients}
+	}
 	if m.dpi != nil {
 		tables = append(tables, *m.dpi, dpiHistoryTable(m.dpiHistory))
 	}

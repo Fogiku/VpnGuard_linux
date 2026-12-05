@@ -305,8 +305,7 @@ func remoteServe(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/status":
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		b, _ := json.MarshalIndent(buildState(), "", " ")
-		_, _ = w.Write([]byte(hideSecrets(string(b))))
+		_ = json.NewEncoder(w).Encode(readDiagnosticSnapshotV1())
 	case "/check", "/diag":
 		s := reportChecks()
 		if path == "/diag" {

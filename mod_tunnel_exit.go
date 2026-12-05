@@ -16,6 +16,7 @@ type tunnelExit struct {
 
 var extraIfaceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$`)
 
+func (*tunnelExit) NoPage() bool { return true }
 func (m *tunnelExit) ID() string {
 	if m.olcRTC {
 		return "olcrtc-out-" + m.iface

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -724,8 +725,12 @@ func (m *zapret2) setLocked(k, v string) error {
 	}
 	m.fails = 0
 	if k == "zapret.hosts" || k == "zapret.exclude" {
-		_ = S.WriteFile("/etc/vpnguard/zapret-"+strings.TrimPrefix(k, "zapret.")+".txt", v+"\n", 0o644)
-		run("systemctl", "restart", zUnit)
+		if err := S.WriteFile("/etc/vpnguard/zapret-"+strings.TrimPrefix(k, "zapret.")+".txt", v+"\n", 0o644); err != nil {
+			return fmt.Errorf("настройка сохранена, запись списка доменов: %w", err)
+		}
+		if output, code := run("systemctl", "restart", zUnit); code != 0 {
+			return fmt.Errorf("список сохранён, ошибка перезапуска %s (%d): %s", zUnit, code, strings.TrimSpace(output))
+		}
 		Emit("routes.changed", "zapret")
 	}
 	m.retryAt = time.Time{}
@@ -797,7 +802,9 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 		check := m.check()
 		return check.summary(), nil
 	case "restart":
-		run("systemctl", "restart", zUnit)
+		if output, code := run("systemctl", "restart", zUnit); code != 0 {
+			return "", fmt.Errorf("ошибка перезапуска %s (%d): %s", zUnit, code, strings.TrimSpace(output))
+		}
 		return "nfqws2 перезапущен", nil
 	case "add":
 		n, args := strings.TrimSpace(a["name"]), strings.TrimSpace(a["args"])
@@ -810,8 +817,11 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 		if !strings.Contains(args, "--qnum=") {
 			args = "--qnum=200 " + args
 		}
-		m.strat = append(m.strat, zStrategy{Name: n, Args: args})
-		saveJSON("zapret2.json", m.strat)
+		next := append(slices.Clone(m.strat), zStrategy{Name: n, Args: args})
+		if err := saveJSON("zapret2.json", next); err != nil {
+			return "", err
+		}
+		m.strat = next
 		return "Стратегия добавлена", nil
 	case "select":
 		if i < 0 {
@@ -822,8 +832,11 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 		if i < 0 || len(m.strat) < 2 {
 			return "", errors.New("нельзя удалить последнюю стратегию")
 		}
-		m.strat = append(m.strat[:i], m.strat[i+1:]...)
-		saveJSON("zapret2.json", m.strat)
+		next := slices.Delete(slices.Clone(m.strat), i, i+1)
+		if err := saveJSON("zapret2.json", next); err != nil {
+			return "", err
+		}
+		m.strat = next
 		return "Стратегия удалена", nil
 	}
 	return "", errors.New("неизвестное действие")

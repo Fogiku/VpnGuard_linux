@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,11 +50,11 @@ type flowEventSession struct {
 }
 
 func flowEventProgram() string {
-	// Keep both embedded parsers in one stdin program; no installed Python files.
-	snapshot := strings.Split(flowSnapshotScript, "if __name__ == '__main__':")[0]
-	events := strings.Split(flowEventsScript, "if __name__ == '__main__':")[0]
-	events = strings.ReplaceAll(events, "from flow_snapshot import flow", "")
-	return snapshot + "\n" + events + "\nstream_events()\n"
+	// Load the embedded sources as Python modules, preserving their CLI entry points.
+	return "import sys, types\n" +
+		"snapshot = types.ModuleType('flow_snapshot')\nsys.modules['flow_snapshot'] = snapshot\n" +
+		"exec(" + strconv.QuoteToASCII(flowSnapshotScript) + ", snapshot.__dict__)\n" +
+		"events = types.ModuleType('flow_events')\nexec(" + strconv.QuoteToASCII(flowEventsScript) + ", events.__dict__)\nevents.stream_events()\n"
 }
 func startFlowEvents(r flowEventRunner) *flowEventSession {
 	ctx, cancel := context.WithCancel(context.Background())

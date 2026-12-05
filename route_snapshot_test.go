@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -22,6 +23,7 @@ func TestOwnedRulesExcludeVendorAndCustomRules(t *testing.T) {
 }
 
 type transactionSys struct {
+	mu sync.Mutex
 	Sys
 	fail     string
 	commands []string
@@ -29,6 +31,8 @@ type transactionSys struct {
 }
 
 func (s *transactionSys) Run(d time.Duration, in, name string, args ...string) (string, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	c := name + " " + strings.Join(args, " ")
 	s.commands = append(s.commands, c)
 	s.inputs = append(s.inputs, in)

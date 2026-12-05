@@ -74,11 +74,38 @@ func cfgBool(key string, def bool) bool {
 	}
 	return v == "true" || v == "1"
 }
+func requireNoRelease() error {
+	_, err := os.Stat(filepath.Join(DataDir, "release-pending.json"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("ожидается подтверждение или откат обновления VpnGuard")
+}
+
+func lockConfigWrite() (func(), error) {
+	release, err := lockGatewayFile("config.lock")
+	if err != nil {
+		return nil, err
+	}
+	if err = requireNoRelease(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
 func setCfg(key, val string) error {
 	return setConfigValues(map[string]string{key: val})
 }
 
 func setConfigValues(values map[string]string) error {
+	unlock, err := lockConfigWrite()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cfgMu.Lock()
 	defer cfgMu.Unlock()
 	next := maps.Clone(cfgMap)
@@ -92,6 +119,11 @@ func setConfigValues(values map[string]string) error {
 
 // delCfg — вернуть настройку к значению по умолчанию.
 func delCfg(key string) error {
+	unlock, err := lockConfigWrite()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cfgMu.Lock()
 	defer cfgMu.Unlock()
 	old, had := cfgMap[key]

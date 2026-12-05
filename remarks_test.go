@@ -221,11 +221,12 @@ func TestWgServerSubnetKeyAndRecreate(t *testing.T) {
 	if !strings.Contains(cc, "DNS = 9.9.9.9, 1.1.1.1") || !strings.Contains(cc, "Endpoint = vpn.example.org:443") {
 		t.Errorf("настройки для клиентов должны попадать в их конфигурацию:\n%s", cc)
 	}
-	if _, err := w.Do("config", map[string]string{"row": nip}); err != nil {
+	export, err := w.exportClient(nip)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if tb := w.Tables(); !tb[0].Top || tb[0].Img == "" || tb[0].File == "" {
-		t.Errorf("конфигурация клиента должна показываться с QR и кнопкой скачивания: %+v", tb[0])
+	if export.Img == "" || export.File == "" || export.Text != cc {
+		t.Errorf("конфигурация клиента должна показываться с QR и кнопкой скачивания, клиент %s", nip)
 	}
 	pub := w.d.Pub
 	if _, err := w.Do("regen", nil); err != nil || w.d.Pub == pub {

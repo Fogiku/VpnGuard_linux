@@ -65,7 +65,9 @@ func TestRemoteDiagnostics(t *testing.T) {
 		t.Fatalf("список отчётов: %d %q", c, idx)
 	}
 	// в отчётах нет ключей и паролей
-	wgMod.viewIP = wgMod.d.Clients[0].IP // на странице открыт QR клиента с его закрытым ключом
+	if _, err := wgMod.exportClient(wgMod.d.Clients[0].IP); err != nil {
+		t.Fatal(err)
+	}
 	c, all := remoteGet("/bundle", tok, "192.168.1.10")
 	_, st := remoteGet("/status", tok, "10.253.0.5")
 	all += st

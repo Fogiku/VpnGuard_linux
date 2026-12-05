@@ -31,22 +31,52 @@ type Sys interface {
 type realSys struct{}
 
 func (realSys) Run(timeout time.Duration, stdin, name string, args ...string) (string, int) {
+	output, _, code := runSystemCommand(timeout, stdin, name, args, false)
+	return output, code
+}
+
+// JSON readers need unmodified stdout. Limit auxiliary diagnostics even when a command is noisy.
+func runJSONCommand(timeout time.Duration, stdin, name string, args ...string) (string, string, int) {
+	if _, ok := S.(realSys); !ok {
+		out, code := S.Run(timeout, stdin, name, args...)
+		return out, "", code
+	}
+	return runSystemCommand(timeout, stdin, name, args, true)
+}
+
+type commandWarnings struct{ buffer bytes.Buffer }
+
+func (w *commandWarnings) Write(p []byte) (int, error) {
+	if remaining := 4096 - w.buffer.Len(); remaining > 0 {
+		w.buffer.Write(p[:min(remaining, len(p))])
+	}
+	return len(p), nil
+}
+
+func runSystemCommand(timeout time.Duration, stdin, name string, args []string, jsonOutput bool) (string, string, int) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	c := exec.CommandContext(ctx, name, args...)
 	var out bytes.Buffer
+	var warnings commandWarnings
 	c.Stdout, c.Stderr = &out, &out
+	if jsonOutput {
+		c.Stderr = &warnings
+	}
 	if stdin != "" {
 		c.Stdin = strings.NewReader(stdin)
 	}
 	err := c.Run()
 	if err == nil {
-		return out.String(), 0
+		return out.String(), warnings.buffer.String(), 0
 	}
 	if ee, ok := err.(*exec.ExitError); ok {
-		return out.String(), ee.ExitCode()
+		return out.String(), warnings.buffer.String(), ee.ExitCode()
 	}
-	return out.String() + err.Error(), -1
+	if jsonOutput {
+		return out.String(), err.Error(), -1
+	}
+	return out.String() + err.Error(), "", -1
 }
 func (realSys) Stream(timeout time.Duration, stdin string, line func(string), name string, args ...string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

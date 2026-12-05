@@ -35,7 +35,14 @@ type Action struct {
 	Danger  bool    `json:"danger,omitempty"`
 	Args    []Field `json:"args,omitempty"`
 }
+type tablePage struct {
+	Clients []string `json:"clients,omitempty"`
+	Offset  int      `json:"offset"`
+	Limit   int      `json:"limit"`
+	Total   int      `json:"total"`
+}
 type Table struct {
+	Page            *tablePage                 `json:"page,omitempty"`
 	StrategyReports map[string]*strategyReport `json:"strategyReports,omitempty"`
 	ID              string                     `json:"id,omitempty"`
 	ProblemRows     []int                      `json:"problemRows,omitempty"`
@@ -133,7 +140,7 @@ func (b *base) Metrics() map[string]float64 {
 func (b *base) Order() int                                   { return 50 }
 func (b *base) Period() time.Duration                        { return 15 * time.Second }
 func (b *base) Fields() []Field                              { return nil }
-func (b *base) Set(k, v string) error                        { setCfg(k, v); return nil }
+func (b *base) Set(k, v string) error                        { return setCfg(k, v) }
 func (b *base) Actions() []Action                            { return nil }
 func (b *base) Tables() []Table                              { return nil }
 func (b *base) Checks() []Check                              { return nil }
@@ -148,7 +155,7 @@ func hasPage(m Module) bool {
 	if np, ok := m.(noPager); ok && np.NoPage() {
 		return false
 	}
-	return len(m.Actions()) > 0 || len(m.Fields()) > 0
+	return true
 }
 func fieldsFirst(m Module) bool { f, ok := m.(fieldsFirster); return ok && f.FieldsFirst() }
 

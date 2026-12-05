@@ -13,5 +13,5 @@ printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-vpnguard.conf
 sysctl --system >/dev/null
 systemctl daemon-reload
 systemctl enable --now vpnguard
-echo "Готово. Веб-интерфейс: http://АДРЕС_ШЛЮЗА:8765/  Пароль для входа из сети: значение web.token в /var/lib/vpnguard/config.json"
+echo "Готово. Веб-интерфейс: http://127.0.0.1:8765/ через SSH-туннель (см. deploy/README.md)  Пароль для входа из сети: значение web.token в /var/lib/vpnguard/config.json"
 echo "Отдельно установите: meduzavpn (пакет с сайта MeduzaVPN), amneziawg-tools и модуль amneziawg, zapret2."

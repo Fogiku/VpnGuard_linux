@@ -46,11 +46,11 @@ type wgBackup struct {
 }
 type wgServer struct {
 	base
-	d       wgData
-	rates   map[string]*[2]wgByteCounter
-	viewIP  string // клиент, чья конфигурация показана на странице
-	viewSrv bool   // показана конфигурация сервера
-	svc     [3]string
+	d           wgData
+	rates       map[string]*[2]wgByteCounter
+	backupCache map[string]backupMetadata
+	viewSrv     bool // показана конфигурация сервера
+	svc         [3]string
 }
 
 var wgMod = &wgServer{rates: map[string]*[2]wgByteCounter{}}
@@ -724,12 +724,20 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		m.viewIP, m.viewSrv = n.IP, false
+		m.viewSrv = false
 		Decide("INFO", "WG-Server: создан клиент %s (%s)", n.Name, n.IP)
-		return "Клиент " + n.Name + " создан (" + n.IP + "), QR и конфигурация — ниже", nil
+		return "Клиент " + n.Name + " создан (" + n.IP + "). Нажмите «QR и конфигурация» в строке клиента", nil
 	case "restart":
 		applyMu.Lock()
 		defer applyMu.Unlock()
+		unlock, err := lockRouteFiles()
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
+		if err := requireNoRelease(); err != nil {
+			return "", err
+		}
 		if hasRoutePending() {
 			return "", errRoutePending
 		}
@@ -741,7 +749,7 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 		}
 		return "Сервер перезапущен", nil
 	case "showconf":
-		m.viewSrv, m.viewIP = !m.viewSrv, ""
+		m.viewSrv = !m.viewSrv
 		return map[bool]string{true: "Конфигурация сервера показана ниже", false: "Конфигурация скрыта"}[m.viewSrv], nil
 	case "editconf":
 		return m.applyConf(a["text"])
@@ -776,7 +784,7 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 		if err := m.commit(wgData{Priv: priv, Pub: key("pubkey", priv)}, nil, true); err != nil {
 			return "", err
 		}
-		m.viewIP, m.viewSrv = "", false
+		m.viewSrv = false
 		Decide("WARN", "WG-Server: сервер создан заново, удалено клиентов: %d (копия — в резервных копиях)", n)
 		return fmt.Sprintf("Сервер создан заново, удалено клиентов: %d", n), nil
 	case "restore":
@@ -797,16 +805,6 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 		return "", errors.New("клиент не найден")
 	}
 	switch id {
-	case "config":
-		if c.Priv == "" {
-			return "", errors.New("конфигурации этого клиента у шлюза нет: он добавлен правкой файла, его ключ хранится только на устройстве")
-		}
-		if m.viewIP == c.IP {
-			m.viewIP = ""
-			return "Конфигурация скрыта", nil
-		}
-		m.viewIP, m.viewSrv = c.IP, false
-		return "QR и конфигурация показаны ниже", nil
 	case "toggle":
 		c.Off = !c.Off
 		if err := m.commit(next, nil, false); err != nil {
@@ -841,14 +839,30 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 		if err := m.commit(next, nil, false); err != nil {
 			return "", err
 		}
-		if m.viewIP == c.IP {
-			m.viewIP = ""
-		}
 		Decide("INFO", "WG-Server: клиент %s (%s) удалён", c.Name, c.IP)
 		return "Клиент " + c.Name + " удалён", nil
 	}
 	return "", errors.New("неизвестное действие")
 }
+
+// Export is scoped to the requesting response and never enters a module table.
+func (m *wgServer) exportClient(ip string) (Table, error) {
+	m.tk.Lock()
+	c := m.find(ip)
+	if c == nil || c.Priv == "" {
+		m.tk.Unlock()
+		return Table{}, errors.New("у шлюза нет конфигурации этого клиента")
+	}
+	conf, name := m.clientConf(c), c.Name
+	m.tk.Unlock()
+	return Table{Title: "Конфигурация клиента " + name, Text: conf, Img: qrImage(conf), File: fileName(name)}, nil
+}
+
+type backupMetadata struct {
+	info os.FileInfo
+	row  []string
+}
+
 func fileName(s string) string {
 	s = regexp.MustCompile(`[^\p{L}\p{N}_.-]+`).ReplaceAllString(s, "_")
 	if s == "" {
@@ -880,11 +894,6 @@ func (m *wgServer) tablesAt(window *trafficWindow) []Table {
 		rows = append(rows, []string{c.IP, c.Name, st, c.Seen, speed})
 	}
 	var t []Table
-	if c := m.find(m.viewIP); c != nil && c.Priv != "" {
-		cf := m.clientConf(c)
-		t = append(t, Table{Title: "Клиент «" + c.Name + "»: QR и конфигурация", Img: qrImage(cf), Text: cf, File: fileName(c.Name), Top: true,
-			Note: "Приложение WireGuard: «+» → «Сканировать QR-код». В конфигурации закрытый ключ клиента — никому не пересылайте."})
-	}
 	if m.viewSrv {
 		t = append(t, Table{Title: "Конфигурация сервера", Text: m.conf(true), Note: m.confPath() + " · ключи скрыты", Top: true})
 	}
@@ -893,7 +902,17 @@ func (m *wgServer) tablesAt(window *trafficWindow) []Table {
 			{ID: "rename", Title: "Переименовать", Args: []Field{{Key: "name", Title: "Новое имя", Type: "text"}}},
 			{ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить клиента? Его конфигурация перестанет работать."}}})
 	var bk [][]string
+	next := make(map[string]backupMetadata)
 	for _, f := range m.backupFiles() {
+		info, err := os.Stat(filepath.Join(wgBackupDir(), f))
+		if err != nil {
+			continue
+		}
+		if old, ok := m.backupCache[f]; ok && os.SameFile(info, old.info) && info.ModTime().Equal(old.info.ModTime()) && info.Size() == old.info.Size() {
+			next[f] = old
+			bk = append(bk, old.row)
+			continue
+		}
 		var b wgBackup
 		if loadJSON(filepath.Join("wg-backup", f), &b) {
 			sub := b.Cfg["wg.subnet"]
@@ -904,9 +923,12 @@ func (m *wgServer) tablesAt(window *trafficWindow) []Table {
 			if port == "\x00" {
 				port = "51820"
 			}
-			bk = append(bk, []string{f, b.At, b.Why, sub + ".1/24 · UDP " + port, strconv.Itoa(len(b.D.Clients))})
+			row := []string{f, b.At, b.Why, sub + ".1/24 · UDP " + port, strconv.Itoa(len(b.D.Clients))}
+			next[f] = backupMetadata{info, row}
+			bk = append(bk, row)
 		}
 	}
+	m.backupCache = next
 	t = append(t, Table{Title: "Резервные копии конфигурации", Cols: []string{"Файл", "Когда", "Перед чем", "Сервер", "Клиентов"}, Rows: bk,
 		Empty: "Копий пока нет — они делаются перед каждым изменением сервера", Note: "Хранятся последние 30. Восстановление перезапускает сервер; текущая конфигурация тоже попадёт в копии.",
 		Actions: []Action{{ID: "restore", Title: "Восстановить", Confirm: "Вернуть сервер и клиентов к этой копии? Сервер перезапустится."}}})

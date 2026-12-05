@@ -9,7 +9,10 @@ import (
 )
 
 func lockRouteFiles() (func(), error) {
-	f, err := os.OpenFile(filepath.Join(DataDir, "routes.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	return lockGatewayFile("routes.lock")
+}
+func lockGatewayFile(name string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(DataDir, name), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}

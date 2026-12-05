@@ -8,7 +8,7 @@ import subprocess
 import sys
 import urllib.request
 
-RECEIPT = Path("/run/vpnguard-repository-update.json")
+RECEIPT = Path("/var/lib/vpnguard/repository-update.json")
 MAX_BINARY = 64 * 1024 * 1024
 
 
@@ -41,7 +41,7 @@ def install(directory, feed, version, arch, checksum, requester):
         download(feed + "vpnguard-linux-" + arch, candidate, checksum)
         result = subprocess.run(
             [sys.executable, "-I", str(directory / "guarded_update.py"), "prepare",
-             str(candidate), "--version", version, "--sha256", checksum],
+             str(candidate), "--version", version, "--sha256", checksum, "--requester", requester],
             check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         state.update(job=Path(json.loads(result.stdout)["job"]).name, status="installed")
     except Exception as exc:

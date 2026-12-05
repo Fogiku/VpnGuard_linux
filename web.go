@@ -3,7 +3,10 @@
 package main
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +14,8 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -46,7 +51,9 @@ func forecastExit(id string, policy ExitPolicy, available map[string]bool) map[s
 	return map[string]string{"current": choose(false, false), "primaryDown": choose(true, false), "bothDown": choose(true, true)}
 }
 
-func buildState() map[string]any {
+func buildState() map[string]any { return buildPageState("", 0, "") }
+
+func buildPageState(page string, flowOffset int, flowClient string) map[string]any {
 	window := currentTraffic()
 	var mods, exits []map[string]any
 	level, problems := 0, []string{}
@@ -64,12 +71,20 @@ func buildState() map[string]any {
 			}
 			problems = append(problems, m.Name()+": "+st.State)
 		}
-		acts := m.Actions()
+		var acts []Action
+		var fields []Field
 		var tables []Table
-		if m == wgMod {
-			tables = wgMod.tablesAt(window)
-		} else {
-			tables = m.Tables()
+		visible := hasPage(m)
+		if page == "" || page == m.ID() || page == "diag" && !visible || page == "ai" && m.ID() == "zapret" {
+			acts = m.Actions()
+			fields = m.Fields()
+			if m == wgMod {
+				tables = wgMod.tablesAt(window)
+			} else if m == flowsMod && page == "flows" {
+				tables = flowsMod.pageTables(flowOffset, 64, flowClient)
+			} else {
+				tables = m.Tables()
+			}
 		}
 		metrics := m.Metrics()
 		if !Sim && (m.ID() == "meduza" || m.ID() == "wg") {
@@ -80,16 +95,14 @@ func buildState() map[string]any {
 				}
 			}
 		}
-		mods = append(mods, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "status": st, "fields": m.Fields(),
-			"actions": acts, "tables": tables, "exit": m.Exit() != nil, "metrics": metrics, "page": hasPage(m), "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
+		mods = append(mods, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "status": st, "fields": fields,
+			"actions": acts, "tables": tables, "exit": m.Exit() != nil, "metrics": metrics, "page": visible, "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
 		if m.Exit() != nil {
 			exits = append(exits, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "up": st.Up, "level": st.Level, "state": st.State,
 				"why": st.Why, "policy": m.ID() != "direct" && m.ID() != "block"})
 		}
 	}
-	applyMu.Lock()
-	info, canRb := applyInfo, previousState != nil
-	applyMu.Unlock()
+	info := routeApplyView.Load()
 	rtMu.Lock()
 	available := make(map[string]bool, len(exits))
 	for _, exit := range exits {
@@ -128,10 +141,17 @@ func buildState() map[string]any {
 	}
 	title := []string{"Всё работает", "Есть предупреждения", "Сбой"}[level]
 	resources, resourceErr := currentRouteResources()
-	out := map[string]any{"version": Version, "sim": Sim, "routingReady": !routesStarting.Load(), "releases": releases, "updates": updateHistory(), "development": development, "time": time.Now().Format("15:04:05"), "modules": mods,
+	out := map[string]any{"version": Version, "sim": Sim, "routingReady": !routesStarting.Load(), "time": time.Now().Format("15:04:05"), "modules": mods,
 		"hero":      map[string]any{"level": level, "title": title, "text": strings.Join(problems, " · ")},
-		"routes":    map[string]any{"profiles": profs, "clients": clients, "exits": exits, "presets": pres, "applyInfo": info, "canRollback": canRb, "pending": pendingRouteView(), "events": routeHistory()},
+		"routes":    map[string]any{"profiles": profs, "clients": clients, "exits": exits, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
 		"decisions": snapshotLog(&decRing)}
+	if page == "" {
+		out["releases"] = releases
+		out["development"] = development
+	}
+	if page == "" || page == "updates" {
+		out["updates"] = updateHistory()
+	}
 	if olcVisible(inboundOlc) {
 		out["olcInstall"] = olcInstallStatus()
 	}
@@ -162,31 +182,48 @@ func webToken() string {
 	t := cfg("web.token", "")
 	if t == "" {
 		b := make([]byte, 9)
-		_, _ = rand.Read(b)
+		if _, err := rand.Read(b); err != nil {
+			return ""
+		}
 		t = hex.EncodeToString(b)
-		setCfg("web.token", t)
+		if err := setCfg("web.token", t); err != nil {
+			return ""
+		}
 	}
 	return t
 }
+func sessionCookie(token, expires string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte("vpnguard-session/" + expires))
+	return expires + "." + hex.EncodeToString(mac.Sum(nil))
+}
 func allowed(r *http.Request) bool {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() && r.TLS == nil && os.Getenv("VPNGUARD_LOCAL_AUTH") != "required" && r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" {
 		return true
 	}
-	if c, err := r.Cookie("vg"); err == nil && c.Value == webToken() {
-		return true
+	token := webToken()
+	if token == "" {
+		return false
 	}
-	return r.Header.Get("X-VG-Token") == webToken()
+	if c, err := r.Cookie("vg"); err == nil {
+		expires, _, ok := strings.Cut(c.Value, ".")
+		unix, err := strconv.ParseInt(expires, 10, 64)
+		if ok && err == nil && time.Now().Unix() < unix && hmac.Equal([]byte(c.Value), []byte(sessionCookie(token, expires))) {
+			return true
+		}
+	}
+	return subtle.ConstantTimeCompare([]byte(r.Header.Get("X-VG-Token")), []byte(token)) == 1
 }
-func startWeb(srv *http.Server) error {
-	listenAddr = srv.Addr
+func webHandler(addr string) http.Handler {
+	listenAddr = addr
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(webFS, "web")
 	files := http.FileServer(http.FS(sub))
 	index, err := fs.ReadFile(sub, "index.html")
 	if err != nil {
-		return err
-	}
+		panic(err)
+	} // index.html is embedded at build time.
 	page := strings.ReplaceAll(string(index), "{{VERSION}}", Version)
 	// удалённая диагностика: запросы с заголовком X-Token (корень — список отчётов), веб-интерфейс — без него
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -228,6 +265,9 @@ func startWeb(srv *http.Server) error {
 				_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
 			}
 			host, _, _ := net.SplitHostPort(r.RemoteAddr)
+			body["_flowClient"], _ = json.Marshal(r.URL.Query().Get("client"))
+			body["_offset"], _ = json.Marshal(r.URL.Query().Get("offset"))
+			body["_page"], _ = json.Marshal(r.URL.Query().Get("page"))
 			body["_remoteIP"], _ = json.Marshal(host)
 			body["_routeProtocol"], _ = json.Marshal(r.Header.Get("X-VG-Route-Confirm"))
 			res, err := h(body)
@@ -250,8 +290,9 @@ func startWeb(srv *http.Server) error {
 		return nil
 	}
 	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.FormValue("token") == webToken() {
-			http.SetCookie(w, &http.Cookie{Name: "vg", Value: webToken(), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 86400 * 30})
+		token := webToken()
+		if token != "" && r.Method == http.MethodPost && subtle.ConstantTimeCompare([]byte(r.FormValue("token")), []byte(token)) == 1 {
+			http.SetCookie(w, &http.Cookie{Name: "vg", Value: sessionCookie(token, strconv.FormatInt(time.Now().Add(30*24*time.Hour).Unix(), 10)), Path: "/", Secure: r.TLS != nil, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 86400 * 30})
 			js(w, map[string]any{"ok": true})
 			return
 		}
@@ -285,8 +326,12 @@ func startWeb(srv *http.Server) error {
 	api("zapret-progress", false, func(_ map[string]json.RawMessage) (any, error) {
 		return mod("zapret").(*zapret2).progressSnapshot(), nil
 	})
+	api("release-notes", false, func(map[string]json.RawMessage) (any, error) {
+		return map[string]any{"version": Version, "releases": releases, "development": development}, nil
+	})
 	api("state", false, func(body map[string]json.RawMessage) (any, error) {
-		state := buildState()
+		offset, _ := strconv.Atoi(str(body, "_offset"))
+		state := buildPageState(str(body, "_page"), offset, str(body, "_flowClient"))
 		state["clientIP"] = str(body, "_remoteIP")
 		if !Sim {
 			if receipt, err := readInstallReceipt(); err == nil {
@@ -334,6 +379,7 @@ func startWeb(srv *http.Server) error {
 	api("routeconfirm", true, func(body map[string]json.RawMessage) (any, error) {
 		return "Связь после изменения маршрутов подтверждена", confirmRouteChangeFrom(str(body, "id"), str(body, "_remoteIP"))
 	})
+	api("wg-client-config", true, func(b map[string]json.RawMessage) (any, error) { return wgMod.exportClient(str(b, "row")) })
 	api("olcrtc-client-config", true, func(b map[string]json.RawMessage) (any, error) {
 		if !olcVisible(inboundOlc) {
 			return nil, errNoModule
@@ -460,7 +506,5 @@ func startWeb(srv *http.Server) error {
 		}
 		return "Имитация: состояние изменено", nil
 	})
-	Log("INFO", "веб-интерфейс: http://%s/", srv.Addr)
-	srv.Handler = mux
-	return srv.ListenAndServe()
+	return mux
 }

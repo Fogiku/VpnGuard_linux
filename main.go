@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -183,6 +185,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	loadAIHistory()
 	initTelemetry()
 	initDNS()
 	Log("INFO", "VpnGuard %s запущен (имитация: %v, данные: %s)", Version, Sim, DataDir)
@@ -205,14 +208,36 @@ func main() {
 	if Sim {
 		fmt.Printf("VpnGuard %s — режим имитации. Откройте в браузере: http://%s/\n", Version, addr)
 	}
-	srv := &http.Server{Addr: addr}
-	webDone := make(chan error, 1)
-	go func() { webDone <- startWeb(srv) }()
+	httpsAddr, cert, key := os.Getenv("VPNGUARD_HTTPS_LISTEN"), os.Getenv("VPNGUARD_TLS_CERT"), os.Getenv("VPNGUARD_TLS_KEY")
+	if (httpsAddr != "" || cert != "" || key != "") && (httpsAddr == "" || cert == "" || key == "") {
+		fmt.Fprintln(os.Stderr, "для HTTPS укажите адрес, сертификат и ключ")
+		os.Exit(2)
+	}
+	handler := webHandler(addr)
+	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	webDone := make(chan error, 2)
+	var secure *http.Server
+	if httpsAddr != "" {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			fmt.Fprintln(os.Stderr, "при включении HTTPS задайте --listen на loopback для локальных инструментов")
+			os.Exit(2)
+		}
+		secure = &http.Server{Addr: httpsAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+		go func() { webDone <- secure.ListenAndServeTLS(cert, key) }()
+	}
+	go func() { webDone <- srv.ListenAndServe() }()
+	closeWeb := func(ctx context.Context) error {
+		if secure == nil {
+			return srv.Shutdown(ctx)
+		}
+		return errors.Join(srv.Shutdown(ctx), secure.Shutdown(ctx))
+	}
 	select {
 	case <-ctx.Done():
 		deadline, stop := context.WithTimeout(context.Background(), 30*time.Second)
 		defer stop()
-		if err := shutdownGateway(deadline, srv.Shutdown, mod("zapret").(*zapret2).drainProbe, func() error { return telemetry.flush(time.Now().Unix()) }); err != nil {
+		if err := shutdownGateway(deadline, closeWeb, mod("zapret").(*zapret2).drainProbe, func() error { return telemetry.flush(time.Now().Unix()) }); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

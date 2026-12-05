@@ -181,6 +181,7 @@ func (m *inet) Checks() []Check {
 
 type direct struct{ base }
 
+func (*direct) NoPage() bool    { return true }
 func (m *direct) ID() string    { return "direct" }
 func (m *direct) Name() string  { return "Напрямую" }
 func (m *direct) Color() string { return "#9fb3c8" }
@@ -198,6 +199,7 @@ func (m *direct) Exit() *Exit { return &Exit{Iface: wanIface(), Table: 0, Mark: 
 
 type block struct{ base }
 
+func (*block) NoPage() bool    { return true }
 func (m *block) ID() string    { return "block" }
 func (m *block) Name() string  { return "Заблокировать" }
 func (m *block) Color() string { return "#ff4d5e" }

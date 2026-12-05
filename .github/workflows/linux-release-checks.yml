@@ -18,7 +18,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test ./...
+      - run: go test -race ./...
+      - name: Measure dashboard response size and allocations
+        run: go test -run '^$' -bench '^BenchmarkPageState$' -benchmem -benchtime=100x .
       - name: Replay stage 0 regression baseline
         run: python3 deploy/replay_stage0.py > "$RUNNER_TEMP/stage0.json"
       - uses: actions/upload-artifact@v4

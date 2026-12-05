@@ -39,13 +39,15 @@ class GuardTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.data = self.root / 'data'
         self.data.mkdir()
+        units = self.root / 'units'
+        units.mkdir()
         self.binary = self.root / 'vpnguard'
         self.binary.write_text('previous')
         self.candidate = self.root / 'candidate'
         self.candidate.write_text('candidate')
         for name in ['config.json', 'routes.json']:
             (self.data / name).write_text('{}')
-        for attr, value in [('BASE', self.root / 'updates'), ('DATA', self.data), ('BINARY', self.binary)]:
+        for attr, value in [('BASE', self.root / 'updates'), ('DATA', self.data), ('BINARY', self.binary), ('UNIT_DIR', units), ('WG_DIR', self.root / 'wg')]:
             p = patch.object(guard, attr, value)
             p.start()
             self.addCleanup(p.stop)
@@ -67,6 +69,64 @@ class GuardTests(unittest.TestCase):
             guard.prepare(str(self.candidate), '1.0', guard.hashlib.sha256(self.candidate.read_bytes()).hexdigest(), settings)
         directory = next(guard.BASE.glob('*/job.json')).parent
         return directory, json.loads((directory / 'job.json').read_text())
+
+    def test_preflight_sees_saved_routes_and_accepts_defaults(self):
+        def command(*args, **kwargs):
+            if '--check-network-settings' in args:
+                self.assertEqual((Path(args[-1]) / 'routes.json').read_text(), 'custom')
+            return self.command(*args, **kwargs)
+        (self.data / 'routes.json').write_text('custom')
+        directory, job = self.prepare(command=command)
+        self.assertIn('recover ' + str(directory), (guard.UNIT_DIR / guard.boot_unit(directory)).read_text())
+        self.assertTrue((self.data / 'release-pending.json').exists())
+        with patch.object(guard, 'run', self.command), patch.object(guard, 'restore_network'):
+            guard.rollback(directory, job)
+        self.assertFalse((self.data / 'release-pending.json').exists())
+        (self.data / 'routes.json').unlink()
+        with patch.object(guard, 'run', self.command), patch.object(guard, 'identity', return_value={}), patch.object(guard, 'snapshot', return_value={}):
+            guard.prepare(str(self.candidate), '1.0', guard.hashlib.sha256(self.candidate.read_bytes()).hexdigest())
+        latest = sorted(guard.BASE.glob('*/job.json'))[-1]
+        self.assertFalse((latest.parent / 'validation' / 'routes.json').exists())
+        (self.data / 'routes.json').write_text('candidate routes')
+        with patch.object(guard, 'run', self.command), patch.object(guard, 'restore_network'):
+            guard.rollback(latest.parent, json.loads(latest.read_text()))
+        self.assertFalse((self.data / 'routes.json').exists())
+
+    def test_release_restores_wg_generation_and_rejects_pending_wg(self):
+        pending = self.data / 'wg-pending.json'
+        pending.write_text('{}')
+        with self.assertRaisesRegex(RuntimeError, 'unfinished operation'):
+            self.prepare()
+        pending.unlink()
+        (self.data / 'wg.json').write_text('previous peers')
+        guard.WG_DIR.mkdir()
+        (guard.WG_DIR / 'wg_server.conf').write_text('previous conf')
+        directory, job = self.prepare()
+        (self.data / 'wg.json').write_text('new peers')
+        (guard.WG_DIR / 'wg_server.conf').write_text('new conf')
+        with patch.object(guard, 'run', self.command), patch.object(guard, 'restore_network'):
+            guard.rollback(directory, job)
+        self.assertEqual((self.data / 'wg.json').read_text(), 'previous peers')
+        self.assertEqual((guard.WG_DIR / 'wg_server.conf').read_text(), 'previous conf')
+
+    def test_identity_uses_configured_gateway_topology(self):
+        (self.data / 'config.json').write_text(json.dumps({'wg.iface': 'wg-lab', 'awg.active': 'lab'}))
+        status = {'connected': True, 'interface': 'mdz0'}
+        def run(*args, **kwargs):
+            if args[:2] == ('systemctl', 'is-active'):
+                return 'active' if args[2] in ('wg-quick@wg-lab', 'awg-quick@lab', 'meduzavpnd') else 'inactive'
+            if args[:3] == ('wg', 'show', 'wg-lab'):
+                return 'example-peer'
+            if args[:2] == ('meduzavpn', 'status'):
+                return json.dumps(status)
+            self.fail(f'unexpected dependency {args[0]}')
+        with patch.object(guard, 'run', run):
+            before = guard.identity()
+            self.assertEqual(before['interfaces'], ['mdz0', 'lab'])
+            self.assertIn('wg-quick@wg-lab', before['units'])
+            self.assertIn('peers', before)
+            status.update(connected=False, state='connected')
+            self.assertEqual(guard.identity()['interfaces'], ['lab'])
 
     def test_prepare_from_noexec_volume(self):
         volume = Path(os.environ.get('VPNGUARD_NOEXEC_DIR', '/dev/shm'))

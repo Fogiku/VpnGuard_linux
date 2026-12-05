@@ -21,6 +21,16 @@ import (
 	"time"
 )
 
+type routeApplyStatus struct {
+	Text        string
+	CanRollback bool
+}
+
+var routeApplyView atomic.Pointer[routeApplyStatus]
+
+func init()              { routeApplyView.Store(&routeApplyStatus{}) }
+func publishRouteApply() { routeApplyView.Store(&routeApplyStatus{applyInfo, previousState != nil}) }
+
 type Rule struct {
 	ID     string `json:"id"`
 	Title  string `json:"title"`
@@ -172,12 +182,17 @@ func matchText(r Rule) string {
 }
 func validateRoutes(r *Routes) error {
 	names := map[string]bool{}
+	ids := map[string]bool{}
 	for _, p := range r.Profiles {
 		n := strings.ToLower(strings.TrimSpace(p.Name))
 		if n == "" || names[n] {
 			return errors.New("названия профилей должны быть непустыми и разными")
 		}
 		names[n] = true
+		if strings.TrimSpace(p.ID) == "" || ids[p.ID] {
+			return errors.New("идентификатор профиля пуст или повторяется")
+		}
+		ids[p.ID] = true
 		if len(p.Rules) == 0 || !p.Rules[len(p.Rules)-1].Last {
 			return errors.New("профиль «" + p.Name + "»: последним должно быть правило «Всё остальное»")
 		}
@@ -199,6 +214,11 @@ func validateRoutes(r *Routes) error {
 	for _, p := range r.Profiles {
 		if err := check("профиль «"+p.Name+"»", p.Rules); err != nil {
 			return err
+		}
+	}
+	for ip, id := range r.Clients {
+		if !ids[id] {
+			return fmt.Errorf("клиент %s: неизвестный профиль %q", ip, id)
 		}
 	}
 	for ip, rules := range r.Overrides {
@@ -254,8 +274,10 @@ func zapretCounterChain(match, incoming string) string {
 
 func compileRoutes(reg routeRegistry) compiledRoutes {
 	rtMu.Lock()
-	defer rtMu.Unlock()
-	return compileRouteModel(reg, rt, wgMod.Clients())
+	model := rt // Writers publish a replacement model under applyMu.
+	clients := wgMod.Clients()
+	rtMu.Unlock()
+	return compileRouteModel(reg, model, clients)
 }
 
 func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) compiledRoutes {
@@ -606,7 +628,10 @@ func startRoutes() {
 		if ev == "exit.changed" || ev == "routes.changed" {
 			if ev == "exit.changed" {
 				if m := mod(data); m != nil && m.Exit() != nil {
-					eff, _, why := resolveExit(data, rt.Policy)
+					rtMu.Lock()
+					policy := rt.Policy
+					rtMu.Unlock()
+					eff, _, why := resolveExit(data, policy)
 					if why != "" {
 						wasDown.Store(data, true)
 						Decide("WARN", "Маршруты: %s", why)

@@ -140,6 +140,9 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 		return err
 	}
 	defer unlock()
+	if err = requireNoRelease(); err != nil {
+		return err
+	}
 	if hasRoutePending() {
 		return errRoutePending
 	}

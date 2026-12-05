@@ -229,6 +229,7 @@ func restoreRouteConfiguration(c *routeChange) error {
 }
 
 func finishRouteChange(c *routeChange, status string) error {
+	defer publishRouteApply()
 	if c == nil || c.Before == nil {
 		return nil
 	}
@@ -286,11 +287,15 @@ func recoverSimRouteTimeout(directory, id string) {
 
 // applyMu сериализует модель, flock — агента и отдельный процесс восстановления.
 func routeOperation(reason string, awaitAck, keepLast bool, fn func() error) error {
+	defer publishRouteApply()
 	unlock, err := lockRouteFiles()
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if err := requireNoRelease(); err != nil {
+		return err
+	}
 	if err := requireNoWGJournal(); err != nil {
 		return err
 	}

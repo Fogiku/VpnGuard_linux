@@ -4,7 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/vpnguard --listen 0.0.0.0:8765
+EnvironmentFile=-/etc/vpnguard/web.env
+ExecStart=/usr/local/bin/vpnguard --listen 127.0.0.1:8765
 Restart=always
 RestartSec=5
 
