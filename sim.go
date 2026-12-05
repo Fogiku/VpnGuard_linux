@@ -418,6 +418,8 @@ func (s *simSys) Run(_ time.Duration, stdin, name string, a ...string) (string, 
 		}
 	case "wg":
 		switch arg(0) {
+		case "showconf":
+			return "[Interface]\n" + s.files["/etc/wireguard/"+arg(1)+".conf"], 0
 		case "genkey", "genpsk":
 			return simKey() + "\n", 0
 		case "pubkey":

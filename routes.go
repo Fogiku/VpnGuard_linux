@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -70,19 +73,33 @@ func defaultRoutes() Routes {
 		Clients: map[string]string{}, Overrides: map[string][]Rule{},
 		Policy: map[string]ExitPolicy{"meduza": {"awg", "block"}, "awg": {"meduza", "block"}, "zapret": {"meduza", "block"}}}
 }
-func loadRoutes() {
-	if !loadJSON("routes.json", &rt) || len(rt.Profiles) == 0 {
-		rt = defaultRoutes()
+func loadRoutes() error {
+	var next Routes
+	raw, err := os.ReadFile(filepath.Join(DataDir, "routes.json"))
+	switch {
+	case os.IsNotExist(err):
+		next = defaultRoutes()
+	case err != nil:
+		return err
+	default:
+		if err := json.Unmarshal(raw, &next); err != nil {
+			return fmt.Errorf("routes.json: %w", err)
+		}
+		if err := validateRoutes(&next); err != nil {
+			return fmt.Errorf("routes.json: %w", err)
+		}
 	}
-	if rt.Clients == nil {
-		rt.Clients = map[string]string{}
+	if next.Clients == nil {
+		next.Clients = map[string]string{}
 	}
-	if rt.Overrides == nil {
-		rt.Overrides = map[string][]Rule{}
+	if next.Overrides == nil {
+		next.Overrides = map[string][]Rule{}
 	}
-	if rt.Policy == nil {
-		rt.Policy = map[string]ExitPolicy{}
+	if next.Policy == nil {
+		next.Policy = map[string]ExitPolicy{}
 	}
+	rt = next
+	return nil
 }
 
 // resolveExit — куда на самом деле пойдёт трафик правила: сам выход, его резерв или действие «если всё упало».
@@ -446,7 +463,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	script := b.String()
 	// The empty chain travels with the atomic table replacement and with rollback snapshots.
 	encoded, _ := json.Marshal([]any{script, plan.beforeNFT, plan.afterNFT})
-	marker := fmt.Sprintf("  chain vg_policy_%x { }\n", sha256.Sum256(encoded))
+	owners := make(map[string]string, len(clients))
+	for _, c := range clients {
+		owners[c.Pub] = c.IP
+	}
+	marker := fmt.Sprintf("  chain vg_policy_%x { }\n  chain %s { }\n", sha256.Sum256(encoded), wgOwnerChain(owners))
 	plan.nft = strings.Replace(script, "table inet vpnguard {\n", "table inet vpnguard {\n"+marker, 1)
 	return plan
 }
@@ -541,6 +562,10 @@ func RollbackFrom(requester string) error {
 		if err != nil {
 			return errors.New("предыдущего набора правил нет")
 		}
+		owners := wgMod.peerAddresses()
+		if last.PeerOwners == nil || !maps.Equal(last.PeerOwners, owners) || !snapshotMatchesPeers(last.Before, owners) {
+			return errors.New("состав клиентов WG изменился или не записан в снимке; этот откат недоступен")
+		}
 		if _, err := ensureRouteJournal(); err != nil {
 			return err
 		}
@@ -574,7 +599,6 @@ func applySoon(reason string) {
 	applyTmr = time.AfterFunc(700*time.Millisecond, func() { _ = Apply(reason) })
 }
 func startRoutes() {
-	loadRoutes()
 	Subscribe(func(ev, data string) {
 		if routesStarting.Load() {
 			return
@@ -656,4 +680,15 @@ func routeFingerprint(r Routes) string {
 	}
 	b, _ = json.Marshal(copy)
 	return string(b)
+}
+
+func wgOwnerChain(owners map[string]string) string {
+	data, _ := json.Marshal(owners)
+	return fmt.Sprintf("vg_peers_%x", sha256.Sum256(data))
+}
+
+func snapshotMatchesPeers(s *routeSnapshot, owners map[string]string) bool {
+	// Older managed tables have no peer marker. They cannot establish
+	// which client owned an IP when the saved kernel policy was compiled.
+	return s.nft == "" || strings.Contains(s.nft, "chain "+wgOwnerChain(owners)+" ")
 }

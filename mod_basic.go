@@ -4,25 +4,42 @@ package main
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
-var wanCache string
+var wanCache struct {
+	sync.Mutex
+	iface string
+	until time.Time
+}
 
 func wanIface() string {
 	if w := cfg("net.wan", ""); w != "" {
 		return w
 	}
-	if wanCache == "" {
-		out, _ := run("ip", "route", "get", "1.1.1.1")
+	wanCache.Lock()
+	defer wanCache.Unlock()
+	if time.Now().Before(wanCache.until) {
+		return wanCache.iface
+	}
+	old := wanCache.iface
+	wanCache.iface = ""
+	out, code := run("ip", "route", "get", "1.1.1.1")
+	if code == 0 {
 		f := strings.Fields(out)
-		for i, x := range f {
-			if x == "dev" && i+1 < len(f) {
-				wanCache = f[i+1]
+		for i := 0; i+1 < len(f); i++ {
+			if f[i] == "dev" {
+				wanCache.iface = f[i+1]
+				break
 			}
 		}
 	}
-	return wanCache
+	wanCache.until = time.Now().Add(10 * time.Second)
+	if old != "" && old != wanCache.iface {
+		Emit("routes.changed", "wan")
+	}
+	return wanCache.iface
 }
 
 type inet struct {

@@ -121,7 +121,14 @@ func main() {
 			_, err = dnsSettings.plans(Sim)
 		}
 		if err == nil {
-			_, err = configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""))
+			var exits []*tunnelExit
+			exits, err = configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""))
+			if err == nil {
+				for _, exit := range exits {
+					Register(exit)
+				}
+				err = loadRoutes()
+			}
 		}
 		if err == nil {
 			err = validateWGExportDNS(cfg("wg.dns", "1.1.1.1"))
@@ -132,6 +139,10 @@ func main() {
 		}
 		fmt.Println("NETWORK_POLICY_OK")
 		return
+	}
+	if err := recoverWGOnStartup(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 	if err := recoverRoutesOnStartup(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -167,6 +178,10 @@ func main() {
 	}
 	for _, exit := range exits {
 		Register(exit)
+	}
+	if err := loadRoutes(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	initTelemetry()
 	initDNS()
@@ -237,7 +252,6 @@ func seedSim() {
 	if len(wgMod.d.Clients) > 0 {
 		return
 	}
-	loadRoutes()
 	for _, n := range []string{"Телефон", "Ноутбук", "Планшет", "Телевизор", "Приставка", "Рабочий ноутбук"} {
 		_, _ = wgMod.add(n)
 	}

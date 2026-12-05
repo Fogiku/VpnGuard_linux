@@ -19,6 +19,7 @@ const routeLastFile = "routes-last.json"
 var errRoutePending = errors.New("предыдущая смена маршрутов ещё ожидает подтверждения или восстановления")
 
 type routeChange struct {
+	PeerOwners    map[string]string  `json:"peerOwners"`
 	ID            string             `json:"id"`
 	Reason        string             `json:"reason"`
 	Status        string             `json:"status"`
@@ -144,6 +145,7 @@ func ensureRouteJournal() (*routeChange, error) {
 		}
 	}
 	cfgMu.Unlock()
+	c.PeerOwners = wgMod.peerAddresses()
 	c.Before = before
 	if err := persistRouteChange(c); err != nil {
 		return nil, err
@@ -289,6 +291,9 @@ func routeOperation(reason string, awaitAck, keepLast bool, fn func() error) err
 		return err
 	}
 	defer unlock()
+	if err := requireNoWGJournal(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(filepath.Join(DataDir, routePendingFile)); err == nil {
 		return errRoutePending
 	} else if !os.IsNotExist(err) {

@@ -29,10 +29,15 @@ func (d wgData) validate() error {
 	if !validKey(d.Priv) || !validKey(d.Pub) {
 		return errors.New("повреждены ключи WG-Server")
 	}
+	ips, pubs := map[string]bool{}, map[string]bool{}
 	for _, c := range d.Clients {
 		if c == nil || !validKey(c.Pub) {
 			return errors.New("повреждена запись клиента WG-Server")
 		}
+		if ips[c.IP] || pubs[c.Pub] {
+			return fmt.Errorf("повтор адреса или открытого ключа клиента WG-Server (%s)", c.IP)
+		}
+		ips[c.IP], pubs[c.Pub] = true, true
 	}
 	return nil
 }
@@ -86,7 +91,11 @@ func (m *wgServer) syncPeers() error {
 	if strings.TrimSpace(conf) == "" {
 		return errors.New("wg-quick strip вернул пустую конфигурацию")
 	}
-	if _, code = S.Run(20*time.Second, conf, "wg", "syncconf", m.iface(), "/dev/stdin"); code != 0 {
+	return m.syncConfig(conf)
+}
+
+func (m *wgServer) syncConfig(conf string) error {
+	if _, code := S.Run(20*time.Second, conf, "wg", "syncconf", m.iface(), "/dev/stdin"); code != 0 {
 		return fmt.Errorf("wg syncconf: код %d", code)
 	}
 	return nil
@@ -126,78 +135,85 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 	}
 	applyMu.Lock()
 	defer applyMu.Unlock()
+	unlock, err := lockRouteFiles()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if hasRoutePending() {
+		return errRoutePending
+	}
+	if err = requireNoWGJournal(); err != nil {
+		return err
+	}
 	rtMu.Lock()
 	oldRoutes := rt
 	nextRoutes, changeRoutes := wgPeerRoutes(rt, m.d, next)
 	rtMu.Unlock()
-	if changeRoutes && hasRoutePending() {
-		return errRoutePending
+	before := wgBefore{Version: 1, Interface: m.iface(), Restart: restart, Settings: map[string]string{}}
+	if changeRoutes {
+		before.Routes = &oldRoutes
 	}
-	path := m.confPath()
-	oldConf, readErr := S.ReadFile(path)
-	if readErr != nil && !os.IsNotExist(readErr) {
-		return readErr
-	}
-	oldSettings := map[string]string{}
 	for k := range settings {
-		oldSettings[k] = cfg(k, "\x00")
+		before.Settings[k] = cfg(k, "\x00")
 	}
-	if err = writeWGSettings(settings); err != nil {
+	before.State, err = os.ReadFile(filepath.Join(DataDir, "wg.json"))
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, writeWGSettings(oldSettings))
-		}
-	}()
-	if changeRoutes {
-		if err = saveJSON("routes.json", nextRoutes); err != nil {
-			return err
-		}
-		defer func() {
-			if err != nil {
-				err = errors.Join(err, saveJSON("routes.json", oldRoutes))
-			}
-		}()
+	oldConf, readErr := S.ReadFile(m.confPath())
+	if readErr == nil {
+		before.Conf = &oldConf
+	} else if !os.IsNotExist(readErr) {
+		return readErr
 	}
 	status, code := run("systemctl", "is-active", m.unit())
-	wasActive := code == 0
-	if !wasActive && code != 3 && code != 4 {
+	before.Active = code == 0
+	if !before.Active && code != 3 && code != 4 {
 		return fmt.Errorf("проверка службы WG-Server: %s (код %d)", status, code)
 	}
-	attempted := false
+	if before.Active && before.Conf == nil {
+		live, code := run("wg", "showconf", m.iface())
+		if code != 0 || strings.TrimSpace(live) == "" {
+			return errors.New("не удалось сохранить конфигурацию активного интерфейса WG")
+		}
+		before.LiveConfig = &live
+	}
+	if err = saveJSON(wgPendingFile, &before); err != nil {
+		return err
+	}
+	if err = syncRouteDirectory(); err != nil {
+		return err
+	}
+	var wrote wgWrites
 	defer func() {
 		if err == nil {
 			return
 		}
-		var undo error
-		if readErr == nil {
-			undo = S.WriteFile(path, oldConf, 0600)
-		} else {
-			undo = S.Remove(path)
-			if os.IsNotExist(undo) {
-				undo = nil
-			}
-		}
-		if undo == nil && attempted {
-			switch {
-			case restart && !wasActive:
-				undo = wgService("stop", m.unit())
-			case restart:
-				undo = wgService("restart", m.unit())
-			case readErr == nil:
-				undo = m.syncPeers()
-			}
-		}
-		if undo != nil {
+		if undo := before.restore(m, wrote); undo != nil {
 			err = errors.Join(err, fmt.Errorf("откат WG-Server: %w", undo))
+			return
+		}
+		if e := requireNoWGJournal(); e != nil {
+			err = errors.Join(err, clearWGJournal())
 		}
 	}()
-	if err = S.WriteFile(path, m.confData(next, false), 0600); err != nil {
-		return fmt.Errorf("запись %s: %w", path, err)
+	if err = writeWGSettings(settings); err != nil {
+		return err
 	}
-	if restart || wasActive {
-		attempted = true
+	wrote.settings = len(settings) > 0
+	if changeRoutes {
+		if err = saveJSON("routes.json", nextRoutes); err != nil {
+			return err
+		}
+		wrote.routes = true
+	}
+	wrote.conf = true
+	if err = writeWGConf(m.confPath(), m.confData(next, false)); err != nil {
+		return fmt.Errorf("запись %s: %w", m.confPath(), err)
+	}
+	if restart || before.Active {
+		wrote.service = true
 		if restart {
 			err = wgService("restart", m.unit())
 		} else {
@@ -209,6 +225,13 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 	}
 	if err = saveJSON("wg.json", next); err != nil {
 		return fmt.Errorf("сохранение wg.json: %w", err)
+	}
+	wrote.state = true
+	if err = syncRouteDirectory(); err != nil {
+		return err
+	}
+	if err = clearWGJournal(); err != nil {
+		return err
 	}
 	rtMu.Lock()
 	if changeRoutes {

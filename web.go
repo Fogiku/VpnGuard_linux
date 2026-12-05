@@ -399,13 +399,6 @@ func startWeb(srv *http.Server) error {
 		if m == nil {
 			return nil, errNoModule
 		}
-		if m.ID() == "wg" {
-			applyMu.Lock()
-			defer applyMu.Unlock()
-			if hasRoutePending() {
-				return nil, errRoutePending
-			}
-		}
 		args := map[string]string{}
 		_ = json.Unmarshal(b["args"], &args)
 		msg, err := m.Do(str(b, "action"), args)
@@ -418,13 +411,6 @@ func startWeb(srv *http.Server) error {
 		m := mod(str(b, "module"))
 		if m == nil {
 			return nil, errNoModule
-		}
-		if m.ID() == "wg" {
-			applyMu.Lock()
-			defer applyMu.Unlock()
-			if hasRoutePending() {
-				return nil, errRoutePending
-			}
 		}
 		key := str(b, "key")
 		for _, f := range m.Fields() { // менять можно только поля, которые модуль сам объявил

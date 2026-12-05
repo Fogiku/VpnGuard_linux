@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const Version = "1.9.125"
+const Version = "1.9.126"
 
 var (
 	DataDir string
@@ -107,7 +107,10 @@ func delCfg(key string) error {
 	return nil
 }
 func saveFile(name string, b []byte) error {
-	p := filepath.Join(DataDir, name)
+	return savePrivateFile(filepath.Join(DataDir, name), b)
+}
+
+func savePrivateFile(p string, b []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".*.tmp")
 	if err != nil {
 		return err

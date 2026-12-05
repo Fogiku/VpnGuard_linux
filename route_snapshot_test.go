@@ -40,7 +40,7 @@ func (s *transactionSys) Run(d time.Duration, in, name string, args ...string) (
 	case "nft list tables":
 		return "table inet vpnguard\n", 0
 	case "nft list table inet vpnguard":
-		return "table inet vpnguard { chain original {} }\n", 0
+		return "table inet vpnguard { chain original {} chain " + wgOwnerChain(wgMod.peerAddresses()) + " {} }\n", 0
 	case "ip -4 -N -o rule show":
 		return "1101: from all fwmark 0x11 lookup 101\n28814: from all fwmark 0x4d555052 lookup 52807\n", 0
 	case "ip -4 -N -o route show table all":

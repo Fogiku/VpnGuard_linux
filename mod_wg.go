@@ -728,6 +728,14 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 		Decide("INFO", "WG-Server: создан клиент %s (%s)", n.Name, n.IP)
 		return "Клиент " + n.Name + " создан (" + n.IP + "), QR и конфигурация — ниже", nil
 	case "restart":
+		applyMu.Lock()
+		defer applyMu.Unlock()
+		if hasRoutePending() {
+			return "", errRoutePending
+		}
+		if err := requireNoWGJournal(); err != nil {
+			return "", err
+		}
 		if err := wgService("restart", m.unit()); err != nil {
 			return "", err
 		}
