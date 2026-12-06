@@ -99,13 +99,13 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 				}
 			}
 		}
-		hasExit := m.Exit() != nil
+		exit := m.Exit()
 		mods = append(mods, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "status": st, "fields": fields,
-			"actions": acts, "tables": tables, "exit": hasExit, "metrics": metrics, "page": visible, "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
-		if hasExit {
+			"actions": acts, "tables": tables, "exit": exit != nil, "metrics": metrics, "page": visible, "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
+		if exit != nil {
 			available[m.ID()] = egressStatus{name: m.Name(), up: st.Up}
 			exits = append(exits, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "up": st.Up, "level": st.Level, "state": st.State,
-				"why": st.Why, "policy": m.ID() != "direct" && m.ID() != "block"})
+				"why": st.Why, "policy": m.ID() != "direct" && m.ID() != "block", "tcpOnly": exit.TCPOnly})
 		}
 	}
 	info := routeApplyView.Load()

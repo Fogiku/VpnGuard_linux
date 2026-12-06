@@ -314,6 +314,15 @@ func TestOlcRTCExit(t *testing.T) {
 	if !strings.Contains(appliedIP, `"default","dev","olc0"`) || !strings.Contains(applied, "meta l4proto != tcp counter drop") {
 		t.Fatal(applied, appliedIP)
 	}
+	page := buildPageState("routes", 0, "")
+	choices := page["routes"].(map[string]any)["exits"].([]map[string]any)
+	limits := make(map[string]any)
+	for _, choice := range choices {
+		limits[choice["id"].(string)] = choice["tcpOnly"]
+	}
+	if limits[exit.ID()] != true || limits["direct"] != false {
+		t.Fatalf("incorrect TCP-only flags in route choices: %v", limits)
+	}
 	for _, target := range currentQualityTargets() {
 		if target.Iface == "olc0" {
 			t.Fatal("scheduled ICMP over TCP proxy")
