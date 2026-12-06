@@ -201,18 +201,18 @@ const maxQualityProbes = 6
 
 // Bound the number of external probes in one cycle. When many tunnels
 // register, advance the window instead of starving the tail of the registry.
-func qualityProbeBatch(targets []qualityTarget) []qualityTarget {
-	if len(targets) <= maxQualityProbes {
+func qualityProbeBatch(targets []qualityTarget, limit int) []qualityTarget {
+	if len(targets) <= limit {
 		return targets
 	}
 	networkTelemetry.Lock()
 	defer networkTelemetry.Unlock()
 	start := networkTelemetry.qualityCursor % len(targets)
-	batch := make([]qualityTarget, 0, maxQualityProbes)
-	for i := 0; i < maxQualityProbes; i++ {
+	batch := make([]qualityTarget, 0, limit)
+	for i := 0; i < limit; i++ {
 		batch = append(batch, targets[(start+i)%len(targets)])
 	}
-	networkTelemetry.qualityCursor = (start + maxQualityProbes) % len(targets)
+	networkTelemetry.qualityCursor = (start + limit) % len(targets)
 	return batch
 }
 
@@ -244,6 +244,14 @@ func updateQualityRounds(fresh []qualityResult, configured []qualityTarget, targ
 	}
 }
 
+func qualityProbeBudget(ram *byteUsage) int {
+	if ram != nil && ram.Total >= ram.Used &&
+		min(ram.Total/20, 128<<20) > ram.Total-ram.Used {
+		return 2
+	}
+	return maxQualityProbes
+}
+
 func collectQuality() {
 	if routesStarting.Load() {
 		return
@@ -259,7 +267,12 @@ func collectQuality() {
 		return
 	}
 	ip := cfg("net.qualityIP", "1.1.1.1")
-	targets := qualityProbeBatch(currentQualityTargets())
+	budget := maxQualityProbes
+	if !Sim {
+		meminfo, _ := S.ReadFile("/proc/meminfo")
+		budget = qualityProbeBudget(memoryUsage(meminfo))
+	}
+	targets := qualityProbeBatch(currentQualityTargets(), budget)
 	var results []qualityResult
 	for _, target := range targets {
 		r := qualityResult{}

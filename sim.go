@@ -164,6 +164,12 @@ func (s *simSys) Run(_ time.Duration, stdin, name string, a ...string) (string, 
 	switch name {
 	case "systemctl":
 		u := arg(1)
+		if u == "--no-block" {
+			u = arg(2)
+		}
+		if strings.HasPrefix(u, "wg-quick@") {
+			u = strings.TrimSuffix(u, ".service")
+		}
 		switch arg(0) {
 		case "enable", "disable":
 			if u == "--now" {

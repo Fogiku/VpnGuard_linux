@@ -3,10 +3,43 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestWGBootGuardDefersPendingRelease(t *testing.T) {
+	setup(t)
+	oldIface := wgGuardInterface
+	wgGuardInterface = ""
+	t.Cleanup(func() { wgGuardInterface = oldIface })
+	marker := filepath.Join(DataDir, releasePendingFile)
+	if err := os.WriteFile(marker, []byte(`{"job":"pending"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const iface = "vgwg0"
+	installs := 0
+	installer := func(got string) error {
+		if got != iface {
+			t.Fatalf("installed guard for %q, want %q", got, iface)
+		}
+		installs++
+		wgGuardInterface = got
+		return nil
+	}
+	if deferred, err := prepareWGBootGuard(iface, installer); err != nil || !deferred || installs != 0 {
+		t.Fatalf("pending update: deferred=%t, installs=%d, error=%v", deferred, installs, err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if deferred, err := prepareWGBootGuard(iface, installer); err != nil || deferred || installs != 1 {
+			t.Fatalf("confirmed update: deferred=%t, installs=%d, error=%v", deferred, installs, err)
+		}
+	}
+}
 
 func TestWireGuardExportCapturesIPv6(t *testing.T) {
 	setup(t)

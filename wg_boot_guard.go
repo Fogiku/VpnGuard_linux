@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -51,10 +52,60 @@ func markWGBootGuardReady() error {
 	return nil
 }
 
-func installWGBootGuard(iface string) error {
-	if _, real := S.(realSys); !real {
-		return nil
+// Leave the kernel and boot files owned by the previous release untouched
+// until the guarded updater has committed the new binary.
+func prepareWGBootGuard(iface string, install func(string) error) (deferred bool, err error) {
+	applyMu.Lock()
+	defer applyMu.Unlock()
+	unlock, err := lockRouteFiles()
+	if err != nil {
+		return false, err
 	}
+	defer unlock()
+	if _, err = os.Stat(filepath.Join(DataDir, releasePendingFile)); err == nil {
+		return true, nil
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	if wgGuardInterface != iface {
+		err = install(iface)
+	} else {
+		err = nil
+	}
+	return false, err
+}
+
+func finishDeferredWGBootGuard(ctx context.Context, iface string) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	var lastError string
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if routesStarting.Load() {
+			continue
+		}
+		deferred, err := prepareWGBootGuard(iface, installWGBootGuard)
+		if deferred {
+			continue
+		}
+		if err == nil {
+			err = Apply("обновление VpnGuard подтверждено")
+		}
+		if err == nil {
+			return
+		}
+		if lastError != err.Error() {
+			Log("ERROR", "Защита WG-Server после подтверждения обновления: %v", err)
+			lastError = err.Error()
+		}
+	}
+}
+
+func installWGBootGuard(iface string) error {
 	rules, err := wgBootGuardRules(iface)
 	if err != nil {
 		return err

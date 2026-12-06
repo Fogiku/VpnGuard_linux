@@ -144,6 +144,9 @@ func main() {
 			err = validateDNSBinding(cfg("dns.egress", ""), cfg("dns.upstream", "127.0.0.53:53"))
 		}
 		if err == nil {
+			_, err = parseColdWireGuard(cfg(coldWireGuardKey, ""), cfg("vpn.extraWireGuard", ""))
+		}
+		if err == nil {
 			_, err = decodeSecureDNS(cfg("dns.secureResolvers", ""))
 		}
 		if err == nil {
@@ -156,8 +159,11 @@ func main() {
 		fmt.Println("NETWORK_POLICY_OK")
 		return
 	}
-	if *imp == "" {
-		if err := installWGBootGuard(wgMod.iface()); err != nil {
+	var deferWGGuard bool
+	if *imp == "" && !Sim {
+		var err error
+		deferWGGuard, err = prepareWGBootGuard(wgMod.iface(), installWGBootGuard)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -215,6 +221,10 @@ func main() {
 	routeAgentRunning = true
 	startRoutes()
 	modulePollsDone := startModules(ctx)
+	startEgressStandby(ctx)
+	if deferWGGuard {
+		go finishDeferredWGBootGuard(ctx, wgMod.iface())
+	}
 	startDiag()
 	if Sim {
 		fmt.Printf("VpnGuard %s — режим имитации. Откройте в браузере: http://%s/\n", Version, addr)

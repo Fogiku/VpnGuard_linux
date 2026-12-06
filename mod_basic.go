@@ -81,6 +81,7 @@ func (m *inet) Tick() {
 func (m *inet) Fields() []Field {
 	fields := []Field{fb("modules.olc", "Включить olcRTC", "bool", "false", "Показывает модуль и сохранённые профили. Службы устройств запускаются отдельно."), fb("net.wan", "Интерфейс провайдера", "text", "", "Пусто — определять автоматически"),
 		fb("vpn.extraWireGuard", "Дополнительные выходы WireGuard", "text", "", "Имена настроенных исходящих интерфейсов через запятую. Список вступает в силу после перезапуска VpnGuard."),
+		fb(coldWireGuardKey, "Холодные резервы WireGuard", "text", "", "Уже настроенные дополнительные интерфейсы через запятую. Агент запрашивает запуск wg-quick при отказе маршрута. Требуется Table = off."),
 		fb("vpn.externalTUN", "Внешние TUN-выходы", "text", "", "Имена уже управляемых внешней службой TUN-интерфейсов. VpnGuard не запускает эту службу. Список применяется после перезапуска агента."),
 
 		fb("vpn.probeUrl", "Адрес для проверки туннелей", "text", "https://1.1.1.1", ""),
@@ -107,6 +108,15 @@ func (m *inet) Set(key, value string) error {
 		}
 		return setCfg(key, value)
 	}
+	if key == coldWireGuardKey {
+		m.tk.Lock()
+		defer m.tk.Unlock()
+		names, err := parseColdWireGuard(value, cfg("vpn.extraWireGuard", ""))
+		if err != nil {
+			return err
+		}
+		return setCfg(key, strings.Join(names, ","))
+	}
 	if key == "vpn.extraWireGuard" || key == "vpn.olcRTC" || key == "vpn.externalTUN" {
 		m.tk.Lock()
 		defer m.tk.Unlock()
@@ -116,6 +126,9 @@ func (m *inet) Set(key, value string) error {
 			"vpn.externalTUN":    cfg("vpn.externalTUN", ""),
 		}
 		values[key] = value
+		if _, err := parseColdWireGuard(cfg(coldWireGuardKey, ""), values["vpn.extraWireGuard"]); err != nil {
+			return err
+		}
 		exits, err := configuredTunnelExits(values["vpn.extraWireGuard"], values["vpn.olcRTC"], values["vpn.externalTUN"])
 		if err != nil {
 			return err

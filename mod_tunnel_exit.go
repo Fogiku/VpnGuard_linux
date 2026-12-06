@@ -5,14 +5,16 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // The tunnel is managed by the administrator. VpnGuard only monitors it and routes clients.
 type tunnelExit struct {
 	base
-	iface       string
-	olcRTC      bool
-	externalTUN bool
+	iface         string
+	olcRTC        bool
+	externalTUN   bool
+	standbyActive atomic.Bool
 }
 
 var extraIfaceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$`)
@@ -42,13 +44,19 @@ func (m *tunnelExit) Ready() bool   { return m.Status().Up }
 func (m *tunnelExit) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
-	if m.iface == wgMod.iface() || m.iface == wanIface() || m.iface == cfg("awg.active", "awg0") {
+	if m.interfaceConflict() {
 		m.setSt(2, false, "Конфликт интерфейса", "Интерфейс уже используется основным модулем шлюза")
 		return
 	}
-	if mdz := mod("meduza"); mdz != nil && mdz.Exit().Iface == m.iface {
-		m.setSt(2, false, "Конфликт интерфейса", "Интерфейс уже используется MeduzaVPN")
-		return
+	if m.standbyManaged() {
+		state, _ := run("systemctl", "is-active", "wg-quick@"+m.iface+".service")
+		state = strings.TrimSpace(state)
+		up := state == "active" || state == "activating"
+		m.standbyActive.Store(up)
+		if !up {
+			m.setSt(1, false, "Холодный резерв", "Запуск разрешён при отказе основного и готовых резервов")
+			return
+		}
 	}
 	if m.olcRTC || m.externalTUN {
 		raw, err := S.ReadFile("/sys/class/net/" + m.iface + "/tun_flags")
@@ -75,6 +83,14 @@ func (m *tunnelExit) Tick() {
 		counters = append(counters, [2]string{"Принято через TUN", olcBytes(rx)}, [2]string{"Передано через TUN", olcBytes(tx)})
 	}
 	m.setSt(0, true, "Подключено", "", counters...)
+}
+
+func (m *tunnelExit) interfaceConflict() bool {
+	if m.iface == wgMod.iface() || m.iface == wanIface() || m.iface == cfg("awg.active", "awg0") {
+		return true
+	}
+	mdz := mod("meduza")
+	return mdz != nil && mdz.Exit() != nil && mdz.Exit().Iface == m.iface
 }
 
 func configuredTunnelExits(wireGuard, olcRTC, externalTUN string) ([]*tunnelExit, error) {

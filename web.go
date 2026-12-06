@@ -172,6 +172,13 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 				exit["recommendation"] = recommendation
 			}
 		}
+		if p := findEgress(id); p != nil {
+			standby := egressStandbyState(p, available[id].up)
+			if policy.Disabled {
+				standby = egressStandby{State: "disabled"}
+			}
+			exit["standby"] = standby
+		}
 		exit["reserve"] = policy.Reserve
 		exit["reserves"], exit["adaptive"], exit["disabled"] = policy.reserves(), policy.Adaptive, policy.Disabled
 		if policy.IfDown == "" {
@@ -460,6 +467,7 @@ func webHandler(addr string) http.Handler {
 	})
 	api("resource-processes", false, func(map[string]json.RawMessage) (any, error) { return processResources() })
 	api("resources", false, func(map[string]json.RawMessage) (any, error) { return gatewayResources(), nil })
+	api("egress/capabilities", false, func(map[string]json.RawMessage) (any, error) { return readEgressRegistry() })
 	api("egress/experience", false, func(map[string]json.RawMessage) (any, error) {
 		return map[string]any{"schemaVersion": 1, "providers": egressExperienceView()}, nil
 	})

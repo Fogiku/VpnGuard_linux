@@ -72,8 +72,11 @@ func cfgBool(key string, def bool) bool {
 	}
 	return v == "true" || v == "1"
 }
+
+const releasePendingFile = "release-pending.json"
+
 func requireNoRelease() error {
-	_, err := os.Stat(filepath.Join(DataDir, "release-pending.json"))
+	_, err := os.Stat(filepath.Join(DataDir, releasePendingFile))
 	if os.IsNotExist(err) {
 		return nil
 	}
