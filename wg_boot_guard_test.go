@@ -88,6 +88,8 @@ func TestWGBootGuardIsolatedKernel(t *testing.T) {
     iifname "vgwg0" meta mark set 0x14
   }
 }`)
+	ping("-4", "198.18.12.2", false)
+	load(wgBootGuardReadyRules("vgwg0"))
 	ping("-4", "198.18.12.2", true)
 	ping("-6", "2001:db8:12::2", false)
 }

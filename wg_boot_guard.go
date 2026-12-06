@@ -9,25 +9,46 @@ import (
 	"time"
 )
 
-// A separate nftables table also protects the boot interval when the IPv4
-// policy table does not exist. The policy classifier sets the packet mark in
-// prerouting, before this forward chain. IPv6 remains fail-closed.
+var wgGuardInterface string
+var wgGuardReady bool // written by the route transaction under applyMu
+
+func wgBootGuardTable(iface string) string {
+	return "vpnguard_boot_" + hex.EncodeToString([]byte(iface))
+}
+
+// The ready set starts empty in a cold kernel and survives a restart of
+// wg-quick in the same boot. Only a successful routing apply opens the set.
+// IPv6 is blocked independently of marks and readiness.
 func wgBootGuardRules(iface string) (string, error) {
 	if !extraIfaceName.MatchString(iface) || iface == "lo" {
 		return "", fmt.Errorf("некорректный интерфейс WG-Server %q", iface)
 	}
-	table := "vpnguard_boot_" + hex.EncodeToString([]byte(iface))
-	return fmt.Sprintf(`table inet %[1]s
-delete table inet %[1]s
-table inet %[1]s {
-  chain forward {
-    type filter hook forward priority 10; policy accept;
-    iifname %[2]q meta nfproto ipv6 counter drop
-    oifname %[2]q meta nfproto ipv6 counter drop
-    iifname %[2]q meta mark 0 counter drop
-  }
+	return fmt.Sprintf(`add table inet %[1]s
+add set inet %[1]s ready { type ifname; }
+add chain inet %[1]s forward { type filter hook forward priority 10; policy accept; }
+add chain inet %[1]s from_wg
+flush chain inet %[1]s forward
+flush chain inet %[1]s from_wg
+add rule inet %[1]s forward oifname %[2]q meta nfproto ipv6 counter drop
+add rule inet %[1]s forward iifname %[2]q jump from_wg
+add rule inet %[1]s from_wg iifname @ready meta nfproto ipv4 meta mark != 0 return
+add rule inet %[1]s from_wg counter drop
+`, wgBootGuardTable(iface), iface), nil
 }
-`, table, iface), nil
+
+func wgBootGuardReadyRules(iface string) string {
+	return fmt.Sprintf("flush set inet %[1]s ready\nadd element inet %[1]s ready { %[2]q }\n", wgBootGuardTable(iface), iface)
+}
+
+func markWGBootGuardReady() error {
+	if wgGuardInterface == "" || wgGuardReady {
+		return nil
+	}
+	if out, code := S.Run(20*time.Second, wgBootGuardReadyRules(wgGuardInterface), "nft", "-f", "-"); code != 0 {
+		return fmt.Errorf("не удалось открыть защиту WG-Server после настройки маршрутов: %s", strings.TrimSpace(out))
+	}
+	wgGuardReady = true
+	return nil
 }
 
 func installWGBootGuard(iface string) error {
@@ -74,5 +95,6 @@ func installWGBootGuard(iface string) error {
 	if out, code := run("systemctl", "daemon-reload"); code != 0 {
 		return fmt.Errorf("переинициализация systemd для защиты WG-Server: %s", strings.TrimSpace(out))
 	}
+	wgGuardInterface = iface
 	return nil
 }

@@ -656,6 +656,9 @@ func applyLocked(reason string) error {
 			}
 		}
 	}
+	if err := markWGBootGuardReady(); err != nil {
+		return err
+	}
 	appliedIP = string(ipBytes)
 	applied = script
 	previousState = before
