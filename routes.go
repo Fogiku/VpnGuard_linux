@@ -590,6 +590,9 @@ func Apply(reason string) error {
 	applyMu.Lock()
 	defer applyMu.Unlock()
 	err := routeOperation(reason, false, true, func() error { return applyLocked(reason) })
+	if err == nil {
+		err = markWGBootGuardReady()
+	}
 	if errors.Is(err, errRoutePending) {
 		routeApplyDeferred = true
 	} else if err != nil && !routesStarting.Load() {
@@ -655,9 +658,6 @@ func applyLocked(reason string) error {
 				return cause
 			}
 		}
-	}
-	if err := markWGBootGuardReady(); err != nil {
-		return err
 	}
 	appliedIP = string(ipBytes)
 	applied = script

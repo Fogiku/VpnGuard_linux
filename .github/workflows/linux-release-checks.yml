@@ -65,20 +65,50 @@ jobs:
       - name: Verify client tuple on an isolated Linux kernel network stack
         shell: bash
         run: |
-          sudo unshare --net env VPNGUARD_PATH_NETNS=1 python3 -m unittest discover -s deploy -p test_client_path.py 2>&1 | tee "$RUNNER_TEMP/client-path.log" || { sed -n '/ERROR:\|FAIL:/,$p' "$RUNNER_TEMP/client-path.log" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          set -o pipefail
+          kernel_test() {
+            local log="$RUNNER_TEMP/kernel-test.log" detail
+            if "$@" > "$log" 2>&1; then
+              cat "$log"
+            else
+              cat "$log"
+              detail=$(tail -25 "$log")
+              detail=${detail//%/%25}
+              detail=${detail//$'\n'/%0A}
+              detail=${detail//$'\r'/%0D}
+              echo "::error::$detail"
+              return 1
+            fi
+          }
+          kernel_test sudo unshare --net env VPNGUARD_PATH_NETNS=1 python3 -m unittest discover -s deploy -p test_client_path.py
           go test -c -o "$RUNNER_TEMP/vpnguard-path.test"
           python3 -m pip install --target "$RUNNER_TEMP/path-libs" 'websockets==16.0'
-          sudo unshare --net env PYTHONPATH="$RUNNER_TEMP/path-libs" VPNGUARD_TEST_DISCORD_PATH=1 sh -c 'ip link set lo up && VPNGUARD_TEST_WG_PATH=1 "$1" -test.run "^TestWireGuardClientPolicy$" -test.v' sh "$RUNNER_TEMP/vpnguard-path.test"
-          sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestZapretCountersKernel$' -test.v
-          sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestClientDefaultIsolatedKernel$' -test.v
-          sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSCoverageIsolatedKernel$' -test.v
-          sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSInterfaceAccessIsolatedKernel$' -test.v
-          sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestWGBootGuardIsolatedKernel$' -test.v
-          sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSBoundEgressIsolatedKernel$' -test.v
-          sudo modprobe nfnetlink_queue
-          sudo unshare --net env VPNGUARD_TEST_ROUTE_TRIAL=1 python3 -m unittest discover -s deploy -p test_route_trial.py
-          sudo unshare --net env VPNGUARD_TEST_ROUTE_TRIAL=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestRouteTrialCompiledKernel$' -test.v
-          sudo env VPNGUARD_TEST_PROFILE_NETNS=1 python3 -m unittest discover -s deploy -p test_compare_client_profiles.py
+          kernel_test sudo unshare --net env PYTHONPATH="$RUNNER_TEMP/path-libs" VPNGUARD_TEST_DISCORD_PATH=1 sh -c 'ip link set lo up && VPNGUARD_TEST_WG_PATH=1 "$1" -test.run "^TestWireGuardClientPolicy$" -test.v' sh "$RUNNER_TEMP/vpnguard-path.test"
+          kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestZapretCountersKernel$' -test.v
+          kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestClientDefaultIsolatedKernel$' -test.v
+          kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSCoverageIsolatedKernel$' -test.v
+          kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSInterfaceAccessIsolatedKernel$' -test.v
+          kernel_test sudo modprobe nfnetlink_queue
+          kernel_test sudo unshare --net env VPNGUARD_TEST_ROUTE_TRIAL=1 python3 -m unittest discover -s deploy -p test_route_trial.py
+          kernel_test sudo unshare --net env VPNGUARD_TEST_ROUTE_TRIAL=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestRouteTrialCompiledKernel$' -test.v
+          kernel_test sudo env VPNGUARD_TEST_PROFILE_NETNS=1 python3 -m unittest discover -s deploy -p test_compare_client_profiles.py
+      - name: Verify the boot guard and DNS egress in isolated namespaces
+        shell: bash
+        run: |
+          for test in TestWGBootGuardIsolatedKernel TestDNSBoundEgressIsolatedKernel; do
+            log="$RUNNER_TEMP/$test.log"
+            if sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run "^$test$" -test.v > "$log" 2>&1; then
+              cat "$log"
+            else
+              cat "$log"
+              detail=$(tail -25 "$log")
+              detail=${detail//%/%25}
+              detail=${detail//$'\n'/%0A}
+              detail=${detail//$'\r'/%0D}
+              echo "::error::$detail"
+              exit 1
+            fi
+          done
   browser-live:
     runs-on: ubuntu-24.04
     steps:
