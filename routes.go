@@ -131,11 +131,11 @@ func (s egressSnapshot) lookup(id string) (egressStatus, bool) {
 }
 
 func liveEgress(id string) (egressStatus, bool) {
-	m := mod(id)
+	m := findEgress(id)
 	if m == nil || m.Exit() == nil {
 		return egressStatus{}, false
 	}
-	return egressStatus{name: m.Name(), up: m.Status().Up}, true
+	return egressStatus{name: m.Name(), up: m.Ready()}, true
 }
 
 func chooseExit(id string, p ExitPolicy, lookup func(string) (egressStatus, bool)) (eff, state, why string) {
@@ -225,7 +225,7 @@ func validateRoutes(r *Routes) error {
 	}
 	check := func(where string, rules []Rule) error {
 		for _, x := range rules {
-			if m := mod(x.Exit); m == nil || m.Exit() == nil {
+			if m := findEgress(x.Exit); m == nil || m.Exit() == nil {
 				return errors.New(where + ": у правила «" + x.Title + "» неизвестный выход")
 			}
 			if _, _, err := parseMatch(matchText(x), false); err != nil {
@@ -324,9 +324,9 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	}
 	var exits []compiledEgress
 	available := make(egressSnapshot)
-	for _, m := range Mods {
+	for _, m := range egressProviders() {
 		r, assigned := byOwner[m.ID()]
-		if !assigned || !olcVisible(m) {
+		if !assigned {
 			continue
 		}
 		e := m.Exit()
@@ -334,7 +334,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		if e != nil {
 			config := *e
 			ex.config = &config
-			ex.up = m.Status().Up
+			ex.up = m.Ready()
 			available[r.Owner] = egressStatus{name: m.Name(), up: ex.up}
 		}
 		exits = append(exits, ex)
@@ -665,7 +665,7 @@ func startRoutes() {
 		}
 		if ev == "exit.changed" || ev == "routes.changed" {
 			if ev == "exit.changed" {
-				if m := mod(data); m != nil && m.Exit() != nil {
+				if m := findEgress(data); m != nil && m.Exit() != nil {
 					rtMu.Lock()
 					policy := rt.Policy
 					rtMu.Unlock()

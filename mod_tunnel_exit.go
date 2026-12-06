@@ -31,6 +31,7 @@ func (m *tunnelExit) Name() string {
 }
 func (m *tunnelExit) Color() string { return "#68a8d6" }
 func (m *tunnelExit) Exit() *Exit   { return &Exit{Iface: m.iface, AutoRoutes: true, TCPOnly: m.olcRTC} }
+func (m *tunnelExit) Ready() bool   { return m.Status().Up }
 func (m *tunnelExit) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()

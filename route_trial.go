@@ -43,12 +43,12 @@ func planRouteTrial(ip, exit string) (routeTrial, error) {
 	if len(clients) == 0 {
 		return trial, errors.New("выберите включённого WG-клиента")
 	}
-	m := mod(exit)
-	if m == nil || !olcVisible(m) {
+	m := findEgress(exit)
+	if m == nil {
 		return trial, errors.New("выберите доступный выход для проверки маршрута")
 	}
 	selected := m.Exit()
-	if selected == nil || selected.Block || !m.Status().Up {
+	if selected == nil || selected.Block || !m.Ready() {
 		return trial, errors.New("выберите доступный выход для проверки маршрута")
 	}
 	reg, err := resolveRouteRegistry(false)

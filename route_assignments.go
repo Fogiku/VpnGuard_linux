@@ -131,10 +131,7 @@ func resolveRouteRegistry(allocate bool) (reg routeRegistry, err error) {
 	seen := map[string]bool{"zapret.raw": true}
 	active := map[string]bool{}
 	var pending []string
-	for _, m := range Mods {
-		if !olcVisible(m) {
-			continue
-		}
+	for _, m := range egressProviders() {
 		id := m.ID()
 		if id == "" || seen[id] {
 			return reg, fmt.Errorf("пустой, повторный или зарезервированный ID модуля %q", id)

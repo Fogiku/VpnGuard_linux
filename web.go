@@ -60,6 +60,15 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	window := currentTraffic()
 	var mods, exits []map[string]any
 	available := make(egressSnapshot)
+	interfaces := make(map[string]string)
+	addExit := func(id, name, color string, st Status, exit Exit) {
+		available[id] = egressStatus{name: name, up: st.Up}
+		if !exit.TCPOnly {
+			interfaces[id] = exit.Iface
+		}
+		exits = append(exits, map[string]any{"id": id, "name": name, "color": color, "up": st.Up, "level": st.Level, "state": st.State,
+			"why": st.Why, "policy": id != "direct" && id != "block", "tcpOnly": exit.TCPOnly, "capabilities": exit.capabilities()})
+	}
 	level, problems := 0, []string{}
 	for _, m := range Mods {
 		if !olcVisible(m) {
@@ -103,18 +112,50 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		mods = append(mods, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "status": st, "fields": fields,
 			"actions": acts, "tables": tables, "exit": exit != nil, "metrics": metrics, "page": visible, "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
 		if exit != nil {
-			available[m.ID()] = egressStatus{name: m.Name(), up: st.Up}
-			exits = append(exits, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "up": st.Up, "level": st.Level, "state": st.State,
-				"why": st.Why, "policy": m.ID() != "direct" && m.ID() != "block", "tcpOnly": exit.TCPOnly})
+			addExit(m.ID(), m.Name(), m.Color(), st, *exit)
 		}
+	}
+	for _, p := range registeredEgress {
+		if exit := p.Exit(); exit != nil {
+			st := Status{Up: p.Ready(), Level: 1, State: "Недоступен"}
+			if st.Up {
+				st.Level, st.State = 0, "Доступен"
+			}
+			addExit(p.ID(), p.Name(), "#68a8d6", st, *exit)
+		}
+	}
+	var samples []qualityResult
+	if page == "routes" && cfgBool("net.qualityEnabled", true) {
+		samples = recentEgressSamples()
+	}
+	target, now := cfg("net.qualityIP", "1.1.1.1"), time.Now()
+	resources, resourceErr := currentRouteResources()
+	assigned := make(map[string]bool, len(resources))
+	if resourceErr == nil {
+		for _, resource := range resources {
+			assigned[resource.Owner] = true
+		}
+		for id := range interfaces {
+			if !assigned[id] {
+				delete(interfaces, id)
+			}
+		}
+	} else {
+		samples = nil
 	}
 	info := routeApplyView.Load()
 	rtMu.Lock()
 	for _, exit := range exits {
 		id := exit["id"].(string)
 		policy := rt.Policy[id]
+		if resourceErr == nil {
+			exit["assigned"] = assigned[id]
+		}
 		if exit["policy"].(bool) {
 			exit["failover"] = forecastExit(id, policy, available)
+			if recommendation := recommendEgress(id, policy, available, interfaces, samples, target, now); recommendation != nil {
+				exit["recommendation"] = recommendation
+			}
 		}
 		exit["reserve"] = policy.Reserve
 		if policy.IfDown == "" {
@@ -142,10 +183,9 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		pres = append(pres, map[string]string{"id": k, "title": presets[k][0], "match": presets[k][1]})
 	}
 	title := []string{"Всё работает", "Есть предупреждения", "Сбой"}[level]
-	resources, resourceErr := currentRouteResources()
 	out := map[string]any{"version": Version, "sim": Sim, "routingReady": !routesStarting.Load(), "time": time.Now().Format("15:04:05"), "modules": mods,
 		"hero":      map[string]any{"level": level, "title": title, "text": strings.Join(problems, " · ")},
-		"routes":    map[string]any{"profiles": profs, "clients": clients, "exits": exits, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
+		"routes":    map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 1, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
 		"decisions": snapshotLog(&decRing)}
 	if page == "" {
 		out["releases"] = releases
@@ -386,6 +426,7 @@ func webHandler(addr string) http.Handler {
 	})
 	api("resource-processes", false, func(map[string]json.RawMessage) (any, error) { return processResources() })
 	api("resources", false, func(map[string]json.RawMessage) (any, error) { return gatewayResources(), nil })
+	api("dependencies", false, func(map[string]json.RawMessage) (any, error) { return readDependencyReport() })
 	api("log", false, func(map[string]json.RawMessage) (any, error) { return snapshotAgentLog(), nil })
 	api("route-trial", true, func(b map[string]json.RawMessage) (any, error) {
 		return previewRoute(str(b, "client"), str(b, "exit"))
