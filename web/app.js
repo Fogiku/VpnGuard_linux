@@ -672,7 +672,7 @@ function pRoutes() {
           <form class="fnode add" id="frule"><div class="row"><div class="field"><label for="nrw">Какой трафик</label><select id="nrw">${R.presets.map(p => `<option value="${p.id}">${esc(p.title)}</option>`).join('')}<option value="">Свой список</option></select></div>
             <div class="field"><label for="nrx">Куда</label><select id="nrx">${xopts('meduza')}</select></div>
             <div class="field"><label for="nrs">Для кого</label><select id="nrs"><option value="p">весь профиль</option>${c ? `<option value="o" selected>только ${esc(c.name)}</option>` : ''}</select></div></div>
-            <div class="row" id="nrbox" hidden><div class="field"><label for="nrt">Название</label><input type="text" id="nrt" placeholder="Мои сайты"></div><div class="field grow"><label for="nrm">Домены, адреса, сети, порты через запятую</label><input type="text" id="nrm" placeholder="example.org, 203.0.113.0/24, udp:27000-27100" style="width:100%"></div></div>
+            <div class="row" id="nrbox" hidden><div class="field"><label for="nrt">Название</label><input type="text" id="nrt" placeholder="Мои сайты"></div><div class="field grow"><label for="nrm">Домены, адреса, сети и порты через запятую или одно условие nDPI</label><input type="text" id="nrm" placeholder="example.org, udp:27000-27100 или dpi:tls.youtube" style="width:100%"></div></div>
             <div class="row"><button type="submit" class="p">+ Добавить правило</button><span class="err" id="nre"></span></div></form></div>
         <div class="col"><div class="fglh">Куда · узлы-выходы</div>${exits}</div></div></div></div>
     <div class="sec">Журнал решений</div><div class="card">${decisions(8)}</div>`, key);
@@ -721,7 +721,7 @@ function pRoutes() {
   $('nrw').onchange = () => { $('nrbox').hidden = $('nrw').value !== ''; };
   $('frule').onsubmit = ev => { ev.preventDefault(); const pre = $('nrw').value, rt = RT(), sc = $('nrs').value;
     const rule = { id: uid('r'), exit: $('nrx').value, preset: pre, title: pre ? R.presets.find(p => p.id === pre).title : ($('nrt').value.trim() || 'Свой список'), match: pre ? '' : $('nrm').value.trim() };
-    if (!pre && !rule.match) { $('nre').textContent = 'Введите хотя бы один домен, адрес или порт'; return; }
+    if (!pre && !rule.match) { $('nre').textContent = 'Введите домен, адрес, порт или условие nDPI'; return; }
     if (sc === 'o') (rt.overrides[SELC] = rt.overrides[SELC] || []).push(rule); else { const a = rt.profiles.find(p => p.id === P.id).rules; a.splice(a.length - 1, 0, rule); }
     document.activeElement.blur(); saveRT(rt); };
 }

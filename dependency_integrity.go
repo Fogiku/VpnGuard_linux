@@ -91,6 +91,18 @@ func integrityResult(expected, actual string) string {
 }
 
 func readDependencyIntegrity() (map[string]any, error) {
+	inventory, err := readDependencyReport()
+	if err != nil {
+		return nil, err
+	}
+	results, err := checkDependencyIntegrity(inventory)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"schemaVersion": 1, "simulation": Sim, "components": results}, nil
+}
+
+func checkDependencyIntegrity(inventory dependencyReport) ([]dependencyIntegrity, error) {
 	values := map[string]dependencyBaseline{}
 	if raw := cfg(dependencyIntegrityKey, ""); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &values); err != nil {
@@ -99,10 +111,6 @@ func readDependencyIntegrity() (map[string]any, error) {
 		if err := validateDependencyBaseline(values); err != nil {
 			return nil, err
 		}
-	}
-	inventory, err := readDependencyReport()
-	if err != nil {
-		return nil, err
 	}
 	if !dependencyScanMu.TryLock() {
 		return nil, errors.New("проверка зависимостей уже выполняется")
@@ -131,5 +139,5 @@ func readDependencyIntegrity() (map[string]any, error) {
 		entry.HashCheck = integrityResult(expected.SHA256, entry.SHA256)
 		results = append(results, entry)
 	}
-	return map[string]any{"schemaVersion": 1, "simulation": Sim, "components": results}, nil
+	return results, nil
 }

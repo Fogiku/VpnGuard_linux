@@ -26,6 +26,19 @@ type EgressStandbyProvider interface {
 	Wake() error
 }
 
+type EgressPrewarmProvider interface {
+	EgressStandbyProvider
+	PrepareStandby(time.Time) error
+	PreparedSince() int64
+	CoolStandby() error
+}
+
+type EgressRecoveryProvider interface {
+	EgressStandbyProvider
+	RecoveryNeeded() bool
+	RecoverStandby() error
+}
+
 func parseColdWireGuard(value, configured string) ([]string, error) {
 	allowed := map[string]bool{}
 	for _, entry := range strings.Split(configured, ",") {
@@ -101,6 +114,9 @@ func (m *tunnelExit) Standby() egressStandby {
 		return egressStandby{State: "hot"}
 	}
 	if m.standbyManaged() {
+		if m.PreparedSince() != 0 {
+			return egressStandby{State: "warm", CanWake: true}
+		}
 		if m.standbyActive.Load() {
 			return egressStandby{State: "warm"}
 		}
@@ -110,24 +126,108 @@ func (m *tunnelExit) Standby() egressStandby {
 }
 
 func (m *tunnelExit) Wake() error {
+	return m.startStandby(time.Time{})
+}
+
+func (m *tunnelExit) PrepareStandby(now time.Time) error {
+	return m.startStandby(now)
+}
+
+func (m *tunnelExit) PreparedSince() int64 { return m.prewarmedAt.Load() }
+
+func (m *tunnelExit) managedStandbyUnit() (string, error) {
 	if !m.standbyManaged() || !extraIfaceName.MatchString(m.iface) || m.interfaceConflict() {
-		return errors.New("WireGuard не назначен холодным выходом")
+		return "", errors.New("WireGuard не назначен холодным выходом")
 	}
 	conf, err := S.ReadFile(filepath.Join("/etc/wireguard", m.iface+".conf"))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err = verifyColdWireGuard(conf); err != nil {
+		return "", err
+	}
+	return "wg-quick@" + m.iface + ".service", nil
+}
+
+func (m *tunnelExit) startStandby(prewarm time.Time) error {
+	unit, err := m.managedStandbyUnit()
+	if err != nil {
 		return err
 	}
-	unit := "wg-quick@" + m.iface + ".service"
-	if active(unit) {
+	state, _ := run("systemctl", "is-active", unit)
+	state = strings.TrimSpace(state)
+	if state == "active" || state == "activating" {
+		if prewarm.IsZero() && m.prewarmedAt.Swap(0) != 0 {
+			Emit("exit.changed", m.ID())
+		}
 		return nil
 	}
+	if !prewarm.IsZero() && state != "inactive" && state != "failed" {
+		return fmt.Errorf("не удалось подтвердить, что %s остановлен", unit)
+	}
+	previous := m.PreparedSince()
+	if !prewarm.IsZero() {
+		m.prewarmedAt.Store(prewarm.Unix())
+	}
 	if _, code := run("systemctl", "start", "--no-block", unit); code != 0 {
+		m.prewarmedAt.Store(previous)
 		return fmt.Errorf("не удалось поставить запуск %s в очередь (код %d)", unit, code)
 	}
+	if prewarm.IsZero() {
+		m.prewarmedAt.Store(0)
+	}
 	m.standbyActive.Store(true)
+	return nil
+}
+
+func (m *tunnelExit) CoolStandby() error {
+	if !m.tk.TryLock() {
+		return errors.New("ожидается проверка резерва")
+	}
+	defer m.tk.Unlock()
+	if m.PreparedSince() == 0 {
+		return nil
+	}
+	unit, err := m.managedStandbyUnit()
+	if err != nil {
+		return err
+	}
+	if _, code := run("systemctl", "stop", "--no-block", unit); code != 0 {
+		return fmt.Errorf("не удалось поставить останов %s в очередь (код %d)", unit, code)
+	}
+	m.setSt(1, false, "Холодный резерв", "")
+	m.standbyActive.Store(false)
+	m.failedProbes.Store(0)
+	m.prewarmedAt.Store(0)
+	return nil
+}
+
+func (m *tunnelExit) countFailedStandbyProbe() {
+	if m.standbyManaged() && m.failedProbes.Load() < 3 {
+		m.failedProbes.Add(1)
+	}
+}
+
+func (m *tunnelExit) RecoveryNeeded() bool {
+	return m.standbyManaged() && m.standbyActive.Load() && m.failedProbes.Load() >= 3
+}
+
+func (m *tunnelExit) RecoverStandby() error {
+	if !m.tk.TryLock() {
+		return errors.New("ожидается проверка резерва")
+	}
+	defer m.tk.Unlock()
+	if !m.RecoveryNeeded() {
+		return nil
+	}
+	unit, err := m.managedStandbyUnit()
+	if err != nil {
+		return err
+	}
+	if _, code := run("systemctl", "try-restart", "--no-block", unit); code != 0 {
+		return fmt.Errorf("не удалось поставить восстановление %s в очередь (код %d)", unit, code)
+	}
+	m.failedProbes.Store(0)
 	return nil
 }
 
@@ -141,7 +241,7 @@ func egressStandbyState(p EgressProvider, ready bool) egressStandby {
 	return egressStandby{State: "unavailable"}
 }
 
-func standbyCandidates(model Routes, providers map[string]EgressProvider) []EgressStandbyProvider {
+func usedEgressIDs(model Routes) []string {
 	used := map[string]bool{}
 	for _, p := range model.Profiles {
 		for _, rule := range p.Rules {
@@ -158,13 +258,17 @@ func standbyCandidates(model Routes, providers map[string]EgressProvider) []Egre
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	return ids
+}
+
+func standbyCandidates(model Routes, providers map[string]EgressProvider) []EgressStandbyProvider {
 	ready := func(id string) bool {
 		p := providers[id]
 		return p != nil && !model.Policy[id].Disabled && p.Ready()
 	}
 	var out []EgressStandbyProvider
 	selected := map[string]bool{}
-	for _, id := range ids {
+	for _, id := range usedEgressIDs(model) {
 		if providers[id] == nil || ready(id) {
 			continue
 		}
@@ -212,6 +316,16 @@ func wakeStandby() {
 		}
 	}
 	for _, p := range standbyCandidates(model, providers) {
+		if warm, ok := p.(EgressPrewarmProvider); ok && warm.PreparedSince() != 0 {
+			if !allow("egress.promote."+p.ID(), 1, 30*time.Second) {
+				continue
+			}
+			if err := p.Wake(); err != nil {
+				Log("WARN", "Активация резерва %s: %v", p.ID(), err)
+				continue
+			}
+			return
+		}
 		if !allow("egress.wake."+p.ID(), 1, 2*time.Minute) {
 			continue
 		}
@@ -220,8 +334,9 @@ func wakeStandby() {
 		} else {
 			Decide("INFO", "Запрошен запуск резервного выхода %s", p.Name())
 		}
-		break // One systemd activation in each round.
+		return // One systemd activation in each round.
 	}
+	maintainEgressStandby(model, providers, time.Now())
 }
 
 func startEgressStandby(ctx context.Context) {

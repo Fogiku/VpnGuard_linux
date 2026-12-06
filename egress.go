@@ -117,6 +117,12 @@ type EgressDescriber interface {
 	DescribeEgress() EgressDescriptor
 }
 
+// Optional exact executable versions for adapters whose contracts require them.
+// A component must also be listed in the adapter's descriptor.
+type EgressVersionRequirements interface {
+	RequiredEgressVersions() map[string]string
+}
+
 func egressDescriptor(p EgressProvider) EgressDescriptor {
 	if d, ok := p.(EgressDescriber); ok {
 		return d.DescribeEgress()

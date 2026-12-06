@@ -51,6 +51,10 @@ func TestWireGuardClientPolicy(t *testing.T) {
 	if out, code := S.Run(5*time.Second, script, "nft", "-f", "-"); code != 0 {
 		t.Fatal(out)
 	}
+	if os.Getenv("VPNGUARD_EGRESS_PROFILE") == "1" {
+		startThroughputFixture(t, "", "10.99.0.1")
+		measureEgressThroughput(t, client, "10.99.0.1", "10.99.0.2", "WireGuard peer to gateway", 16, 3)
+	}
 	// Minimal Discord Gateway fixture on the WG endpoint, sharing the HTTPS certificate.
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Upgrade") != "websocket" {

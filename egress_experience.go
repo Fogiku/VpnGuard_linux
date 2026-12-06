@@ -108,13 +108,22 @@ func egressExperienceView() map[string]egressExperience {
 }
 
 type diagnosticEgressV1 struct {
-	SchemaVersion int            `json:"schemaVersion"`
-	Simulation    bool           `json:"simulation"`
-	States        map[string]int `json:"states"`
+	SchemaVersion    int            `json:"schemaVersion"`
+	Simulation       bool           `json:"simulation"`
+	States           map[string]int `json:"states"`
+	Causes           map[string]int `json:"causes"`
+	Standby          map[string]int `json:"standby"`
+	Budget           resourceBudget `json:"budget"`
+	ActiveOptional   int            `json:"activeOptional"`
+	DeferredOptional uint64         `json:"deferredOptional"`
+	RecoveryAttempts uint64         `json:"recoveryAttempts"`
 }
 
 func summarizeEgress(now int64) diagnosticEgressV1 {
-	report := diagnosticEgressV1{SchemaVersion: 1, Simulation: Sim, States: make(map[string]int)}
+	report := diagnosticEgressV1{SchemaVersion: 1, Simulation: Sim, States: make(map[string]int),
+		Causes: make(map[string]int), Standby: make(map[string]int), Budget: currentResourceBudget(),
+		RecoveryAttempts: egressRecoveryAttempts.Load()}
+	report.ActiveOptional, report.DeferredOptional = optionalWorkTotals()
 	for _, row := range egressExperienceView() {
 		if age := now - row.LastAt; age > 120 || age < 0 {
 			continue
@@ -122,6 +131,25 @@ func summarizeEgress(now int64) diagnosticEgressV1 {
 		switch row.LastState {
 		case "responding", "unmeasured", "degraded", "unavailable", "no-reply":
 			report.States[row.LastState]++
+		}
+	}
+	for _, path := range recentPathDiagnostics(now) {
+		report.Causes[path.Cause]++
+	}
+	rtMu.Lock()
+	policy := maps.Clone(rt.Policy)
+	rtMu.Unlock()
+	for _, p := range egressProviders() {
+		if e := p.Exit(); e == nil || e.Block {
+			continue
+		}
+		if policy[p.ID()].Disabled {
+			report.Standby["disabled"]++
+		} else {
+			switch state := egressStandbyState(p, p.Ready()).State; state {
+			case "hot", "warm", "cold", "unavailable":
+				report.Standby[state]++
+			}
 		}
 	}
 	return report

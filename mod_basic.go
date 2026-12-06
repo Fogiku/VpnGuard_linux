@@ -87,6 +87,9 @@ func (m *inet) Fields() []Field {
 		fb("vpn.probeUrl", "Адрес для проверки туннелей", "text", "https://1.1.1.1", ""),
 		fb("net.qualityEnabled", "Измерять качество соединений", "bool", "true", "Пять ICMP-пакетов примерно раз в 30 секунд через WAN и активные VPN. Автовыбор использует две сопоставимые серии и включается отдельно для каждой политики."),
 		fb("net.qualityIP", "IPv4-адрес для измерений", "text", "1.1.1.1", "Один контрольный адрес для RTT, потерь ICMP и изменения RTT. Отсутствие ping не означает недоступность приложений."),
+		fb("net.diagnoseHTTPS", "Разбирать причины сбоев HTTPS", "bool", "false", "Сравнивает контрольный URL через разные выходы, включая WAN. Требуются измерения качества."),
+		fb("net.autoPrewarmEgress", "Заранее поднимать резерв", "bool", "false", "Готовит управляемый холодный резерв после двух серий с потерями. Смена маршрута по-прежнему определяется политикой."),
+		fb("net.selfHealEgress", "Восстанавливать управление выходами", "bool", "false", "Восстанавливает удалённую таблицу VpnGuard и перезапускает неисправный управляемый резерв с ограничением частоты."),
 		fb("net.localNetworks", "Локальные сети без VPN", "textarea", "", "IPv4-подсети через запятую. Доступ к этим сетям, SSH и вебу шлюза не отправляется в VPN."),
 		fb("net.pinFlows", "Сохранять маршрут соединений", "bool", "false", "Новые правила действуют на новые соединения. При отказе выхода существующие потоки блокируются до его восстановления. Выключение разрешает смену пути действующих соединений.")}
 	if cfgBool("modules.olc", false) {
@@ -148,7 +151,7 @@ func (m *inet) Set(key, value string) error {
 		}
 		return setCfg(key, value)
 	}
-	if key == "net.qualityEnabled" {
+	if key == "net.qualityEnabled" || key == "net.diagnoseHTTPS" || key == "net.autoPrewarmEgress" || key == "net.selfHealEgress" {
 		if value != "true" && value != "false" {
 			return fmt.Errorf("нужно true или false")
 		}

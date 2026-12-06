@@ -119,11 +119,18 @@ func (m *flowModule) Tick() {
 	var result dpiSampleResult
 	var bindings map[string]dpiBinding
 	if cfgBool("flows.enabled", false) && cfgBool("flows.dpiEnabled", false) {
-		sample, summary, matched := sampleDPITable(wgMod.iface(), m.events, m.nextLAN()...)
-		result = summary
-		result.Description = dpiStatuses[result.Status]
-		bindings = matched
-		dpi = &sample
+		budget := currentResourceBudget()
+		if finish, ok := beginOptionalWork(budget.DPICapture, budget); ok {
+			sample, summary, matched := sampleDPITable(wgMod.iface(), m.events, m.nextLAN()...)
+			finish()
+			result = summary
+			result.Description = dpiStatuses[result.Status]
+			bindings = matched
+			dpi = &sample
+		} else {
+			result = dpiSampleResult{At: time.Now().Unix(), Status: "resource-budget", Description: "Выборка отложена по бюджету ресурсов."}
+			dpi = &Table{Title: "Пассивное распознавание nDPI", Empty: result.Description}
+		}
 	}
 	var view struct {
 		Rows      []flowRow `json:"rows"`
@@ -187,18 +194,22 @@ func (m *flowModule) Tick() {
 			draftWait("Ожидание второго снимка с той же стратегией")
 		}
 	}
-	if stableProfile {
-		// Binding a live nDPI observation requires the event reader to drain past the snapshot.
-		if len(bindings) > 0 && len(m.unanswered) > 0 {
-			deadline := time.Now().Add(1500 * time.Millisecond)
-			for time.Now().Before(deadline) {
-				boundary, err := m.events.dpiBoundary()
-				if err != nil || !boundary.At.Before(at) {
-					break
-				}
-				time.Sleep(50 * time.Millisecond)
+	// Binding a live nDPI observation requires the event reader to drain past the snapshot.
+	dpiRoutesConfigured := configuredDPIRules()
+	if len(bindings) > 0 && (dpiRoutesConfigured && dpiRoutingEnabled() || stableProfile && len(m.unanswered) > 0) {
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			boundary, err := m.events.dpiBoundary()
+			if err != nil || !boundary.At.Before(at) {
+				break
 			}
+			time.Sleep(50 * time.Millisecond)
 		}
+	}
+	if dpiRoutesConfigured {
+		m.publishDPIRouteHints()
+	}
+	if stableProfile {
 		m.maybeDraftFromPending(profileArgs)
 	}
 }

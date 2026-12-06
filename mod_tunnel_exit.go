@@ -15,6 +15,8 @@ type tunnelExit struct {
 	olcRTC        bool
 	externalTUN   bool
 	standbyActive atomic.Bool
+	prewarmedAt   atomic.Int64
+	failedProbes  atomic.Int32
 }
 
 var extraIfaceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$`)
@@ -40,11 +42,14 @@ func (m *tunnelExit) Name() string {
 }
 func (m *tunnelExit) Color() string { return "#68a8d6" }
 func (m *tunnelExit) Exit() *Exit   { return &Exit{Iface: m.iface, AutoRoutes: true, TCPOnly: m.olcRTC} }
-func (m *tunnelExit) Ready() bool   { return m.Status().Up }
+func (m *tunnelExit) Ready() bool {
+	return (m.prewarmedAt.Load() == 0 || !m.standbyManaged()) && m.Status().Up
+}
 func (m *tunnelExit) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
 	if m.interfaceConflict() {
+		m.failedProbes.Store(0)
 		m.setSt(2, false, "Конфликт интерфейса", "Интерфейс уже используется основным модулем шлюза")
 		return
 	}
@@ -54,6 +59,7 @@ func (m *tunnelExit) Tick() {
 		up := state == "active" || state == "activating"
 		m.standbyActive.Store(up)
 		if !up {
+			m.failedProbes.Store(0)
 			m.setSt(1, false, "Холодный резерв", "Запуск разрешён при отказе основного и готовых резервов")
 			return
 		}
@@ -68,14 +74,17 @@ func (m *tunnelExit) Tick() {
 	} else {
 		peers, code := run("wg", "show", m.iface, "peers")
 		if code != 0 || len(strings.Fields(peers)) == 0 {
+			m.countFailedStandbyProbe()
 			m.setSt(2, false, "Туннель недоступен", "Проверьте интерфейс WireGuard и наличие пира")
 			return
 		}
 	}
 	if !probe(m.iface, cfg("vpn.probeUrl", "https://1.1.1.1")) {
+		m.countFailedStandbyProbe()
 		m.setSt(2, false, "Нет трафика", "Проверка через туннель не прошла")
 		return
 	}
+	m.failedProbes.Store(0)
 	var counters [][2]string
 	if m.olcRTC || m.externalTUN {
 		rx, _ := S.ReadFile("/sys/class/net/" + m.iface + "/statistics/rx_bytes")

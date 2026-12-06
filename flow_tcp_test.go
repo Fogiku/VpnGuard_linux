@@ -123,6 +123,10 @@ func TestTcpFlowPinningIsolatedKernel(t *testing.T) {
 		}
 	}
 	apply()
+	if os.Getenv("VPNGUARD_EGRESS_PROFILE") == "1" {
+		checkDPIThroughput(t, client, server, apply)
+		apply()
+	}
 	if os.Getenv("VPNGUARD_UDP_RECOVERY") == "1" {
 		t.Run("udp_recovery", func(t *testing.T) { checkUDPRecovery(t, client, server, apply) })
 	}

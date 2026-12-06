@@ -115,6 +115,17 @@ jobs:
             fi
           done
           exit "$failed"
+      - name: Profile WireGuard and nDPI routing throughput on isolated paths
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo unshare --net env VPNGUARD_NETNS_TEST=1 VPNGUARD_EGRESS_PROFILE=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestTcpFlowPinningIsolatedKernel$' -test.v | tee "$RUNNER_TEMP/egress-throughput.log"
+          sudo unshare --net env PYTHONPATH="$RUNNER_TEMP/path-libs" VPNGUARD_TEST_DISCORD_PATH=1 VPNGUARD_EGRESS_PROFILE=1 sh -c 'ip link set lo up && VPNGUARD_TEST_WG_PATH=1 "$1" -test.run "^TestWireGuardClientPolicy$" -test.v' sh "$RUNNER_TEMP/vpnguard-path.test" | tee -a "$RUNNER_TEMP/egress-throughput.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: egress-throughput-${{ matrix.os }}
+          path: ${{ runner.temp }}/egress-throughput.log
   browser-live:
     runs-on: ubuntu-24.04
     steps:

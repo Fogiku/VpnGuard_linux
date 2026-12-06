@@ -267,12 +267,13 @@ func collectQuality() {
 		return
 	}
 	ip := cfg("net.qualityIP", "1.1.1.1")
-	budget := maxQualityProbes
-	if !Sim {
-		meminfo, _ := S.ReadFile("/proc/meminfo")
-		budget = qualityProbeBudget(memoryUsage(meminfo))
+	budget := currentResourceBudget()
+	finish, ok := beginOptionalWork(true, budget)
+	if !ok {
+		return
 	}
-	targets := qualityProbeBatch(currentQualityTargets(), budget)
+	defer finish()
+	targets := qualityProbeBatch(currentQualityTargets(), budget.QualityProbes)
 	var results []qualityResult
 	for _, target := range targets {
 		r := qualityResult{}
@@ -308,6 +309,9 @@ func collectQuality() {
 	networkTelemetry.Unlock()
 	recordEgressExperience(filtered, time.Now().Unix())
 	refreshAdaptiveRoutes()
+	if budget.HTTPSDiagnostics {
+		collectPathDiagnostics(current)
+	}
 }
 
 func ruleLabels() map[string]string {

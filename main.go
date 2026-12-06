@@ -222,6 +222,7 @@ func main() {
 	startRoutes()
 	modulePollsDone := startModules(ctx)
 	startEgressStandby(ctx)
+	startEgressRecovery(ctx)
 	if deferWGGuard {
 		go finishDeferredWGBootGuard(ctx, wgMod.iface())
 	}

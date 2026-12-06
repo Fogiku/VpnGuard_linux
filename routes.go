@@ -248,6 +248,12 @@ func validateRoutes(r *Routes) error {
 			if m := findEgress(x.Exit); m == nil || m.Exit() == nil {
 				return errors.New(where + ": у правила «" + x.Title + "» неизвестный выход")
 			}
+			if _, dpi, err := dpiRuleLabel(x); dpi {
+				if err != nil {
+					return fmt.Errorf("%s, правило «%s»: %w", where, x.Title, err)
+				}
+				continue
+			}
 			if _, _, err := parseMatch(matchText(x), false); err != nil {
 				return errors.New(where + ", правило «" + x.Title + "»: " + err.Error())
 			}
@@ -384,12 +390,33 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		exits = append(exits, ex)
 	}
 	controller := newAdaptiveController(available, interfaces, pinFlows && hasAdaptivePolicy(model.Policy))
+	udpController := controller
+	dpiEnabled := dpiRoutingEnabled()
+	var dpiOwners map[string]string
+	if dpiEnabled {
+		dpiOwners = make(map[string]string, len(clients))
+		for _, c := range clients {
+			if !c.Off {
+				dpiOwners[c.IP] = c.Pub
+			}
+		}
+		udpController.available = maps.Clone(available)
+		for _, exit := range exits {
+			if exit.config != nil && exit.config.TCPOnly {
+				id := exit.resource.Owner
+				status := udpController.available[id]
+				status.up = false
+				udpController.available[id] = status
+			}
+		}
+	}
 	var sets, lines []string
 	type ruleMatch struct {
 		addresses, ports []string
 		pendingDNS       bool
 	}
 	matches := make(map[string]ruleMatch)
+	dpiConditions := make(map[string][]dpiRouteMatch)
 	marks := make(map[string]int)
 	mark := func(id string) int {
 		if value, ok := marks[id]; ok {
@@ -402,13 +429,35 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	}
 	emit := func(src string, r Rule, tag string) {
 		exitMark := mark(r.Exit)
-		pin := ""
-		if pinFlows {
-			pin = fmt.Sprintf("ct mark set (ct mark & 0xff00ffff) | 0x%x ", exitMark<<16)
+		markRule := func(value int) string {
+			pin := ""
+			if pinFlows {
+				pin = fmt.Sprintf("ct mark set (ct mark & 0xff00ffff) | 0x%x ", value<<16)
+			}
+			return fmt.Sprintf("counter meta mark set 0x%x %sreturn comment \"%s\"", value, pin, tag)
 		}
-		mk := fmt.Sprintf("counter meta mark set 0x%x %sreturn comment \"%s\"", exitMark, pin, tag)
+		mk := markRule(exitMark)
 		if r.Last {
 			lines = append(lines, fmt.Sprintf("    %s %s", src, mk))
+			return
+		}
+		if label, dpi, err := dpiRuleLabel(r); dpi {
+			if err != nil || !dpiEnabled {
+				return
+			}
+			conditions, exists := dpiConditions[label]
+			if !exists {
+				conditions = dpiMatches(label, dpiOwners, controller.now)
+				dpiConditions[label] = conditions
+			}
+			for _, condition := range conditions {
+				matchedMark := mk
+				if condition.protocol == "udp" {
+					eff, _, _ := udpController.choose(r.Exit, model.Policy[r.Exit])
+					matchedMark = markRule(int(byOwner[eff].Mark))
+				}
+				lines = append(lines, fmt.Sprintf("    %s ct state new %s %s", src, condition.expression, matchedMark))
+			}
 			return
 		}
 		text := matchText(r)
@@ -602,9 +651,13 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 
 // Apply применяет маршруты, если они изменились. Ошибка nft оставляет прежние правила в силе.
 func Apply(reason string) error {
+	return applyRoutes(reason, true)
+}
+
+func applyRoutes(reason string, keepLast bool) error {
 	applyMu.Lock()
 	defer applyMu.Unlock()
-	err := routeOperation(reason, false, true, func() error { return applyLocked(reason) })
+	err := routeOperation(reason, false, keepLast, func() error { return applyLocked(reason) })
 	if err == nil {
 		err = markWGBootGuardReady()
 	}
@@ -722,12 +775,16 @@ func RollbackFrom(requester string) error {
 
 // applySoon собирает частые события (несколько выходов упали разом) в одно применение.
 func applySoon(reason string) {
+	applySoonWithHistory(reason, true)
+}
+
+func applySoonWithHistory(reason string, keepLast bool) {
 	rtMu.Lock()
 	defer rtMu.Unlock()
 	if applyTmr != nil {
 		applyTmr.Stop()
 	}
-	applyTmr = time.AfterFunc(700*time.Millisecond, func() { _ = Apply(reason) })
+	applyTmr = time.AfterFunc(700*time.Millisecond, func() { _ = applyRoutes(reason, keepLast) })
 }
 func startRoutes() {
 	Subscribe(func(ev, data string) {
