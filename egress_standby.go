@@ -245,12 +245,16 @@ func usedEgressIDs(model Routes) []string {
 	used := map[string]bool{}
 	for _, p := range model.Profiles {
 		for _, rule := range p.Rules {
-			used[rule.Exit] = true
+			if !rule.Disabled {
+				used[rule.Exit] = true
+			}
 		}
 	}
 	for _, rules := range model.Overrides {
 		for _, rule := range rules {
-			used[rule.Exit] = true
+			if !rule.Disabled {
+				used[rule.Exit] = true
+			}
 		}
 	}
 	ids := make([]string, 0, len(used))
@@ -261,6 +265,13 @@ func usedEgressIDs(model Routes) []string {
 	return ids
 }
 
+func standbyPolicy(model Routes, id string) (string, ExitPolicy) {
+	if id == globalEgressID && model.Global != nil && len(model.Global.Order) != 0 {
+		return model.Global.Order[0], model.Global.fallback()
+	}
+	return id, model.Policy[id]
+}
+
 func standbyCandidates(model Routes, providers map[string]EgressProvider) []EgressStandbyProvider {
 	ready := func(id string) bool {
 		p := providers[id]
@@ -268,11 +279,12 @@ func standbyCandidates(model Routes, providers map[string]EgressProvider) []Egre
 	}
 	var out []EgressStandbyProvider
 	selected := map[string]bool{}
-	for _, id := range usedEgressIDs(model) {
+	for _, configured := range usedEgressIDs(model) {
+		id, policy := standbyPolicy(model, configured)
 		if providers[id] == nil || ready(id) {
 			continue
 		}
-		reserves := model.Policy[id].reserves()
+		reserves := policy.reserves()
 		hasReadyReserve := false
 		for _, reserve := range reserves {
 			hasReadyReserve = hasReadyReserve || ready(reserve)

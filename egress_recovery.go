@@ -47,9 +47,9 @@ func maintainEgressStandby(model Routes, providers map[string]EgressProvider, no
 	if prewarm {
 		newest, previous := recentEgressSamples()
 		target := cfg("net.qualityIP", "1.1.1.1")
-		for _, primary := range usedEgressIDs(model) {
-			policy := model.Policy[primary]
-			if policy.Disabled || !primaryDegraded(providers[primary], newest, previous, target, now.Unix()) {
+		for _, configured := range usedEgressIDs(model) {
+			primary, policy := standbyPolicy(model, configured)
+			if model.Policy[primary].Disabled || !primaryDegraded(providers[primary], newest, previous, target, now.Unix()) {
 				continue
 			}
 			hasHot := false

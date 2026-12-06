@@ -70,6 +70,7 @@ func recentEgressSamples() (latest, previous []qualityResult) {
 }
 
 type adaptiveController struct {
+	global     *GlobalEgressPolicy
 	available  egressSnapshot
 	interfaces map[string]string
 	samples    []qualityResult
@@ -101,6 +102,9 @@ func (c adaptiveController) ranking(id string, policy ExitPolicy) egressRanking 
 }
 
 func (c adaptiveController) choose(id string, policy ExitPolicy) (string, string, string) {
+	if id == globalEgressID {
+		return c.chooseGlobal()
+	}
 	current, state, why := chooseExit(id, policy, c.available.lookup)
 	if !c.act || !policy.Adaptive || current == "block" {
 		return current, state, why
@@ -135,9 +139,9 @@ func refreshAdaptiveRoutes() {
 		return
 	}
 	rtMu.Lock()
-	enabled := hasAdaptivePolicy(rt.Policy)
+	enabled := hasAdaptivePolicy(rt.Policy) || rt.Global.usesMetrics() || rt.Global != nil && rt.Global.Mode == "adaptive"
 	rtMu.Unlock()
 	if enabled {
-		applySoon("обновлены замеры выходов")
+		applySoonWithHistory("обновлены замеры выходов", false)
 	}
 }

@@ -100,7 +100,7 @@ jobs:
         shell: bash
         run: |
           failed=0
-          for test in TestWGBootGuardIsolatedKernel TestDNSBoundEgressIsolatedKernel; do
+          for test in TestWGBootGuardIsolatedKernel TestDNSBoundEgressIsolatedKernel TestPolicyLANIngressIsolatedKernel; do
             log="$RUNNER_TEMP/$test.log"
             if sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run "^$test$" -test.v > "$log" 2>&1; then
               cat "$log"

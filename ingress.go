@@ -1,0 +1,218 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+)
+
+const ingressConfigKey = "net.trustedIngress"
+const ingressGuardTable = "vpnguard_ingress"
+
+type IngressZone struct {
+	Interface string   `json:"interface"`
+	Role      string   `json:"role"`
+	Sources   []string `json:"sources"`
+}
+
+type Ingress struct {
+	ID        string   `json:"id"`
+	Kind      string   `json:"kind"`
+	Interface string   `json:"interface"`
+	Sources   []string `json:"sources,omitempty"`
+}
+
+func configuredIngress() ([]IngressZone, error) {
+	return parseIngress(cfg(ingressConfigKey, ""), wgMod.iface(), wgMod.subnet())
+}
+
+func parseIngress(raw, wgInterface, wgSubnet string) ([]IngressZone, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var zones []IngressZone
+	if len(raw) > 16384 || json.Unmarshal([]byte(raw), &zones) != nil || len(zones) > 16 {
+		return nil, fmt.Errorf("некорректный список управляемых входов LAN")
+	}
+	var networks []netip.Prefix
+	if prefix, err := netip.ParsePrefix(wgSubnet + ".0/24"); err == nil {
+		networks = append(networks, prefix)
+	}
+	names := map[string]bool{wgInterface: true, "lo": true}
+	for _, zone := range zones {
+		if !extraIfaceName.MatchString(zone.Interface) || names[zone.Interface] {
+			return nil, fmt.Errorf("повторный или недопустимый интерфейс входа %q", zone.Interface)
+		}
+		names[zone.Interface] = true
+		if (zone.Role != "lan" && zone.Role != "transit") || len(zone.Sources) == 0 || len(zone.Sources) > 16 {
+			return nil, fmt.Errorf("%s: нужно назначение lan или transit и список разрешённых сетей", zone.Interface)
+		}
+		for _, raw := range zone.Sources {
+			prefix, err := netip.ParsePrefix(raw)
+			if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() || !privateIngressPrefix(prefix) {
+				return nil, fmt.Errorf("%s: нужен канонический IPv4-префикс частной сети", zone.Interface)
+			}
+			for _, other := range networks {
+				if other.Overlaps(prefix) {
+					return nil, fmt.Errorf("%s: сеть %s пересекается с %s", zone.Interface, prefix, other)
+				}
+			}
+			networks = append(networks, prefix)
+		}
+	}
+	return zones, nil
+}
+
+func privateIngressPrefix(prefix netip.Prefix) bool {
+	for _, raw := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"} {
+		private := netip.MustParsePrefix(raw)
+		if prefix.Bits() >= private.Bits() && private.Contains(prefix.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
+func ingressZoneFor(zones []IngressZone, raw string) string {
+	address, err := netip.ParseAddr(raw)
+	if err != nil {
+		return ""
+	}
+	for _, zone := range zones {
+		for _, prefix := range zone.Sources {
+			if netip.MustParsePrefix(prefix).Contains(address) {
+				return zone.Interface
+			}
+		}
+	}
+	return ""
+}
+
+func ingressDefinitions(zones []IngressZone) []Ingress {
+	rows := []Ingress{{ID: "wg", Kind: "wireguard-server", Interface: wgMod.iface(), Sources: []string{wgMod.subnet() + ".0/24"}}}
+	for _, zone := range zones {
+		rows = append(rows, Ingress{ID: zone.Interface, Kind: zone.Role, Interface: zone.Interface, Sources: zone.Sources})
+	}
+	return rows
+}
+
+func ingressInterfaces(zones []IngressZone) string {
+	names := make([]string, 0, len(zones))
+	for _, zone := range zones {
+		names = append(names, fmt.Sprintf("%q", zone.Interface))
+	}
+	return "{ " + strings.Join(names, ", ") + " }"
+}
+
+func ingressAccountingRules(zones []IngressZone, wgInterface string) string {
+	if len(zones) == 0 {
+		return ""
+	}
+	managed := strings.Replace(ingressInterfaces(zones), "{ ", fmt.Sprintf("{ %q, ", wgInterface), 1)
+	var b strings.Builder
+	b.WriteString("  chain ingress_usage {\n    type filter hook forward priority 20; policy accept;\n")
+	for _, entry := range append([]IngressZone{{Interface: wgInterface}}, zones...) {
+		fmt.Fprintf(&b, "    meta nfproto ipv4 iifname %q oifname != %s counter comment %q\n", entry.Interface, managed, "upload."+entry.Interface)
+		fmt.Fprintf(&b, "    meta nfproto ipv4 oifname %q iifname != %s counter comment %q\n", entry.Interface, managed, "download."+entry.Interface)
+	}
+	b.WriteString("  }\n")
+	return b.String()
+}
+
+func ingressSource(zone IngressZone) string {
+	return fmt.Sprintf("iifname %q ip saddr { %s }", zone.Interface, strings.Join(zone.Sources, ", "))
+}
+
+func ingressMarker(zones []IngressZone) string {
+	raw, _ := json.Marshal(zones)
+	return fmt.Sprintf("vg_sources_%x", sha256.Sum256(raw))
+}
+
+func ingressGuardRules(zones []IngressZone, wgInterface string) string {
+	if len(zones) == 0 {
+		return ""
+	}
+	table := ingressGuardTable
+	var b strings.Builder
+	fmt.Fprintf(&b, "add table inet %[1]s\ndelete table inet %[1]s\nadd table inet %[1]s\n", table)
+	fmt.Fprintf(&b, "add set inet %s ready { type ifname; }\nadd chain inet %s %s\n", table, table, ingressMarker(zones))
+	fmt.Fprintf(&b, "add chain inet %s forward { type filter hook forward priority 15; policy accept; }\n", table)
+	for _, zone := range zones {
+		fmt.Fprintf(&b, "add rule inet %[1]s forward iifname %[2]q meta nfproto ipv6 counter drop\n", table, zone.Interface)
+		fmt.Fprintf(&b, "add rule inet %[1]s forward oifname %[2]q meta nfproto ipv6 counter drop\n", table, zone.Interface)
+		fmt.Fprintf(&b, "add rule inet %[1]s forward iifname %[2]q oifname %[2]q counter drop\n", table, zone.Interface)
+	}
+	fmt.Fprintf(&b, "add chain inet %s outbound\n", table)
+	managed := ingressInterfaces(zones)
+	fmt.Fprintf(&b, "add rule inet %s forward iifname %s goto outbound\n", table, managed)
+	fmt.Fprintf(&b, "add rule inet %s forward iifname %q meta nfproto ipv4 meta mark != 0 return\n", table, wgInterface)
+	fmt.Fprintf(&b, "add rule inet %s forward oifname %s meta nfproto ipv4 ct direction reply ct state { established, related } return\n", table, strings.Replace(managed, "{ ", fmt.Sprintf("{ %q, ", wgInterface), 1))
+	fmt.Fprintf(&b, "add rule inet %s forward counter drop\n", table)
+	for _, zone := range zones {
+		fmt.Fprintf(&b, "add rule inet %s outbound %s iifname @ready ct state { new, established, related } meta mark != 0 return\n", table, ingressSource(zone))
+	}
+	fmt.Fprintf(&b, "add rule inet %s outbound counter drop\n", table)
+	return b.String()
+}
+
+func validateIngressRoles(zones []IngressZone, providers []EgressProvider) error {
+	if len(zones) != 0 && !extraIfaceName.MatchString(cfg("net.wan", "")) {
+		return fmt.Errorf("для LAN нужен явно назначенный интерфейс WAN")
+	}
+	for _, zone := range zones {
+		if zone.Interface == wanIface() {
+			return fmt.Errorf("%s одновременно назначен WAN и доверенным входом", zone.Interface)
+		}
+		for _, p := range providers {
+			if e := p.Exit(); e != nil && e.Iface == zone.Interface {
+				return fmt.Errorf("%s одновременно назначен выходом %s и доверенным входом", zone.Interface, p.ID())
+			}
+		}
+	}
+	return nil
+}
+
+func checkIngressGuard(zones []IngressZone) error {
+	out, code := S.Run(5*time.Second, "", "nft", "list", "chain", "inet", ingressGuardTable, ingressMarker(zones))
+	if code != 0 {
+		return fmt.Errorf("ранний guard LAN не подтверждён: %s", strings.TrimSpace(out))
+	}
+	return nil
+}
+
+func markIngressGuardReady() error {
+	zones, err := configuredIngress()
+	if err != nil || len(zones) == 0 || Sim {
+		return err
+	}
+	if err = checkIngressGuard(zones); err != nil {
+		return err
+	}
+	script := fmt.Sprintf("flush set inet %[1]s ready\nadd element inet %[1]s ready %[2]s\n", ingressGuardTable, ingressInterfaces(zones))
+	if out, code := S.Run(5*time.Second, script, "nft", "-f", "-"); code != 0 {
+		return fmt.Errorf("не удалось открыть guard LAN: %s", strings.TrimSpace(out))
+	}
+	return nil
+}
+
+func lanPolicyClients(model Routes, zones []IngressZone) []WgClient {
+	var addresses []string
+	for addr := range model.Clients {
+		addresses = append(addresses, addr)
+	}
+	for addr := range model.Overrides {
+		addresses = append(addresses, addr)
+	}
+	slices.Sort(addresses)
+	var clients []WgClient
+	for _, addr := range slices.Compact(addresses) {
+		if ingressZoneFor(zones, addr) != "" {
+			clients = append(clients, WgClient{IP: addr})
+		}
+	}
+	return clients
+}

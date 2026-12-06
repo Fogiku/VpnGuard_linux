@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,12 +33,13 @@ func init()              { routeApplyView.Store(&routeApplyStatus{}) }
 func publishRouteApply() { routeApplyView.Store(&routeApplyStatus{applyInfo, previousState != nil}) }
 
 type Rule struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Preset string `json:"preset,omitempty"`
-	Match  string `json:"match,omitempty"` // домены, адреса, сети и порты (udp:27000-27100) через запятую
-	Exit   string `json:"exit"`
-	Last   bool   `json:"last,omitempty"` // «всё остальное»
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Preset   string `json:"preset,omitempty"`
+	Match    string `json:"match,omitempty"` // домены, адреса, сети и порты (udp:27000-27100) через запятую
+	Exit     string `json:"exit"`
+	Last     bool   `json:"last,omitempty"` // «всё остальное»
+	Disabled bool   `json:"disabled,omitempty"`
 }
 type Profile struct {
 	ID    string `json:"id"`
@@ -67,6 +69,7 @@ type Routes struct {
 	Clients   map[string]string     `json:"clients"`   // IP клиента → профиль
 	Overrides map[string][]Rule     `json:"overrides"` // IP клиента → правила поверх профиля
 	Policy    map[string]ExitPolicy `json:"policy"`
+	Global    *GlobalEgressPolicy   `json:"global,omitempty"`
 }
 
 var (
@@ -224,6 +227,9 @@ func matchText(r Rule) string {
 	return r.Match
 }
 func validateRoutes(r *Routes) error {
+	if err := validateGlobalEgress(r.Global); err != nil {
+		return err
+	}
 	names := map[string]bool{}
 	ids := map[string]bool{}
 	for _, p := range r.Profiles {
@@ -245,7 +251,7 @@ func validateRoutes(r *Routes) error {
 	}
 	check := func(where string, rules []Rule) error {
 		for _, x := range rules {
-			if m := findEgress(x.Exit); m == nil || m.Exit() == nil {
+			if m := findEgress(x.Exit); x.Exit != globalEgressID && (m == nil || m.Exit() == nil) {
 				return errors.New(where + ": у правила «" + x.Title + "» неизвестный выход")
 			}
 			if _, dpi, err := dpiRuleLabel(x); dpi {
@@ -329,7 +335,12 @@ func (p compiledRoutes) ipCommands() [][]string {
 	return append(append([][]string(nil), p.beforeNFT...), p.afterNFT...)
 }
 
-func routeAddressSet(tag string) string { return "m_" + reID.ReplaceAllString(tag, "_") }
+func routeAddressSet(tag string) string {
+	if strings.HasPrefix(tag, "lan/") {
+		return fmt.Sprintf("ml_%x", sha256.Sum256([]byte(tag)))
+	}
+	return "m_" + reID.ReplaceAllString(tag, "_")
+}
 
 func zapretCounterChain(match, incoming string) string {
 	return fmt.Sprintf(`  chain zapret {
@@ -357,6 +368,10 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		byOwner[r.Owner] = r
 	}
 	wg, wan, sub := wgMod.iface(), wanIface(), wgMod.subnet()
+	zones, err := configuredIngress()
+	if err != nil || len(zones) != 0 && validateIngressRoles(zones, egressProviders()) != nil {
+		return compiledRoutes{nft: "error_invalid_ingress\n"}
+	}
 	localNetworks, err := parseLocalNetworks(cfg("net.localNetworks", ""))
 	if err != nil {
 		return compiledRoutes{nft: "error_invalid_local_networks\n"}
@@ -389,7 +404,10 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 		exits = append(exits, ex)
 	}
-	controller := newAdaptiveController(available, interfaces, pinFlows && hasAdaptivePolicy(model.Policy))
+	controller := newAdaptiveController(available, interfaces, pinFlows && (hasAdaptivePolicy(model.Policy) || model.Global.usesMetrics()))
+	controller.global = model.Global
+	controller.act = pinFlows
+	problem, problemExit, problemSample := controller.globalHTTPSReserve()
 	udpController := controller
 	dpiEnabled := dpiRoutingEnabled()
 	var dpiOwners map[string]string
@@ -428,16 +446,23 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		return value
 	}
 	emit := func(src string, r Rule, tag string) {
+		if r.Disabled {
+			return
+		}
 		exitMark := mark(r.Exit)
 		markRule := func(value int) string {
 			pin := ""
 			if pinFlows {
 				pin = fmt.Sprintf("ct mark set (ct mark & 0xff00ffff) | 0x%x ", value<<16)
 			}
-			return fmt.Sprintf("counter meta mark set 0x%x %sreturn comment \"%s\"", value, pin, tag)
+			return fmt.Sprintf("counter meta mark set 0x%x %sreturn comment %q", value, pin, safeRuleTag(tag))
 		}
 		mk := markRule(exitMark)
 		if r.Last {
+			if r.Exit == globalEgressID && problem.IsValid() {
+				lines = append(lines, fmt.Sprintf("    %s ct state new ip daddr %s tcp dport %d meta time < %q %s",
+					src, problem.Addr(), problem.Port(), pathDiagnosticExpiry(problemSample), markRule(int(byOwner[problemExit].Mark))))
+			}
 			lines = append(lines, fmt.Sprintf("    %s %s", src, mk))
 			return
 		}
@@ -493,11 +518,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		case dst != "":
 			lines = append(lines, fmt.Sprintf("    %s%s %s", src, dst, mk))
 		default:
-			lines = append(lines, "    # правило «"+r.Title+"» пропущено: адреса не определились")
+			lines = append(lines, "    # правило пропущено: адреса не определились")
 		}
 	}
 	members := map[string][]string{}
-	for _, c := range clients {
+	for _, c := range append(slices.Clone(clients), lanPolicyClients(model, zones)...) {
 		if c.Off {
 			continue
 		}
@@ -534,6 +559,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			}
 		}
 	}
+	if len(zones) != 0 && len(model.Profiles) != 0 {
+		for _, r := range model.Profiles[0].Rules {
+			emit("iifname "+ingressInterfaces(zones), r, "lan/"+model.Profiles[0].ID+"_"+r.ID)
+		}
+	}
 	var b strings.Builder
 	b.WriteString("# VpnGuard: создано автоматически, вручную не править\ntable inet vpnguard\ndelete table inet vpnguard\ntable inet vpnguard {\n")
 	b.WriteString(strings.Join(sets, "\n"))
@@ -553,7 +583,16 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 		flowRestore = "    ct mark & 0x00ff0000 { " + strings.Join(marks, ", ") + " } meta mark set (ct mark & 0x00ff0000) >> 16 return\n"
 	}
-	fmt.Fprintf(&b, "\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname != \"%s\" return\n%s%s%s\n  }\n", wg, localBypass, flowRestore, strings.Join(lines, "\n"))
+	if len(zones) == 0 {
+		fmt.Fprintf(&b, "\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname != \"%s\" return\n%s%s%s\n  }\n", wg, localBypass, flowRestore, strings.Join(lines, "\n"))
+	} else {
+		fmt.Fprintf(&b, "\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname %q goto client_policy\n", wg)
+		fmt.Fprintf(&b, "    iifname %s meta mark set 0\n", ingressInterfaces(zones))
+		for _, zone := range zones {
+			fmt.Fprintf(&b, "    %s goto client_policy\n", ingressSource(zone))
+		}
+		fmt.Fprintf(&b, "  }\n  chain client_policy {\n%s%s%s\n  }\n", localBypass, flowRestore, strings.Join(lines, "\n"))
+	}
 	if len(localNetworks) > 0 {
 		fmt.Fprintf(&b, "  chain management_output {\n    type route hook output priority mangle; policy accept;\n    meta mark & 0x40000000 != 0 return\n    ip daddr { %s } meta mark set 0x14 comment \"local management bypass\"\n  }\n", strings.Join(localNetworks, ", "))
 	}
@@ -575,14 +614,18 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		if r.Table == "" || r.Table == "main" {
 			continue
 		}
+		ingress := fmt.Sprintf("%q", wg)
+		if len(zones) != 0 {
+			ingress = strings.Replace(ingressInterfaces(zones), "{ ", "{ "+ingress+", ", 1)
+		}
 		if e == nil || e.Iface == "" {
-			fmt.Fprintf(&b, "    iifname %q meta mark 0x%x counter drop\n", wg, r.Mark)
+			fmt.Fprintf(&b, "    iifname %s meta mark 0x%x counter drop\n", ingress, r.Mark)
 			continue
 		}
 		if e.TCPOnly {
-			fmt.Fprintf(&b, "    iifname %q meta mark 0x%x meta l4proto != tcp counter drop\n", wg, r.Mark)
+			fmt.Fprintf(&b, "    iifname %s meta mark 0x%x meta l4proto != tcp counter drop\n", ingress, r.Mark)
 		}
-		fmt.Fprintf(&b, "    iifname %q meta mark 0x%x oifname != %q counter drop\n", wg, r.Mark, e.Iface)
+		fmt.Fprintf(&b, "    iifname %s meta mark 0x%x oifname != %q counter drop\n", ingress, r.Mark, e.Iface)
 	}
 	if pinFlows {
 		// Старый поток при отказе выхода не должен провалиться в main и обойти запрет.
@@ -611,7 +654,15 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		fmt.Fprintf(&b, "  chain wg_public_dns {\n    type nat hook prerouting priority dstnat; policy accept;\n")
 		fmt.Fprintf(&b, "    iifname %q ip saddr %s.0/24 meta mark 0x%x ip daddr { 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment \"wg.zapret.dns\"\n  }\n", wg, sub, byOwner["zapret"].Mark)
 	}
-	fmt.Fprintf(&b, "  chain nat {\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr %s.0/24 oifname != \"%s\" masquerade\n  }\n}\n", sub, wg)
+	b.WriteString(ingressAccountingRules(zones, wg))
+	fmt.Fprintf(&b, "  chain nat {\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr %s.0/24 oifname != \"%s\" masquerade\n", sub, wg)
+	for _, zone := range zones {
+		if len(localNetworks) != 0 {
+			fmt.Fprintf(&b, "    %s ip daddr { %s } return\n", ingressSource(zone), strings.Join(localNetworks, ", "))
+		}
+		fmt.Fprintf(&b, "    %s oifname != %q meta mark != 0 masquerade\n", ingressSource(zone), zone.Interface)
+	}
+	b.WriteString("  }\n}\n")
 	for _, exit := range exits {
 		r, e := exit.resource, exit.config
 		if e == nil || e.Iface == "" || e.Block {
@@ -660,6 +711,9 @@ func applyRoutes(reason string, keepLast bool) error {
 	err := routeOperation(reason, false, keepLast, func() error { return applyLocked(reason) })
 	if err == nil {
 		err = markWGBootGuardReady()
+	}
+	if err == nil {
+		err = markIngressGuardReady()
 	}
 	if errors.Is(err, errRoutePending) {
 		routeApplyDeferred = true
@@ -824,12 +878,25 @@ func setRoutes(n Routes) error {
 	return setRoutesFrom(n, "")
 }
 func setRoutesFrom(n Routes, requester string) error {
+	return setRoutesRevision(n, requester, "")
+}
+
+func setRoutesRevision(n Routes, requester, revision string) error {
 	if err := validateRoutes(&n); err != nil {
+		return err
+	}
+	if err := validateRouteEdits(n); err != nil {
 		return err
 	}
 	applyMu.Lock()
 	defer applyMu.Unlock()
 	return routeOperation("изменение маршрутов в веб-интерфейсе", true, true, func() error {
+		rtMu.Lock()
+		current := routeRevision(rt)
+		rtMu.Unlock()
+		if revision != "" && current != revision {
+			return errors.New("Маршруты изменились. Обновите страницу и повторите изменение")
+		}
 		activeRouteChange.Requester = requester
 		change, err := ensureRouteJournal()
 		if err != nil {

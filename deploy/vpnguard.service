@@ -1,6 +1,7 @@
 [Unit]
 Description=VpnGuard — управление VPN-шлюзом
 After=network-online.target
+After=vpnguard-ingress-guard.service
 Wants=network-online.target
 
 [Service]

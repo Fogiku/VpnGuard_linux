@@ -1,0 +1,17 @@
+[Unit]
+Description=VpnGuard LAN ingress guard
+DefaultDependencies=no
+RequiresMountsFor=/usr/local/bin/vpnguard /var/lib/vpnguard
+After=local-fs.target nftables.service
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vpnguard --ingress-guard
+RemainAfterExit=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=network-pre.target

@@ -34,6 +34,7 @@ func main() {
 	writeWg := flag.Bool("write-wg-config", false, "вместе с --import записать /etc/wireguard; службы не запускать")
 	version := flag.Bool("version", false, "показать версию и выйти")
 	networkCheck := flag.Bool("check-network-settings", false, "проверить сетевые настройки без запуска служб")
+	ingressGuard := flag.Bool("ingress-guard", false, "загрузить ранний сетевой guard для доверенных входов LAN")
 	reserveAddr := flag.String("reserve-target-check", "", "проверка целей из испытательной сети")
 	scoreTargets := flag.Bool("reserve-score", false, "вернуть результаты проверки каждой цели")
 	videoID := flag.String("reserve-video", "jNQXAC9IVRw", "контрольный ролик")
@@ -104,7 +105,7 @@ func main() {
 		fmt.Println("не удалось создать папку данных:", err)
 		os.Exit(1)
 	}
-	if !*networkCheck {
+	if !*networkCheck && !*ingressGuard {
 		unlock, err := lockGatewayInstance()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "не удалось занять каталог данных; проверьте, не работает ли агент или импорт с этим каталогом:", err)
@@ -115,6 +116,19 @@ func main() {
 	if err := loadCfg(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if *ingressGuard {
+		zones, err := configuredIngress()
+		if err == nil && len(zones) != 0 && !Sim {
+			if out, code := S.Run(10*time.Second, ingressGuardRules(zones, wgMod.iface()), "nft", "-f", "-"); code != 0 {
+				err = fmt.Errorf("ранний guard LAN: %s", strings.TrimSpace(out))
+			}
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 	if *networkCheck {
 		if _, err := parseLocalNetworks(cfg("net.localNetworks", "")); err != nil {
@@ -145,6 +159,13 @@ func main() {
 		}
 		if err == nil {
 			_, err = parseColdWireGuard(cfg(coldWireGuardKey, ""), cfg("vpn.extraWireGuard", ""))
+		}
+		if err == nil {
+			var zones []IngressZone
+			zones, err = configuredIngress()
+			if err == nil && len(zones) != 0 {
+				err = validateIngressRoles(zones, egressProviders())
+			}
 		}
 		if err == nil {
 			_, err = decodeSecureDNS(cfg("dns.secureResolvers", ""))
@@ -196,6 +217,17 @@ func main() {
 	}
 	for _, exit := range exits {
 		Register(exit)
+	}
+	zones, err := configuredIngress()
+	if err == nil && len(zones) != 0 {
+		err = validateIngressRoles(zones, egressProviders())
+		if err == nil && !Sim {
+			err = checkIngressGuard(zones)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	if err := loadRoutes(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

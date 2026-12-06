@@ -98,6 +98,22 @@ func (m *inet) Fields() []Field {
 	return fields
 }
 func (m *inet) Set(key, value string) error {
+	if key == "net.wan" {
+		zones, err := configuredIngress()
+		if err != nil {
+			return err
+		}
+		if len(zones) != 0 {
+			if !extraIfaceName.MatchString(value) {
+				return fmt.Errorf("при настроенном LAN нужен явно назначенный интерфейс WAN")
+			}
+			for _, zone := range zones {
+				if zone.Interface == value {
+					return fmt.Errorf("%s уже назначен доверенным входом", value)
+				}
+			}
+		}
+	}
 	if key == "modules.olc" {
 		olcControl.Lock()
 		defer olcControl.Unlock()

@@ -36,6 +36,9 @@ func viewRules(rs []Rule, policy map[string]ExitPolicy, controller adaptiveContr
 	out := make([]ruleView, 0, len(rs))
 	for _, r := range rs {
 		e, s, w := controller.choose(r.Exit, policy[r.Exit])
+		if r.Disabled {
+			e, s, w = "", "disabled", "Правило отключено"
+		}
 		out = append(out, ruleView{r, e, s, w})
 	}
 	return out
@@ -112,7 +115,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		}
 		exit := m.Exit()
 		mods = append(mods, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "status": st, "fields": fields,
-			"actions": acts, "tables": tables, "exit": exit != nil, "metrics": metrics, "page": visible, "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
+			"actions": acts, "tables": tables, "role": moduleRole(m, exit), "exit": exit != nil, "metrics": metrics, "page": visible, "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
 		if exit != nil {
 			addExit(m.ID(), m.Name(), m.Color(), st, *exit, egressDescriptor(moduleProvider(m)))
 		}
@@ -154,7 +157,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			available[id] = status
 		}
 	}
-	controller := adaptiveController{available: available, interfaces: interfaces, samples: samples, previous: previousSamples, target: target, now: now, act: pinFlows}
+	controller := adaptiveController{global: rt.Global, available: available, interfaces: interfaces, samples: samples, previous: previousSamples, target: target, now: now, act: pinFlows}
 	for _, exit := range exits {
 		id := exit["id"].(string)
 		policy := rt.Policy[id]
@@ -200,6 +203,15 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		clients = append(clients, map[string]any{"ip": c.IP, "name": c.Name, "on": c.On, "off": c.Off, "tx": tx, "rx": rx, "seen": c.Seen,
 			"profile": profileOf(c.IP), "overrides": viewRules(rt.Overrides[c.IP], rt.Policy, controller)})
 	}
+	model := rt
+	zones, _ := configuredIngress()
+	for _, c := range lanPolicyClients(model, zones) {
+		clients = append(clients, map[string]any{"ip": c.IP, "name": c.IP, "ingress": ingressZoneFor(zones, c.IP),
+			"profile": model.profileOf(c.IP), "overrides": viewRules(model.Overrides[c.IP], model.Policy, controller)})
+	}
+	revision := routeRevision(model)
+	globalExit, globalState, globalReason := controller.chooseGlobal()
+	problem, reserve, evidence := controller.globalHTTPSReserve()
 	rtMu.Unlock()
 	var pres []map[string]string
 	for _, k := range []string{"yt", "bank", "tg", "games"} {
@@ -210,6 +222,22 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		"hero":      map[string]any{"level": level, "title": title, "text": strings.Join(problems, " · ")},
 		"routes":    map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
 		"decisions": snapshotLog(&decRing)}
+	if page == "routes" || page == "" {
+		routePage := out["routes"].(map[string]any)
+		routePage["configuration"], routePage["revision"] = model, revision
+		routePage["globalDecision"] = map[string]any{"exit": globalExit, "state": globalState, "reason": globalReason}
+		if problem.IsValid() {
+			routePage["problemTraffic"] = map[string]any{"target": problem.String(), "reserve": reserve, "cause": evidence.Cause, "observedAt": evidence.ObservedAt}
+		}
+	}
+	if page == "gateway" {
+		inventory, err := gatewayInventory(zones)
+		var problem string
+		if err != nil {
+			problem = err.Error()
+		}
+		out["gateway"] = map[string]any{"interfaces": inventory, "ingress": ingressDefinitions(zones), "inventoryError": problem}
+	}
 	if page == "" {
 		out["releases"] = releases
 		out["development"] = development
@@ -633,7 +661,31 @@ func webHandler(addr string) http.Handler {
 		if err := json.Unmarshal(b["routes"], &n); err != nil {
 			return nil, err
 		}
-		return "Маршруты применены, проверяется связь", setRoutesFrom(n, str(b, "_remoteIP"))
+		return "Маршруты применены, проверяется связь", setRoutesRevision(n, str(b, "_remoteIP"), str(b, "revision"))
+	})
+	api("routes/validate", true, func(b map[string]json.RawMessage) (any, error) {
+		var model Routes
+		if err := json.Unmarshal(b["routes"], &model); err != nil {
+			return nil, err
+		}
+		if err := validateRoutes(&model); err != nil {
+			return nil, err
+		}
+		if err := validateRouteEdits(model); err != nil {
+			return nil, err
+		}
+		return "Правила прошли проверку", nil
+	})
+	api("network/preview", true, func(b map[string]json.RawMessage) (any, error) {
+		var plan InterfacePlan
+		if err := json.Unmarshal(b["plan"], &plan); err != nil {
+			return nil, err
+		}
+		preview, err := plan.preview()
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"interface": plan.Interface, "role": plan.Role, "netplan": string(preview)}, nil
 	})
 	api("sim", true, func(b map[string]json.RawMessage) (any, error) {
 		sim, ok := S.(*simSys)

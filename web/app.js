@@ -5,7 +5,7 @@ let DIAGNEW = true, S = null, PAGE = location.hash.slice(1) || 'home', DRAG = nu
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const rate = b => b >= 1e6 ? (b / 1e6).toFixed(1).replace('.', ',') + ' Мбит/с' : b > 0 && b < 1000 ? (b < 1 ? 'менее 1' : Math.round(b)) + ' бит/с' : Math.round((b || 0) / 1e3) + ' кбит/с';
-const FIXED = [['home', 'Главная'], ['routes', 'Маршруты']], TAIL = [['ai', 'Действия ИИ'], ['mon', 'Мониторинг'], ['diag', 'Диагностика'], ['logs', 'Журнал'], ['updates', 'Обновления']];
+const FIXED = [['home', 'Главная'], ['gateway', 'Интерфейсы и клиенты'], ['routes', 'Маршруты']], TAIL = [['ai', 'Действия ИИ'], ['mon', 'Мониторинг'], ['diag', 'Диагностика'], ['logs', 'Журнал'], ['updates', 'Обновления']];
 let TT = 0;
 function toast(t, bad) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; el.style.color = bad ? 'var(--bad)' : ''; clearTimeout(TT); TT = setTimeout(() => { el.style.display = 'none'; }, bad ? 6000 : 2800); }
 async function get(path, signal) { const r = await fetch('/api/' + path, { cache: 'no-store', signal }); if (r.status === 401) { login(); throw new Error('нужен пароль'); } const j = await r.json(); if (j.error) throw new Error(j.error); return j.result; }
@@ -385,8 +385,13 @@ async function refreshState(force, signal) {
   }
   $('ver').textContent = 'Linux · ' + S.version; $('simnote').hidden = !S.sim;
   $('adot').className = 'dot l' + S.hero.level; $('agent').textContent = 'агент на связи · ' + S.time;
-  const items = FIXED.concat(S.modules.filter(m => m.page).map(m => [m.id, m.name, m.status.level])).concat([null]).concat(TAIL);
-  const navHtml = items.map(x => x ? `<a href="#${x[0]}" class="${x[0] === PAGE ? 'sel' : ''}">${esc(x[1])}${x[0] === 'routes' ? ' <span class="new">новое</span>' : x.length > 2 ? ` <span class="dot ${x[2] >= 0 ? 'l' + x[2] : ''}"></span>` : ''}</a>` : '<hr>').join('');
+  const visible = S.modules.filter(m => m.page);
+  const links = items => items.map(([id,name,level]) => `<a href="#${esc(id)}" class="${id === PAGE ? 'sel' : ''}">${esc(name)}${level !== undefined ? ` <span class="dot ${level >= 0 ? 'l' + level : ''}"></span>` : ''}</a>`).join('');
+  const modules = role => visible.filter(m => m.role === role).map(m => [m.id, m.name, m.status.level]);
+  const group = (title, items) => items.length ? `<hr><div class="n3" style="padding:6px 12px">${title}</div>${links(items)}` : '';
+  const navHtml = links(FIXED.slice(0,2)) + group('Входящие сервисы', modules('ingress')) +
+    group('Исходящие сервисы', modules('egress')) + group('Управление трафиком', [FIXED[2], ...modules('traffic')]) +
+    group('Система', [...modules('system'), ...TAIL]);
   if ($('navitems').dataset.html !== navHtml && (force || !busyUI())) { $('navitems').innerHTML = navHtml; $('navitems').dataset.html = navHtml; }
   if (force || !busyUI()) render();
 }
@@ -395,7 +400,7 @@ function render() {
   if (!S) return;
   const all = FIXED.concat(TAIL).concat(S.modules.map(m => [m.id, m.name]));
   $('title').textContent = (all.find(x => x[0] === PAGE) || ['', 'Главная'])[1];
-  const fn = { home: pHome, ai: pAIJournal, routes: pRoutes, mon: pMon, diag: pDiag, logs: pLogs, updates: pUpdates }[PAGE] || (M(PAGE) ? pModule : pHome);
+  const fn = { home: pHome, gateway: pGateway, ai: pAIJournal, routes: pRoutes, mon: pMon, diag: pDiag, logs: pLogs, updates: pUpdates }[PAGE] || (M(PAGE) ? pModule : pHome);
   fn();
 }
 const hero = (lvl, title, text, extra) => `<div class="card hero st${lvl}"><div class="hero"><div><div class="big st${lvl}"><span class="dot ${lvl >= 0 ? 'l' + lvl : ''}"></span>${esc(title)}</div><div class="sub" style="margin-top:6px">${esc(text || '')}</div></div>${extra || ''}</div></div>`;
@@ -614,22 +619,55 @@ function pModule() {
 }
 // ---------------------------------------------------------------- маршруты
 const orderedRules = rules => rules.filter(r => !r.last).concat(rules.filter(r => r.last));
-function RT() { // рабочая копия маршрутов в том виде, в каком её принимает сервер
-  const r = S.routes, strip = x => ({ id: x.id, title: x.title, preset: x.preset || '', match: x.match || '', exit: x.exit, last: !!x.last });
-  const out = { profiles: r.profiles.map(p => ({ id: p.id, name: p.name, rules: orderedRules(p.rules).map(strip) })), clients: {}, overrides: {}, policy: {} };
-  r.clients.forEach(c => { out.clients[c.ip] = c.profile; if (c.overrides.length) out.overrides[c.ip] = orderedRules(c.overrides).map(strip); });
-  r.exits.forEach(e => { if (e.policy) out.policy[e.id] = { reserve: e.reserve || '', reserves: e.reserves || [], ifDown: e.ifDown || 'block', adaptive: !!e.adaptive, disabled: !!e.disabled }; });
-  return out;
+const routeDraftRevisions = new WeakMap();
+function RT(view = S.routes) {
+  const draft = structuredClone(view.configuration);
+  draft.clients ||= {}; draft.overrides ||= {}; draft.policy ||= {};
+  routeDraftRevisions.set(draft, view.revision);
+  return draft;
 }
-const saveRT = (rt, quiet) => post('routes', { routes: rt }, quiet);
+const saveRT = (rt, quiet) => post('routes', { routes: rt, revision: routeDraftRevisions.get(rt) }, quiet);
 const uid = p => p + Date.now().toString(36) + Math.floor(Math.random() * 99);
-const xopts = (cur, skip, none) => (none ? `<option value=""${cur ? '' : ' selected'}>нет</option>` : '') + S.routes.exits.filter(e => e.id !== skip).map(e => `<option value="${e.id}"${e.id === cur ? ' selected' : ''}>${esc(e.name)}</option>`).join('');
+const xopts = (cur, skip, none) => (none ? `<option value=""${cur ? '' : ' selected'}>нет</option>` : '') + S.routes.exits.concat(S.routes.configuration?.global ? [{id:'global',name:'Глобальная политика'}] : []).filter(e => e.id !== skip).map(e => `<option value="${e.id}"${e.id === cur ? ' selected' : ''}>${esc(e.name)}</option>`).join('');
 function ruleList() {
   const P = S.routes.profiles.find(p => p.id === SELP) || S.routes.profiles[0], c = S.routes.clients.find(x => x.ip === SELC && x.profile === P.id);
   const personal = orderedRules(c?.overrides || []).map((r,i) => ({r,sc:'o',i}));
   const profile = orderedRules(P.rules).map((r,i) => ({r,sc:'p',i}));
   const entries = personal.concat(profile);
   return {P, c, list: entries.filter(x => !x.r.last).concat(entries.filter(x => x.r.last))};
+}
+function pGateway() {
+  const view = S.gateway;
+  if (!view) return;
+  const rows = view.interfaces || [], clients = S.routes.clients || [];
+  const usage = S.networkTelemetry?.countersCurrent ? S.networkTelemetry.counters?.ingress || {} : {};
+  const bytes = (kind, iface) => usage[kind + '.' + iface]?.bytes?.toLocaleString() ?? '—';
+  const content = `<div class="sec">Физические и виртуальные интерфейсы</div><div class="card"><button type="button" id="network-preview">Предпросмотр Netplan</button>
+    ${view.inventoryError ? `<p class="err">${esc(view.inventoryError)}</p>` : ''}
+    ${rows.length ? `<table><tr><th>Интерфейс</th><th>Роль</th><th>Адреса</th><th>MTU</th><th>Состояние</th></tr>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.role || '—')}</td><td>${esc(r.addresses?.join(', ') || '—')}</td><td>${r.mtu}</td><td>${r.up ? 'Поднят' : 'Опущен'}</td></tr>`).join('')}</table>` : '<p>Нет данных об интерфейсах</p>'}</div>
+    <div class="sec">Входящие сервисы</div><div class="card"><table><tr><th>Сервис</th><th>Интерфейс</th><th>Разрешённые сети</th><th>От клиентов, байт</th><th>К клиентам, байт</th></tr>${view.ingress.map(r => `<tr><td>${esc(r.kind)}</td><td>${esc(r.interface)}</td><td>${esc(r.sources.join(', '))}</td><td>${bytes('upload', r.interface)}</td><td>${bytes('download', r.interface)}</td></tr>`).join('')}</table></div>
+    <div class="sec">Клиенты политик</div><div class="card">${clients.length ? `<table><tr><th>Клиент</th><th>IP</th><th>Вход</th><th>Профиль</th></tr>${clients.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.ip)}</td><td>${esc(c.ingress || 'WireGuard')}</td><td>${esc(S.routes.profiles.find(p => p.id === c.profile)?.name || '')}</td></tr>`).join('')}</table>` : '<p>Клиенты не назначены</p>'}<p><a href="#routes">Открыть правила клиентов</a></p></div>`;
+  if (setHtml(content, 'gateway' + JSON.stringify([view, usage, clients.map(c => [c.ip,c.name,c.profile,c.ingress])]))) $('network-preview').onclick = () => networkPreview(rows);
+}
+function networkPreview(rows) {
+  modal(`<div class="sec">Предпросмотр Netplan</div><form id="preview-network">
+    <div class="row"><label>Интерфейс <input name="interface" list="known-interface" required></label><datalist id="known-interface">${rows.map(r => `<option value="${esc(r.name)}"></option>`).join('')}</datalist>
+    <label>Роль <select name="role"><option value="wan">WAN</option><option value="lan">LAN</option><option value="management">Management</option><option value="transit">Transit</option></select></label></div>
+    <div class="row"><label>IPv4 <select name="mode"><option value="dhcp">DHCP</option><option value="static">Статический</option></select></label>
+    <label>Адрес и префикс <input name="address" placeholder="192.168.10.2/24"></label><label>Шлюз <input name="gateway"></label></div>
+    <div class="row"><label>DNS через запятую <input name="dns"></label><label>MTU <input type="number" name="mtu" min="576" max="9216"></label>
+    <label>IPv6 <select name="ipv6"><option value="off">Выключен</option><option value="link-local">Link-local</option><option value="auto">Авто</option></select></label></div>
+    <div class="row"><label>Родитель VLAN <input name="parent" list="known-interface"></label><label>VLAN <input type="number" name="vlan" min="1" max="4094"></label></div>
+    <button class="p" type="submit">Проверить и показать конфигурацию</button>
+    <pre id="preview-output" aria-live="polite"></pre></form>`);
+  $('preview-network').onsubmit = async ev => {
+    ev.preventDefault();
+    const plan = Object.fromEntries(new FormData(ev.currentTarget));
+    plan.dns = plan.dns.split(',').map(value => value.trim()).filter(Boolean);
+    plan.mtu = Number(plan.mtu); plan.vlan = Number(plan.vlan);
+    const result = await post('network/preview', {plan}, true);
+    if (result && $('preview-output')) $('preview-output').textContent = result.netplan;
+  };
 }
 function pRoutes() {
   const R = S.routes; if (!R.profiles.some(p => p.id === SELP)) SELP = R.profiles[0].id;
@@ -642,7 +680,7 @@ function pRoutes() {
   const rules = list.map((x, k) => { const r = x.r, n = list.filter(y => y.sc === x.sc && !y.r.last).length, fixed = r.last;
     return `<div class="fnode rule${x.sc === 'o' ? ' ov' : ''}" data-rule="${k}"><div class="row rhead">${fixed ? '' : `<span class="grip" draggable="true" data-drag="rule" data-k="${k}" title="Перетащите, чтобы изменить порядок">⠿</span>`}<span class="num">${k + 1}</span>
       <div class="grow"><div class="n1">${esc(r.title)}</div><div class="n3">${x.sc === 'o' ? 'только ' + esc(c.name) + ' · ' : ''}${r.last ? (x.sc === 'p' && c?.overrides.some(rule => rule.last) ? 'по умолчанию для профиля · у клиента свой выход' : 'правило по умолчанию') : esc(r.preset ? (R.presets.find(p => p.id === r.preset) || {}).match : r.match)}</div></div>
-      ${fixed ? '' : `<button type="button" class="sq" data-mv="${k}:-1" aria-label="Поднять"${x.i === 0 ? ' disabled' : ''}>↑</button><button type="button" class="sq" data-mv="${k}:1" aria-label="Опустить"${x.i >= n - 1 ? ' disabled' : ''}>↓</button><button type="button" class="sq bad" data-del="${k}" aria-label="Удалить правило">×</button>`}</div>
+      ${fixed ? '' : `<button type="button" data-edit-rule="${k}">Изменить</button><button type="button" data-copy-rule="${k}">Копировать</button><button type="button" data-toggle-rule="${k}">${r.disabled ? 'Включить' : 'Отключить'}</button><button type="button" class="sq" data-mv="${k}:-1" aria-label="Поднять"${x.i === 0 ? ' disabled' : ''}>↑</button><button type="button" class="sq" data-mv="${k}:1" aria-label="Опустить"${x.i >= n - 1 ? ' disabled' : ''}>↓</button><button type="button" class="sq bad" data-del="${k}" aria-label="Удалить правило">×</button>`}</div>
       <div class="row"><label class="lbl" for="rx${k}">Выход</label><select id="rx${k}" data-rx="${k}">${xopts(r.exit)}</select></div>${r.why ? `<div class="note ${r.state}">${esc(r.why)}</div>` : ''}<span class="port" data-port="${k}" title="Потяните к узлу справа, чтобы сменить выход"></span></div>`; }).join('');
   const exitName = id => esc(R.exits.find(x => x.id === id)?.name || id);
   const exits = R.exits.map(e => `<div class="fnode xnode${e.up ? '' : ' down'}" data-exit="${e.id}" style="--xc:${e.color}"><div class="row"><span class="dot ${e.level >= 0 ? 'l' + e.level : ''}"></span><span class="n1 grow">${esc(e.name)}</span>
@@ -656,9 +694,11 @@ function pRoutes() {
   const extra = (S.routeResources || []).filter(r => r.priority && Number(r.table) >= 103 && Number(r.table) <= 199);
   const assignments = extra.length ? '<div class="card"><div class="sec">Назначения дополнительных VPN</div><table><tr><th>Выход</th><th>Метка</th><th>Таблица</th><th>Приоритет</th></tr>' +
     extra.map(r => `<tr><td>${esc(M(r.owner)?.name || r.owner)}</td><td>0x${r.mark.toString(16)}</td><td>${esc(r.table)}</td><td>${r.priority}</td></tr>`).join('') + '</table></div>' : '';
-  const key = 'routes' + JSON.stringify([extra, S.routeResourceError, R.profiles, R.clients.map(x => [x.ip, x.name, x.on, x.profile, x.overrides]), R.exits, R.pinFlows, SELP, SELC, OPENX, R.canRollback]);
+  const key = 'routes' + JSON.stringify([extra, S.routeResourceError, R.profiles, R.clients.map(x => [x.ip, x.name, x.on, x.profile, x.overrides]), R.exits, R.pinFlows, R.revision, R.globalDecision, R.problemTraffic, R.events, SELP, SELC, OPENX, R.canRollback]);
   const done = setHtml(hero(lvl, ['Все маршруты работают', 'Есть предупреждения', 'Часть трафика заблокирована'][lvl], whys.join(' · ') || 'Последнее применение правил: ' + (R.applyInfo || 'ещё не применялись'),
-      `<div class="row"><button type="button" id="btrial">Испытать выход</button><button type="button" id="bnft">Показать правила nftables</button>${R.canRollback ? '<button type="button" id="brb">Откатить последнее изменение</button>' : ''}</div>`) +
+      `<div class="row"><button type="button" id="global-egress">Глобальная политика</button><button type="button" id="route-io">Импорт и экспорт</button><button type="button" id="btrial">Испытать выход</button><button type="button" id="bnft">Показать правила nftables</button>${R.canRollback ? '<button type="button" id="brb">Откатить последнее изменение</button>' : ''}</div>`) +
+    (R.configuration.global ? `<div class="card"><b>Глобальная политика</b> · ${R.configuration.global.order.map(exitName).join(' → ')}<p>Текущий выход · ${exitName(R.globalDecision.exit)} ${esc(R.globalDecision.reason)}</p>
+      ${R.problemTraffic ? `<p>HTTPS ${esc(R.problemTraffic.target)} · ${esc(R.problemTraffic.cause)} · резерв ${exitName(R.problemTraffic.reserve)} · ${new Date(R.problemTraffic.observedAt * 1000).toLocaleTimeString()}</p>` : ''}</div>` : '') +
     (S.routeResourceError ? '<div class="card err">' + esc(S.routeResourceError) + '</div>' : '') + assignments +
     `<div class="sec">Профили и клиенты</div><div class="profiles">${tiles}</div>
     <form class="row" id="fprof" style="margin-top:10px"><label class="lbl" for="npn">Новый профиль</label><input type="text" id="npn" placeholder="Гости"><button type="submit">+ Создать профиль</button></form>
@@ -675,12 +715,15 @@ function pRoutes() {
             <div class="row" id="nrbox" hidden><div class="field"><label for="nrt">Название</label><input type="text" id="nrt" placeholder="Мои сайты"></div><div class="field grow"><label for="nrm">Домены, адреса, сети и порты через запятую или одно условие nDPI</label><input type="text" id="nrm" placeholder="example.org, udp:27000-27100 или dpi:tls.youtube" style="width:100%"></div></div>
             <div class="row"><button type="submit" class="p">+ Добавить правило</button><span class="err" id="nre"></span></div></form></div>
         <div class="col"><div class="fglh">Куда · узлы-выходы</div>${exits}</div></div></div></div>
+    <div class="sec">История изменений маршрутов</div><div class="card">${R.events.length ? R.events.slice(-8).reverse().map(e => `<p>${esc(new Date(e.at).toLocaleString())} · ${esc(e.reason)} · ${esc(e.status)}</p>`).join('') : 'Изменений пока нет'}</div>
     <div class="sec">Журнал решений</div><div class="card">${decisions(8)}</div>`, key);
   if (!done) return;
   requestAnimationFrame(wires);
   const pg = $('page'), q = (s, f) => pg.querySelectorAll(s).forEach(f);
+  $('global-egress').onclick = () => editGlobalEgress(R, P.id);
+  $('route-io').onclick = () => importExportRoutes(R);
   $('btrial').onclick = () => {
-    const peers = R.clients.filter(x => !x.off);
+    const peers = R.clients.filter(x => !x.off && !x.ingress);
     const exits = R.exits.filter(x => x.up && x.id !== 'block');
     if (!peers.length || !exits.length) { toast('Нужны включённый WG-клиент и доступный выход', true); return; }
     modal(`<div class="sec">Испытать выход</div><p>Проверка создаёт отдельную политику для одного клиента и освобождает испытательные ресурсы после завершения.</p>
@@ -702,7 +745,7 @@ function pRoutes() {
   q('[data-selc]', t => { t.onclick = () => { SELC = SELC === t.dataset.selc ? '' : t.dataset.selc; render(); }; });
   q('[data-xedit]', b => { b.onclick = () => { OPENX = OPENX === b.dataset.xedit ? '' : b.dataset.xedit; render(); }; });
   q('[data-pol]', s => { s.onchange = () => {
-    const [id, k] = s.dataset.pol.split(':'), rt = RT(), policy = rt.policy[id];
+    const [id, k] = s.dataset.pol.split(':'), rt = RT(R), policy = rt.policy[id] ||= {};
     if (k === 'reserves') {
       policy.reserves = s.value.split(',').map(id => id.trim()).filter(Boolean);
       policy.reserve = policy.reserves[0] || '';
@@ -712,18 +755,84 @@ function pRoutes() {
     s.blur(); saveRT(rt);
   }; });
   const at = (rt, k) => { const x = list[k]; return x.sc === 'o' ? rt.overrides[SELC] : rt.profiles.find(p => p.id === P.id).rules; };
-  q('[data-rx]', s => { s.onchange = () => { const k = +s.dataset.rx, rt = RT(); at(rt, k)[list[k].i].exit = s.value; s.blur(); saveRT(rt); }; });
-  q('[data-del]', b => { b.onclick = () => { const k = +b.dataset.del, rt = RT(); at(rt, k).splice(list[k].i, 1); if (rt.overrides[SELC] && !rt.overrides[SELC].length) delete rt.overrides[SELC]; saveRT(rt); }; });
-  q('[data-mv]', b => { b.onclick = () => { const [k, d] = b.dataset.mv.split(':').map(Number), rt = RT(), a = at(rt, k), i = list[k].i; a.splice(i + d, 0, a.splice(i, 1)[0]); saveRT(rt, true); }; });
-  $('pname').onchange = ev => { const rt = RT(); rt.profiles.find(p => p.id === P.id).name = ev.target.value.trim(); ev.target.blur(); saveRT(rt); };
-  $('bdelp').onclick = async () => { if (!(await ask(`Удалить профиль «${P.name}»? Его клиенты перейдут в первый из оставшихся профилей.`, 'Удалить'))) return; const rt = RT(); rt.profiles = rt.profiles.filter(p => p.id !== P.id); Object.keys(rt.clients).forEach(ip => { if (rt.clients[ip] === P.id) rt.clients[ip] = rt.profiles[0].id; }); SELP = ''; saveRT(rt); };
-  $('fprof').onsubmit = ev => { ev.preventDefault(); const name = $('npn').value.trim(); if (!name) return toast('Введите название профиля', true); const rt = RT(), id = uid('p'); rt.profiles.push({ id: id, name: name, rules: [{ id: uid('r'), title: 'Всё остальное', exit: 'meduza', last: true }] }); SELP = id; document.activeElement.blur(); saveRT(rt); };
+  q('[data-edit-rule]', b => { b.onclick = () => {
+    const k = +b.dataset.editRule, rt = RT(R);
+    editRouteRule(at(rt, k)[list[k].i], () => saveRT(rt));
+  }; });
+  q('[data-copy-rule]', b => { b.onclick = () => {
+    const k = +b.dataset.copyRule, rt = RT(R), rules = at(rt, k), index = list[k].i;
+    const copy = { ...rules[index], id: uid('r'), title: rules[index].title + ' · копия', disabled: true };
+    rules.splice(index + 1, 0, copy);
+    editRouteRule(copy, () => saveRT(rt));
+  }; });
+  q('[data-toggle-rule]', b => { b.onclick = () => {
+    const k = +b.dataset.toggleRule, rt = RT(R), r = at(rt, k)[list[k].i];
+    r.disabled = !r.disabled; saveRT(rt);
+  }; });
+  q('[data-rx]', s => { s.onchange = () => { const k = +s.dataset.rx, rt = RT(R); at(rt, k)[list[k].i].exit = s.value; s.blur(); saveRT(rt); }; });
+  q('[data-del]', b => { b.onclick = () => { const k = +b.dataset.del, rt = RT(R); at(rt, k).splice(list[k].i, 1); if (rt.overrides[SELC] && !rt.overrides[SELC].length) delete rt.overrides[SELC]; saveRT(rt); }; });
+  q('[data-mv]', b => { b.onclick = () => { const [k, d] = b.dataset.mv.split(':').map(Number), rt = RT(R), a = at(rt, k), i = list[k].i; a.splice(i + d, 0, a.splice(i, 1)[0]); saveRT(rt, true); }; });
+  $('pname').onchange = ev => { const rt = RT(R); rt.profiles.find(p => p.id === P.id).name = ev.target.value.trim(); ev.target.blur(); saveRT(rt); };
+  $('bdelp').onclick = async () => { if (!(await ask(`Удалить профиль «${P.name}»? Его клиенты перейдут в первый из оставшихся профилей.`, 'Удалить'))) return; const rt = RT(R); rt.profiles = rt.profiles.filter(p => p.id !== P.id); Object.keys(rt.clients).forEach(ip => { if (rt.clients[ip] === P.id) rt.clients[ip] = rt.profiles[0].id; }); SELP = ''; saveRT(rt); };
+  $('fprof').onsubmit = ev => { ev.preventDefault(); const name = $('npn').value.trim(); if (!name) return toast('Введите название профиля', true); const rt = RT(R), id = uid('p'); rt.profiles.push({ id: id, name: name, rules: [{ id: uid('r'), title: 'Всё остальное', exit: 'meduza', last: true }] }); SELP = id; document.activeElement.blur(); saveRT(rt); };
   $('nrw').onchange = () => { $('nrbox').hidden = $('nrw').value !== ''; };
-  $('frule').onsubmit = ev => { ev.preventDefault(); const pre = $('nrw').value, rt = RT(), sc = $('nrs').value;
+  $('frule').onsubmit = ev => { ev.preventDefault(); const pre = $('nrw').value, rt = RT(R), sc = $('nrs').value;
     const rule = { id: uid('r'), exit: $('nrx').value, preset: pre, title: pre ? R.presets.find(p => p.id === pre).title : ($('nrt').value.trim() || 'Свой список'), match: pre ? '' : $('nrm').value.trim() };
     if (!pre && !rule.match) { $('nre').textContent = 'Введите домен, адрес, порт или условие nDPI'; return; }
-    if (sc === 'o') (rt.overrides[SELC] = rt.overrides[SELC] || []).push(rule); else { const a = rt.profiles.find(p => p.id === P.id).rules; a.splice(a.length - 1, 0, rule); }
+    if (sc === 'o') { const rules = rt.overrides[SELC] ||= []; const fallback = rules.findIndex(r => r.last); rules.splice(fallback < 0 ? rules.length : fallback, 0, rule); } else { const a = rt.profiles.find(p => p.id === P.id).rules; a.splice(a.length - 1, 0, rule); }
     document.activeElement.blur(); saveRT(rt); };
+}
+function editRouteRule(rule, apply) {
+  modal(`<div class="sec">Изменение правила</div><form id="edit-rule">
+    <div class="field"><label for="edit-title">Название</label><input id="edit-title" value="${esc(rule.title)}" required></div>
+    <div class="field"><label for="edit-preset">Условие</label><select id="edit-preset"><option value="">Свой список</option>${S.routes.presets.map(p => `<option value="${esc(p.id)}"${p.id === rule.preset ? ' selected' : ''}>${esc(p.title)}</option>`).join('')}</select></div>
+    <div class="field" id="edit-match-wrap"><label for="edit-match">Домены, адреса, порты или условие nDPI</label><input id="edit-match" value="${esc(rule.match || '')}"></div>
+    <div class="field"><label for="edit-exit">Выход</label><select id="edit-exit">${xopts(rule.exit)}</select></div>
+    <label><input type="checkbox" id="edit-disabled"${rule.disabled ? ' checked' : ''}> Правило отключено</label>
+    <div class="row"><button class="p" type="submit">Применить</button></div></form>`);
+  const updateMatch = () => { $('edit-match-wrap').hidden = !!$('edit-preset').value; $('edit-match').required = !$('edit-preset').value; };
+  $('edit-preset').onchange = updateMatch; updateMatch();
+  $('edit-rule').onsubmit = async ev => {
+    ev.preventDefault();
+    rule.title = $('edit-title').value.trim();
+    rule.preset = $('edit-preset').value;
+    rule.match = rule.preset ? '' : $('edit-match').value.trim();
+    rule.exit = $('edit-exit').value;
+    rule.disabled = $('edit-disabled').checked;
+    if (await apply()) closeModal();
+  };
+}
+function editGlobalEgress(R, profileId) {
+  const draft = RT(R), policy = draft.global || {order:[], mode:'adaptive', ifDown:'block'};
+  const modeNames = {adaptive:'Адаптивный приоритет',priority:'Строгий приоритет',latency:'Минимальная задержка',stability:'Максимальная стабильность',manual:'Ручной'};
+  const ids = R.exits.filter(e => e.id !== 'block');
+  modal(`<div class="sec">Глобальная политика</div><form id="edit-global">
+    <div class="field"><label for="global-order">ID выходов в порядке приоритета</label><input id="global-order" required value="${esc(policy.order.join(', '))}"><p>${ids.map(e => `${esc(e.name)} — <code>${esc(e.id)}</code>`).join(' · ')}</p></div>
+    <div class="field"><label for="global-mode">Режим</label><select id="global-mode">${Object.entries(modeNames).map(([id,n]) => `<option value="${id}"${policy.mode === id ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
+    <div class="field"><label for="global-failure">Если выбранные выходы недоступны</label><select id="global-failure"><option value="block">Блокировать</option><option value="direct"${policy.ifDown === 'direct' ? ' selected' : ''}>Напрямую</option></select></div>
+    <label><input type="checkbox" id="global-default" checked> Сделать выходом по умолчанию для открытого профиля</label>
+    <div class="row"><button class="p" type="submit">Применить</button></div></form>`);
+  $('edit-global').onsubmit = async ev => {
+    ev.preventDefault();
+    draft.global = {order: $('global-order').value.split(',').map(x => x.trim()).filter(Boolean), mode: $('global-mode').value, ifDown: $('global-failure').value};
+    if ($('global-default').checked) draft.profiles.find(p => p.id === profileId).rules.at(-1).exit = 'global';
+    if (await saveRT(draft)) closeModal();
+  };
+}
+function importExportRoutes(R) {
+  const draft = RT(R);
+  modal(`<div class="sec">Импорт и экспорт правил</div><form id="routes-import"><div class="field"><label for="routes-json">Политики в формате JSON</label><textarea id="routes-json" rows="12"></textarea></div>
+    <div class="row"><button type="button" id="route-validate">Проверить</button><button type="submit" class="p">Применить</button></div></form>`);
+  $('routes-json').value = JSON.stringify(draft, null, 2);
+  const parse = () => {
+    try { return JSON.parse($('routes-json').value); }
+    catch (e) { toast(e.message, true); return null; }
+  };
+  $('route-validate').onclick = () => { const routes = parse(); if (routes) post('routes/validate', {routes}); };
+  $('routes-import').onsubmit = async ev => {
+    ev.preventDefault(); const routes = parse();
+    if (routes && await post('routes', {routes, revision:R.revision})) closeModal();
+  };
 }
 function curve(x1, y1, x2, y2) { const m = (x1 + x2) / 2; return `M${x1} ${y1} C${m} ${y1} ${m} ${y2} ${x2} ${y2}`; }
 function wires() {

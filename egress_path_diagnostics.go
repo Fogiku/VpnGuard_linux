@@ -11,11 +11,12 @@ import (
 const pathDiagnosisMaxAge = 150
 
 type pathDiagnostic struct {
-	Exit       string `json:"exit"`
-	Cause      string `json:"cause"`
-	Scope      string `json:"scope"`
-	HTTPStatus int    `json:"httpStatus,omitempty"`
-	ObservedAt int64  `json:"observedAt"`
+	controlExit string
+	Exit        string `json:"exit"`
+	Cause       string `json:"cause"`
+	Scope       string `json:"scope"`
+	HTTPStatus  int    `json:"httpStatus,omitempty"`
+	ObservedAt  int64  `json:"observedAt"`
 }
 
 var pathDiagnostics struct {
@@ -96,6 +97,7 @@ func collectPathDiagnostics(targets []qualityTarget) {
 		control := observeHTTPSPath(candidates[(index+1)%len(candidates)], endpoint)
 		if result.Cause != "https-responding" && control.Cause == "https-responding" {
 			result.Scope = "control-responded"
+			result.controlExit = control.Exit
 		} else if result.Cause == control.Cause {
 			result.Scope = "both-paths"
 		}

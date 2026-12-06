@@ -51,13 +51,14 @@ type zapretTraffic struct {
 }
 
 type ruleCountView struct {
-	Zapret    zapretTraffic `json:"zapret"`
-	Revision  uint64        `json:"revision"`
-	At        int64         `json:"at"`
-	Applied   string        `json:"applied"`
-	Rows      []ruleCount   `json:"rows"`
-	Truncated bool          `json:"truncated"`
-	Error     string        `json:"error,omitempty"`
+	Zapret    zapretTraffic           `json:"zapret"`
+	Ingress   map[string]packetTotals `json:"ingress,omitempty"`
+	Revision  uint64                  `json:"revision"`
+	At        int64                   `json:"at"`
+	Applied   string                  `json:"applied"`
+	Rows      []ruleCount             `json:"rows"`
+	Truncated bool                    `json:"truncated"`
+	Error     string                  `json:"error,omitempty"`
 }
 
 var networkTelemetry struct {
@@ -308,10 +309,10 @@ func collectQuality() {
 	networkTelemetry.window.record(filtered)
 	networkTelemetry.Unlock()
 	recordEgressExperience(filtered, time.Now().Unix())
-	refreshAdaptiveRoutes()
 	if budget.HTTPSDiagnostics {
 		collectPathDiagnostics(current)
 	}
+	refreshAdaptiveRoutes()
 }
 
 func ruleLabels() map[string]string {
@@ -329,18 +330,23 @@ func ruleLabels() map[string]string {
 	}
 	for _, p := range rt.Profiles {
 		for _, r := range p.Rules {
-			labels[p.ID+"_"+r.ID] = p.Name + " / " + title(r)
+			labels[safeRuleTag(p.ID+"_"+r.ID)] = p.Name + " / " + title(r)
+			labels[safeRuleTag("lan/"+p.ID+"_"+r.ID)] = "LAN / " + p.Name + " / " + title(r)
 		}
 	}
 	for ip, rules := range rt.Overrides {
 		for _, r := range rules {
-			labels["ov_"+ip+"_"+r.ID] = ip + " / " + title(r)
+			labels[safeRuleTag("ov_"+ip+"_"+r.ID)] = ip + " / " + title(r)
 		}
 	}
 	return labels
 }
 
 func parseRuleCounts(output string, labels map[string]string, traffic *zapretTraffic) ([]ruleCount, bool, error) {
+	return parsePolicyCounters(output, labels, traffic, nil)
+}
+
+func parsePolicyCounters(output string, labels map[string]string, traffic *zapretTraffic, ingress map[string]packetTotals) ([]ruleCount, bool, error) {
 	if len(output) > 4<<20 {
 		return nil, false, fmt.Errorf("ответ nft превышает 4 МиБ")
 	}
@@ -367,6 +373,14 @@ func parseRuleCounts(output string, labels map[string]string, traffic *zapretTra
 		if r == nil || r.Family != "inet" || r.Table != "vpnguard" {
 			continue
 		}
+		if r.Chain == "ingress_usage" && ingress != nil {
+			for _, expr := range r.Expr {
+				if expr.Counter != nil {
+					ingress[r.Comment] = *expr.Counter
+				}
+			}
+			continue
+		}
 		if r.Chain == "zapret" {
 			for _, expr := range r.Expr {
 				if expr.Counter == nil {
@@ -385,7 +399,7 @@ func parseRuleCounts(output string, labels map[string]string, traffic *zapretTra
 			}
 			continue
 		}
-		if _, ok := labels[r.Comment]; !ok || r.Chain != "classify" {
+		if _, ok := labels[r.Comment]; !ok || r.Chain != "classify" && r.Chain != "client_policy" {
 			continue
 		}
 		for _, expr := range r.Expr {
@@ -440,7 +454,8 @@ func collectRuleCounts() {
 	if code != 0 {
 		view.Error = "Не удалось прочитать счётчики nft"
 	} else {
-		rows, truncated, err := parseRuleCounts(output, ruleLabels(), &view.Zapret)
+		view.Ingress = make(map[string]packetTotals)
+		rows, truncated, err := parsePolicyCounters(output, ruleLabels(), &view.Zapret, view.Ingress)
 		if err != nil {
 			view.Error = err.Error()
 		} else {
