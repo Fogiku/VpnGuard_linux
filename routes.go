@@ -306,6 +306,7 @@ func compileRoutes(reg routeRegistry) compiledRoutes {
 func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) compiledRoutes {
 	var plan compiledRoutes
 	byOwner := map[string]routeResource{}
+	pinFlows := cfgBool("net.pinFlows", false)
 	for _, r := range reg.active {
 		byOwner[r.Owner] = r
 	}
@@ -314,15 +315,39 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	if err != nil {
 		return compiledRoutes{nft: "error_invalid_local_networks\n"}
 	}
+	// Use the same observation for classification, pinned-flow guards and
+	// table installation, even if resolving a rule's domain takes time.
+	type compiledEgress struct {
+		resource routeResource
+		config   *Exit
+		up       bool
+	}
+	var exits []compiledEgress
+	available := make(egressSnapshot)
+	for _, m := range Mods {
+		r, assigned := byOwner[m.ID()]
+		if !assigned || !olcVisible(m) {
+			continue
+		}
+		e := m.Exit()
+		ex := compiledEgress{resource: r}
+		if e != nil {
+			config := *e
+			ex.config = &config
+			ex.up = m.Status().Up
+			available[r.Owner] = egressStatus{name: m.Name(), up: ex.up}
+		}
+		exits = append(exits, ex)
+	}
 	var sets, lines []string
 	mark := func(id string) int {
-		eff, _, _ := resolveExit(id, model.Policy)
+		eff, _, _ := chooseExit(id, model.Policy[id], available.lookup)
 		return int(byOwner[eff].Mark)
 	}
 	emit := func(src string, r Rule, tag string) {
 		exitMark := mark(r.Exit)
 		pin := ""
-		if cfgBool("net.pinFlows", false) {
+		if pinFlows {
 			pin = fmt.Sprintf("ct mark set (ct mark & 0xff00ffff) | 0x%x ", exitMark<<16)
 		}
 		mk := fmt.Sprintf("counter meta mark set 0x%x %sreturn comment \"%s\"", exitMark, pin, tag)
@@ -402,7 +427,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	if len(localNetworks) > 0 {
 		localBypass = fmt.Sprintf("    ip daddr { %s } meta mark set 0x14 return comment \"local management bypass\"\n", strings.Join(localNetworks, ", "))
 	}
-	if cfgBool("net.pinFlows", false) {
+	if pinFlows {
 		// Зарезервированы только биты 16..23 ct mark; остальные биты сохраняются.
 		// Восстанавливаем маршрут только на входе от WG, а не для обратных пакетов.
 		var marks []string
@@ -418,7 +443,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		fmt.Fprintf(&b, "  chain management_output {\n    type route hook output priority mangle; policy accept;\n    meta mark & 0x40000000 != 0 return\n    ip daddr { %s } meta mark set 0x14 comment \"local management bypass\"\n  }\n", strings.Join(localNetworks, ", "))
 	}
 	b.WriteString("  chain forward {\n    type filter hook forward priority filter; policy accept;\n")
-	if z, ok := byOwner["zapret"]; ok && cfgBool("zapret.limitWgMSS", false) && cfgBool("net.pinFlows", false) {
+	if z, ok := byOwner["zapret"]; ok && cfgBool("zapret.limitWgMSS", false) && pinFlows {
 		for _, direction := range []struct{ iface, port string }{{"iifname", "dport"}, {"oifname", "sport"}} {
 			fmt.Fprintf(&b, "    %s %q ct mark & 0x00ff0000 == 0x%x tcp %s 443 tcp flags & syn == syn tcp option maxseg size > 1200 counter tcp option maxseg size set 1200\n", direction.iface, wg, z.Mark<<16, direction.port)
 		}
@@ -426,17 +451,13 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	if len(localNetworks) > 0 {
 		fmt.Fprintf(&b, "    meta mark 0x14 ip daddr { %s } return comment \"local management bypass\"\n", strings.Join(localNetworks, ", "))
 	}
-	fmt.Fprintf(&b, "    meta mark 0x%x counter drop\n", mod("block").Exit().Mark)
+	fmt.Fprintf(&b, "    meta mark 0x%x counter drop\n", byOwner["block"].Mark)
 	// A missing private-table route can fall through to main before the next health check.
-	for _, m := range Mods {
-		if !olcVisible(m) {
-			continue
-		}
-		r := byOwner[m.ID()]
+	for _, exit := range exits {
+		r, e := exit.resource, exit.config
 		if r.Table == "" || r.Table == "main" {
 			continue
 		}
-		e := m.Exit()
 		if e == nil || e.Iface == "" {
 			fmt.Fprintf(&b, "    iifname %q meta mark 0x%x counter drop\n", wg, r.Mark)
 			continue
@@ -446,14 +467,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 		fmt.Fprintf(&b, "    iifname %q meta mark 0x%x oifname != %q counter drop\n", wg, r.Mark, e.Iface)
 	}
-	if cfgBool("net.pinFlows", false) {
+	if pinFlows {
 		// Старый поток при отказе выхода не должен провалиться в main и обойти запрет.
-		for _, m := range Mods {
-			if !olcVisible(m) {
-				continue
-			}
-			if e := m.Exit(); e != nil && !e.Block && !m.Status().Up {
-				fmt.Fprintf(&b, "    meta mark 0x%x counter drop comment \"pinned exit unavailable\"\n", byOwner[m.ID()].Mark)
+		for _, exit := range exits {
+			if e := exit.config; e != nil && !e.Block && !exit.up {
+				fmt.Fprintf(&b, "    meta mark 0x%x counter drop comment \"pinned exit unavailable\"\n", exit.resource.Mark)
 			}
 		}
 		for _, r := range reg.reserved {
@@ -463,25 +481,22 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 	}
 	b.WriteString("  }\n")
-	if z := mod("zapret"); z != nil && z.Status().Up {
-		q := fmt.Sprintf("meta mark 0x%x oifname \"%s\"", z.Exit().Mark, wan)
+	if available["zapret"].up {
+		mark := byOwner["zapret"].Mark
+		q := fmt.Sprintf("meta mark 0x%x oifname \"%s\"", mark, wan)
 		incoming := ""
-		if cfgBool("net.pinFlows", false) {
-			incoming = fmt.Sprintf("    iifname %q oifname %q ct direction reply ct mark & 0x00ff0000 == 0x%x counter comment \"zapret.in\"\n", wan, wg, z.Exit().Mark<<16)
+		if pinFlows {
+			incoming = fmt.Sprintf("    iifname %q oifname %q ct direction reply ct mark & 0x00ff0000 == 0x%x counter comment \"zapret.in\"\n", wan, wg, mark<<16)
 		}
 		b.WriteString(zapretCounterChain(q, incoming))
 	}
 	if cfgBool("dns.enabled", true) && cfgBool("dns.serveWG", false) && cfgBool("dns.zapretPublic", false) {
 		fmt.Fprintf(&b, "  chain wg_public_dns {\n    type nat hook prerouting priority dstnat; policy accept;\n")
-		fmt.Fprintf(&b, "    iifname %q ip saddr %s.0/24 meta mark 0x%x ip daddr { 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment \"wg.zapret.dns\"\n  }\n", wg, sub, mod("zapret").Exit().Mark)
+		fmt.Fprintf(&b, "    iifname %q ip saddr %s.0/24 meta mark 0x%x ip daddr { 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment \"wg.zapret.dns\"\n  }\n", wg, sub, byOwner["zapret"].Mark)
 	}
 	fmt.Fprintf(&b, "  chain nat {\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr %s.0/24 oifname != \"%s\" masquerade\n  }\n}\n", sub, wg)
-	for _, m := range Mods {
-		if !olcVisible(m) {
-			continue
-		}
-		r := byOwner[m.ID()]
-		e := m.Exit()
+	for _, exit := range exits {
+		r, e := exit.resource, exit.config
 		if e == nil || e.Iface == "" || e.Block {
 			continue
 		}
@@ -492,7 +507,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			plan.afterNFT = append(plan.afterNFT, del, add)
 			continue
 		}
-		if !m.Status().Up {
+		if !exit.up {
 			continue
 		}
 		route := []string{"route", "replace", "default", "dev", e.Iface, "table", r.Table}

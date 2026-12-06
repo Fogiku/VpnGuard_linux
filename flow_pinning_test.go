@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -203,5 +204,42 @@ func TestVPNForwardChecksActualEgress(t *testing.T) {
 				t.Fatalf("missing VPN egress guard with pinning=%s: %s", pin, want)
 			}
 		}
+	}
+}
+
+func TestCompileUsesOneEgressStatusSnapshot(t *testing.T) {
+	oldMods, oldDir, oldSim, oldSys, oldCfg := Mods, DataDir, Sim, S, cfgMap
+	t.Cleanup(func() { Mods, DataDir, Sim, S, cfgMap = oldMods, oldDir, oldSim, oldSys, oldCfg })
+	DataDir, Sim, S = t.TempDir(), true, newSim()
+	cfgMap = map[string]string{"net.pinFlows": "true", "net.wan": "out0"}
+	primary := &changingExitStatus{flowTestExit: flowTestExit{id: "meduza", iface: "out1", mark: 0x11, table: 101}}
+	Mods = []Module{primary}
+	model := Routes{Profiles: []Profile{{ID: "test", Rules: []Rule{
+		{ID: "first", Exit: "meduza", Match: "192.0.2.1"},
+		{ID: "default", Exit: "meduza", Last: true},
+	}}}}
+	reg := routeRegistry{active: legacyRouteResources(), reserved: legacyRouteResources()}
+	peers := []WgClient{{IP: "10.253.0.2"}}
+
+	first := compileRouteModel(reg, model, peers)
+	const pinnedDrop = `meta mark 0x11 counter drop comment "pinned exit unavailable"`
+	hasPrimaryRoute := func(args []string) bool {
+		return slices.Equal(args, []string{"route", "replace", "default", "dev", "out1", "table", "101"})
+	}
+	for _, rule := range []string{"test_first", "test_default"} {
+		if !strings.Contains(first.nft, `meta mark set 0x11 ct mark set (ct mark & 0xff00ffff) | 0x110000 return comment "`+rule+`"`) {
+			t.Fatalf("rule %s did not use the first availability reading", rule)
+		}
+	}
+	if primary.reads != 1 || strings.Contains(first.nft, pinnedDrop) || !slices.ContainsFunc(first.afterNFT, hasPrimaryRoute) {
+		t.Fatalf("forward guard or table setup disagrees with the selected exit: %v", first.afterNFT)
+	}
+
+	second := compileRouteModel(reg, model, peers)
+	if primary.reads != 2 || !strings.Contains(second.nft, pinnedDrop) || slices.ContainsFunc(second.afterNFT, hasPrimaryRoute) {
+		t.Fatalf("next compilation did not observe the exit failure: %v", second.afterNFT)
+	}
+	if !strings.Contains(second.nft, `meta mark set 0x1f ct mark set (ct mark & 0xff00ffff) | 0x1f0000 return comment "test_default"`) {
+		t.Fatal("new flows are not blocked when the primary exits")
 	}
 }
