@@ -114,24 +114,47 @@ func loadRoutes() error {
 
 // resolveExit — куда на самом деле пойдёт трафик правила: сам выход, его резерв или действие «если всё упало».
 func resolveExit(id string, pol map[string]ExitPolicy) (eff, state, why string) {
-	return chooseExit(id, pol[id], func(m Module) bool { return m.Status().Up })
+	return chooseExit(id, pol[id], liveEgress)
 }
 
-func chooseExit(id string, p ExitPolicy, ready func(Module) bool) (eff, state, why string) {
+// Selection needs only the configured egress identity and its current readiness.
+type egressStatus struct {
+	name string
+	up   bool
+}
+
+type egressSnapshot map[string]egressStatus
+
+func (s egressSnapshot) lookup(id string) (egressStatus, bool) {
+	status, ok := s[id]
+	return status, ok
+}
+
+func liveEgress(id string) (egressStatus, bool) {
 	m := mod(id)
 	if m == nil || m.Exit() == nil {
+		return egressStatus{}, false
+	}
+	return egressStatus{name: m.Name(), up: m.Status().Up}, true
+}
+
+func chooseExit(id string, p ExitPolicy, lookup func(string) (egressStatus, bool)) (eff, state, why string) {
+	primary, ok := lookup(id)
+	if !ok {
 		return "block", "bad", "выход «" + id + "» не найден → заблокировано"
 	}
-	if ready(m) {
+	if primary.up {
 		return id, "ok", ""
 	}
-	if r := mod(p.Reserve); r != nil && r.Exit() != nil && ready(r) {
-		return p.Reserve, "warn", m.Name() + " не отвечает → резерв " + r.Name()
+	if reserve, ok := lookup(p.Reserve); ok && reserve.up {
+		return p.Reserve, "warn", primary.name + " не отвечает → резерв " + reserve.name
 	}
-	if direct := mod("direct"); p.IfDown == "direct" && direct != nil && ready(direct) {
-		return "direct", "warn", m.Name() + " не отвечает, резерва нет → напрямую"
+	if p.IfDown == "direct" {
+		if direct, ok := lookup("direct"); ok && direct.up {
+			return "direct", "warn", primary.name + " не отвечает, резерва нет → напрямую"
+		}
 	}
-	return "block", "bad", m.Name() + " не отвечает, резерва нет → заблокировано"
+	return "block", "bad", primary.name + " не отвечает, резерва нет → заблокировано"
 }
 
 var (

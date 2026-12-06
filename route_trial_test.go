@@ -63,22 +63,25 @@ func TestRouteTrialCompiledKernel(t *testing.T) {
 }
 
 func TestExitFailureForecast(t *testing.T) {
-	setup(t)
-	available := map[string]bool{"meduza": true, "awg": true, "direct": true}
-	policy := ExitPolicy{Reserve: "awg", IfDown: "block"}
-	result := forecastExit("meduza", policy, available)
-	if result["current"] != "meduza" || result["primaryDown"] != "awg" || result["bothDown"] != "block" {
+	available := egressSnapshot{
+		"tunnel-a":  {name: "Туннель", up: true},
+		"gateway-b": {name: "Внешний шлюз", up: true},
+		"direct":    {name: "Напрямую", up: true},
+	}
+	policy := ExitPolicy{Reserve: "gateway-b", IfDown: "block"}
+	result := forecastExit("tunnel-a", policy, available)
+	if result["current"] != "tunnel-a" || result["primaryDown"] != "gateway-b" || result["bothDown"] != "block" {
 		t.Fatal(result)
 	}
 	policy.IfDown = "direct"
-	if got := forecastExit("meduza", policy, available)["bothDown"]; got != "direct" {
+	if got := forecastExit("tunnel-a", policy, available)["bothDown"]; got != "direct" {
 		t.Fatal(got)
 	}
 	policy.Reserve = "direct"
-	if got := forecastExit("meduza", policy, available)["bothDown"]; got != "block" {
+	if got := forecastExit("tunnel-a", policy, available)["bothDown"]; got != "block" {
 		t.Fatal(got)
 	}
-	if !available["direct"] || !available["meduza"] || !available["awg"] {
+	if !available["direct"].up || !available["tunnel-a"].up || !available["gateway-b"].up {
 		t.Fatal("status snapshot mutated")
 	}
 }

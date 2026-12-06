@@ -30,21 +30,24 @@ type ruleView struct {
 	Why   string `json:"why"`
 }
 
-func viewRules(rs []Rule) []ruleView {
+func viewRules(rs []Rule, policy map[string]ExitPolicy, available egressSnapshot) []ruleView {
 	out := make([]ruleView, 0, len(rs))
 	for _, r := range rs {
-		e, s, w := resolveExit(r.Exit, rt.Policy)
+		e, s, w := chooseExit(r.Exit, policy[r.Exit], available.lookup)
 		out = append(out, ruleView{r, e, s, w})
 	}
 	return out
 }
 
 // Forecast failures from one status snapshot without changing module health.
-func forecastExit(id string, policy ExitPolicy, available map[string]bool) map[string]string {
+func forecastExit(id string, policy ExitPolicy, available egressSnapshot) map[string]string {
 	choose := func(primaryDown, reserveDown bool) string {
-		exit, _, _ := chooseExit(id, policy, func(m Module) bool {
-			key := m.ID()
-			return available[key] && !(primaryDown && key == id) && !(reserveDown && key == policy.Reserve)
+		exit, _, _ := chooseExit(id, policy, func(key string) (egressStatus, bool) {
+			status, ok := available[key]
+			if (primaryDown && key == id) || (reserveDown && key == policy.Reserve) {
+				status.up = false
+			}
+			return status, ok
 		})
 		return exit
 	}
@@ -56,6 +59,7 @@ func buildState() map[string]any { return buildPageState("", 0, "") }
 func buildPageState(page string, flowOffset int, flowClient string) map[string]any {
 	window := currentTraffic()
 	var mods, exits []map[string]any
+	available := make(egressSnapshot)
 	level, problems := 0, []string{}
 	for _, m := range Mods {
 		if !olcVisible(m) {
@@ -95,19 +99,17 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 				}
 			}
 		}
+		hasExit := m.Exit() != nil
 		mods = append(mods, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "status": st, "fields": fields,
-			"actions": acts, "tables": tables, "exit": m.Exit() != nil, "metrics": metrics, "page": visible, "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
-		if m.Exit() != nil {
+			"actions": acts, "tables": tables, "exit": hasExit, "metrics": metrics, "page": visible, "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
+		if hasExit {
+			available[m.ID()] = egressStatus{name: m.Name(), up: st.Up}
 			exits = append(exits, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "up": st.Up, "level": st.Level, "state": st.State,
 				"why": st.Why, "policy": m.ID() != "direct" && m.ID() != "block"})
 		}
 	}
 	info := routeApplyView.Load()
 	rtMu.Lock()
-	available := make(map[string]bool, len(exits))
-	for _, exit := range exits {
-		available[exit["id"].(string)] = exit["up"].(bool)
-	}
 	for _, exit := range exits {
 		id := exit["id"].(string)
 		policy := rt.Policy[id]
@@ -122,7 +124,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	}
 	var profs []map[string]any
 	for _, p := range rt.Profiles {
-		profs = append(profs, map[string]any{"id": p.ID, "name": p.Name, "rules": viewRules(p.Rules)})
+		profs = append(profs, map[string]any{"id": p.ID, "name": p.Name, "rules": viewRules(p.Rules, rt.Policy, available)})
 	}
 	var clients []map[string]any
 	for _, c := range wgMod.Clients() {
@@ -132,7 +134,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			rx = window.value("upload." + c.IP)
 		}
 		clients = append(clients, map[string]any{"ip": c.IP, "name": c.Name, "on": c.On, "off": c.Off, "tx": tx, "rx": rx, "seen": c.Seen,
-			"profile": profileOf(c.IP), "overrides": viewRules(rt.Overrides[c.IP])})
+			"profile": profileOf(c.IP), "overrides": viewRules(rt.Overrides[c.IP], rt.Policy, available)})
 	}
 	rtMu.Unlock()
 	var pres []map[string]string
