@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"sort"
 	"sync"
@@ -179,43 +180,71 @@ func mod(id string) Module {
 	return nil
 }
 
-// startModules: у каждого модуля свой поток и свой ритм — долгое действие одного не задерживает остальные.
-func startModules() {
+// startModules starts independent poll loops and reports when all have stopped.
+func startModules(ctx context.Context) <-chan struct{} {
 	sort.SliceStable(Mods, func(i, j int) bool { return Mods[i].Order() < Mods[j].Order() })
-	var initial sync.WaitGroup
-	initial.Add(len(Mods))
+	initial := make(chan struct{}, len(Mods))
+	var polls sync.WaitGroup
+	polls.Add(len(Mods))
 	for _, m := range Mods {
 		go func(m Module) {
-			prev := m.Status().Up
-			first := true
-			for {
-				func() {
-					defer func() {
-						if r := recover(); r != nil {
-							Log("ERROR", "модуль %s: сбой в проверке: %v", m.ID(), r)
-						}
-					}()
-					if olcVisible(m) {
-						m.Tick()
-					}
-					if first {
-						first = false
-						initial.Done()
-					}
-				}()
-				if up := m.Status().Up; up != prev {
-					prev = up
-					Emit("exit.changed", m.ID())
-				}
-				time.Sleep(m.Period())
-			}
+			defer polls.Done()
+			pollModule(ctx, m, initial)
 		}(m)
 	}
+	done := make(chan struct{})
 	go func() {
-		initial.Wait()
-		routesStarting.Store(false)
-		applySoon("начальные состояния модулей проверены")
+		defer close(done)
+		defer polls.Wait()
+		for i := 0; i < cap(initial); i++ {
+			select {
+			case <-ctx.Done():
+				return
+			case <-initial:
+			}
+		}
+		if ctx.Err() == nil {
+			routesStarting.Store(false)
+			applySoon("начальные состояния модулей проверены")
+		}
 	}()
+	return done
+}
+
+func pollModule(ctx context.Context, m Module, initial chan<- struct{}) {
+	prev := m.Status().Up
+	for ctx.Err() == nil {
+		if pollModuleOnce(m) && initial != nil {
+			initial <- struct{}{}
+			initial = nil
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if up := m.Status().Up; up != prev {
+			prev = up
+			Emit("exit.changed", m.ID())
+		}
+		timer := time.NewTimer(m.Period())
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func pollModuleOnce(m Module) (success bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			Log("ERROR", "модуль %s: сбой в проверке: %v", m.ID(), r)
+		}
+	}()
+	if olcVisible(m) {
+		m.Tick()
+	}
+	return true
 }
 
 // rate — скорость по счётчику байт между двумя вызовами.

@@ -23,8 +23,6 @@ var (
 	logMu   sync.Mutex
 	logRing agentLogBuffer
 	decRing []LogLine
-	subsMu  sync.RWMutex
-	subs    []func(ev, data string)
 	limMu   sync.Mutex
 	limits  = map[string][]time.Time{}
 )
@@ -240,21 +238,6 @@ func snapshotLog(ring *[]LogLine) []LogLine {
 	out := make([]LogLine, len(*ring))
 	copy(out, *ring)
 	return out
-}
-
-// События между модулями: tunnel.down, tunnel.up, exit.changed, routes.changed …
-func Subscribe(f func(ev, data string)) {
-	subsMu.Lock()
-	subs = append(subs, f)
-	subsMu.Unlock()
-}
-func Emit(ev, data string) {
-	controllerEvents.record(ev, data)
-	subsMu.RLock()
-	defer subsMu.RUnlock()
-	for _, f := range subs {
-		go f(ev, data)
-	}
 }
 
 // allow — не больше n действий key за окно win (например, 5 перезапусков службы за 30 минут).

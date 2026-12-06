@@ -114,9 +114,10 @@ func TestReviewShutdownWaits(t *testing.T) {
 	release := make(chan struct{})
 	flushed := make(chan struct{})
 	done := make(chan error, 1)
+	modulesDone := make(chan struct{})
 	failure := errors.New("flush")
 	go func() {
-		done <- shutdownGateway(ctx, func(context.Context) error { return nil }, func() { <-release }, func() error { close(flushed); return failure })
+		done <- shutdownGateway(ctx, func(context.Context) error { return nil }, func() { <-release }, func() error { close(flushed); return failure }, modulesDone)
 	}()
 	<-flushed
 	select {
@@ -125,6 +126,12 @@ func TestReviewShutdownWaits(t *testing.T) {
 	default:
 	}
 	close(release)
+	select {
+	case <-done:
+		t.Fatal("exited before polling stopped")
+	default:
+	}
+	close(modulesDone)
 	if err := <-done; !errors.Is(err, failure) {
 		t.Fatalf("flush error: %v", err)
 	}

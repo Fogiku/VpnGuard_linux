@@ -203,7 +203,7 @@ func main() {
 	defer cancel()
 	routeAgentRunning = true
 	startRoutes()
-	startModules()
+	modulePollsDone := startModules(ctx)
 	startDiag()
 	if Sim {
 		fmt.Printf("VpnGuard %s — режим имитации. Откройте в браузере: http://%s/\n", Version, addr)
@@ -237,7 +237,8 @@ func main() {
 	case <-ctx.Done():
 		deadline, stop := context.WithTimeout(context.Background(), 30*time.Second)
 		defer stop()
-		if err := shutdownGateway(deadline, closeWeb, mod("zapret").(*zapret2).drainProbe, func() error { return telemetry.flush(time.Now().Unix()) }); err != nil {
+		flush := func() error { return telemetry.flush(time.Now().Unix()) }
+		if err := shutdownGateway(deadline, closeWeb, mod("zapret").(*zapret2).drainProbe, flush, modulePollsDone); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -250,8 +251,7 @@ func main() {
 	}
 }
 
-// Both cleanup operations must finish before the process exits.
-func shutdownGateway(ctx context.Context, stopWeb func(context.Context) error, drain func(), flush func() error) error {
+func shutdownGateway(ctx context.Context, stopWeb func(context.Context) error, drain func(), flush func() error, modulePollsDone <-chan struct{}) error {
 	done := make(chan error, 3)
 	go func() { done <- stopWeb(ctx) }()
 	go func() { drain(); done <- nil }()
@@ -265,7 +265,12 @@ func shutdownGateway(ctx context.Context, stopWeb func(context.Context) error, d
 			return errors.Join(result, ctx.Err())
 		}
 	}
-	return result
+	select {
+	case <-modulePollsDone:
+		return result
+	case <-ctx.Done():
+		return errors.Join(result, ctx.Err())
+	}
 }
 
 // seedSim наполняет имитацию примером: шесть клиентов и три профиля.
