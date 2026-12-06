@@ -84,6 +84,10 @@ func (m *wgServer) conf(hide bool) string {
 	return m.confData(m.d, hide)
 }
 func (m *wgServer) confData(d wgData, hide bool) string {
+	return renderWGConf(d, hide, m.subnet(), cfg("wg.port", "51820"), cfg("wg.mtu", "1420"))
+}
+
+func renderWGConf(d wgData, hide bool, subnet, port, mtu string) string {
 	h := func(s string) string {
 		if hide {
 			return wgHidden
@@ -91,8 +95,8 @@ func (m *wgServer) confData(d wgData, hide bool) string {
 		return s
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Файл создаёт VpnGuard. Меняйте его на вкладке WG-Server («Править конфигурацию сервера») — ручные правки будут перезаписаны\n[Interface]\nAddress = %s.1/24\nListenPort = %s\nPrivateKey = %s\n", m.subnet(), cfg("wg.port", "51820"), h(d.Priv))
-	if mtu := cfg("wg.mtu", "1420"); mtu != "" {
+	fmt.Fprintf(&b, "# Файл создаёт VpnGuard. Меняйте его на вкладке WG-Server («Править конфигурацию сервера») — ручные правки будут перезаписаны\n[Interface]\nAddress = %s.1/24\nListenPort = %s\nPrivateKey = %s\n", subnet, port, h(d.Priv))
+	if mtu != "" {
 		fmt.Fprintf(&b, "MTU = %s\n", mtu)
 	}
 	for _, l := range d.Extra {

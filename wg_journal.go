@@ -10,6 +10,15 @@ import (
 
 const wgPendingFile = "wg-pending.json"
 
+// Keep import journals distinct so older agents reject them instead of
+// interpreting them as a live WG change and touching the service.
+const wgImportJournalVersion = 2
+
+type wgImportBefore struct {
+	Config    []byte
+	WriteConf bool
+}
+
 // The before-image is durable before the first change. A restart replays
 // restoration until the old files and service agree, then removes the marker.
 type wgBefore struct {
@@ -22,6 +31,7 @@ type wgBefore struct {
 	Active     bool
 	Restart    bool
 	LiveConfig *string
+	Import     *wgImportBefore `json:",omitempty"`
 }
 
 func requireNoWGJournal() error {
@@ -43,6 +53,10 @@ func writeWGConf(path, text string) error {
 	if err := savePrivateFile(path, []byte(text)); err != nil {
 		return err
 	}
+	return syncWGConfDirectory(path)
+}
+
+func syncWGConfDirectory(path string) error {
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
@@ -85,9 +99,16 @@ func (b *wgBefore) restore(m *wgServer, w wgWrites) error {
 		if b.Conf != nil {
 			e = writeWGConf(m.confPath(), *b.Conf)
 		} else {
-			e = S.Remove(m.confPath())
-			if os.IsNotExist(e) {
+			path := m.confPath()
+			e = S.Remove(path)
+			if e == nil || os.IsNotExist(e) {
 				e = nil
+				if _, real := S.(realSys); real {
+					e = syncWGConfDirectory(path)
+					if os.IsNotExist(e) {
+						e = nil
+					}
+				}
 			}
 		}
 		if e != nil {
@@ -109,6 +130,26 @@ func (b *wgBefore) restore(m *wgServer, w wgWrites) error {
 	return err
 }
 
+func (b *wgBefore) restoreImport(m *wgServer, w wgWrites) error {
+	var err error
+	if w.settings {
+		if b.Import.Config != nil {
+			err = saveFile("config.json", b.Import.Config)
+		} else {
+			err = os.Remove(filepath.Join(DataDir, "config.json"))
+			if os.IsNotExist(err) {
+				err = nil
+			}
+		}
+	}
+	w.settings = false
+	err = errors.Join(err, b.restore(m, w))
+	if err != nil {
+		return err
+	}
+	return syncRouteDirectory()
+}
+
 func recoverWGOnStartup() error {
 	unlock, err := lockRouteFiles()
 	if err != nil {
@@ -126,10 +167,23 @@ func recoverWGOnStartup() error {
 	if err = json.Unmarshal(raw, &b); err != nil {
 		return fmt.Errorf("%s: %w", wgPendingFile, err)
 	}
-	if b.Version != 1 || b.Interface != wgMod.iface() {
+	if b.Interface != wgMod.iface() {
 		return fmt.Errorf("%s: неверная версия или интерфейс", wgPendingFile)
 	}
-	if err = b.restore(wgMod, wgWrites{settings: true, routes: true, conf: true, service: true, state: true}); err != nil {
+	switch {
+	case b.Version == 1 && b.Import == nil:
+		err = b.restore(wgMod, wgWrites{settings: true, routes: true, conf: true, service: true, state: true})
+	case b.Version == wgImportJournalVersion && b.Import != nil:
+		unlockConfig, lockErr := lockGatewayFile("config.lock")
+		if lockErr != nil {
+			return lockErr
+		}
+		defer unlockConfig()
+		err = b.restoreImport(wgMod, wgWrites{settings: true, conf: b.Import.WriteConf, state: true})
+	default:
+		return fmt.Errorf("%s: неверная версия или интерфейс", wgPendingFile)
+	}
+	if err != nil {
 		return fmt.Errorf("восстановление WG-Server: %w", err)
 	}
 	return clearWGJournal()

@@ -104,6 +104,14 @@ func main() {
 		fmt.Println("не удалось создать папку данных:", err)
 		os.Exit(1)
 	}
+	if !*networkCheck {
+		unlock, err := lockGatewayInstance()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "не удалось занять каталог данных; проверьте, не работает ли агент или импорт с этим каталогом:", err)
+			os.Exit(1)
+		}
+		defer unlock()
+	}
 	if err := loadCfg(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -155,20 +163,10 @@ func main() {
 		os.Exit(2)
 	}
 	if *imp != "" {
-		r, err := importWindows(*imp)
+		r, err := importWindows(*imp, *writeWg)
 		if err != nil {
 			fmt.Println("импорт не выполнен:", err)
 			os.Exit(1)
-		}
-		if *writeWg {
-			if err := os.MkdirAll("/etc/wireguard", 0o700); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			if err := S.WriteFile(wgMod.confPath(), wgMod.conf(false), 0o600); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
 		}
 		fmt.Print(r)
 		return

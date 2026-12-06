@@ -31,7 +31,7 @@ func TestImportPreservesDisabledClients(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"wg":{"clientOff":["`+ip+`"]}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := importWindows(dir); err != nil {
+	if _, err := importWindows(dir, false); err != nil {
 		t.Fatal(err)
 	}
 	if !wgMod.d.Clients[0].Off {

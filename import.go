@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -138,7 +139,7 @@ func readClientConf(text string) clientConf {
 }
 
 // importWindows — перенести WG-Server из папки dir. Возвращает отчёт для журнала установки.
-func importWindows(dir string) (string, error) {
+func importWindows(dir string, writeConf bool) (string, error) {
 	text, err := os.ReadFile(filepath.Join(dir, "wg_server.conf"))
 	if err != nil {
 		return "", fmt.Errorf("нет файла wg_server.conf в %s", dir)
@@ -179,6 +180,9 @@ func importWindows(dir string) (string, error) {
 	d := wgData{Priv: priv, Pub: pub, Extra: extra}
 	withKey := 0
 	for i, p := range peers {
+		if p.psk == wgHidden {
+			return "", fmt.Errorf("wg_server.conf: скрыт общий ключ клиента №%d", i+1)
+		}
 		name := p.name
 		if name == "" {
 			name = fmt.Sprintf("клиент %d", i+1)
@@ -202,6 +206,8 @@ func importWindows(dir string) (string, error) {
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(string(b), "\ufeff")), &win); err != nil {
 			return "", fmt.Errorf("config.json: %w", err)
 		}
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("config.json: %w", err)
 	}
 	endpoint, dns, allowed, ka := win.Wg.Endpoint, win.Wg.ClientDns, win.Wg.ClientAllowedIPs, win.Wg.ClientKeepalive.String()
 	if len(common) > 0 {
@@ -227,30 +233,33 @@ func importWindows(dir string) (string, error) {
 		}
 	}
 	// «внешний адрес:порт» — порт отдельно не храним, если совпадает с портом сервера
-	if h, p, err := net.SplitHostPort(endpoint); err == nil && p == port {
+	if h, p, err := net.SplitHostPort(endpoint); err == nil && p == port && !strings.Contains(h, ":") {
 		endpoint = h
 	}
-	if err := saveJSON("wg.json", d); err != nil {
-		return "", fmt.Errorf("сохранение wg.json: %w", err)
+	if strings.ContainsAny(endpoint, "\r\n") || (endpoint != "" && strings.TrimSpace(endpoint) != endpoint) {
+		return "", errors.New("внешний адрес клиента содержит лишние пробельные символы")
 	}
-	wgMod.d = d
-	if err := setCfg("wg.subnet", sub); err != nil {
+	if err := validateWGExportDNS(dns); err != nil {
 		return "", err
 	}
-	if err := setCfg("wg.port", port); err != nil {
-		return "", err
-	}
-	if mtu != "" {
-		if err := setCfg("wg.mtu", mtu); err != nil {
-			return "", err
+	if allowed != "" {
+		if err := ipList(allowed, true); err != nil {
+			return "", fmt.Errorf("AllowedIPs клиента: %w", err)
 		}
 	}
-	for k, v := range map[string]string{"wg.endpoint": endpoint, "wg.dns": dns, "wg.allowed": strings.ReplaceAll(allowed, " ", ""), "wg.keepalive": ka} {
+	if ka != "" {
+		if seconds, err := strconv.ParseUint(ka, 10, 16); err != nil || seconds > 3600 {
+			return "", errors.New("keepalive клиента — число от 0 до 3600")
+		}
+	}
+	settings := map[string]string{"wg.subnet": sub, "wg.port": port}
+	for k, v := range map[string]string{"wg.mtu": mtu, "wg.endpoint": endpoint, "wg.dns": dns, "wg.allowed": strings.ReplaceAll(allowed, " ", ""), "wg.keepalive": ka} {
 		if v != "" {
-			if err := setCfg(k, v); err != nil {
-				return "", err
-			}
+			settings[k] = v
 		}
+	}
+	if err := wgMod.commitWindowsImport(d, settings, writeConf); err != nil {
+		return "", err
 	}
 	var r strings.Builder
 	fmt.Fprintf(&r, "WG-Server перенесён: сервер %s.1/24, UDP %s, открытый ключ %s\n", sub, port, pub)

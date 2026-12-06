@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
@@ -51,7 +52,7 @@ func TestImportFromWindows(t *testing.T) {
 	must(os.WriteFile(filepath.Join(dir, "clients", "Samsung_Fold_8.conf"), []byte(cl(foldPriv, "192.168.15.11")), 0o600))
 	must(os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"wg":{"endpoint":"","clientDns":"","clientOff":[]}}`), 0o600))
 
-	r, err := importWindows(dir)
+	r, err := importWindows(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,11 +62,12 @@ func TestImportFromWindows(t *testing.T) {
 		t.Fatalf("сервер: ключ %v, клиентов %d", d.Priv == sp, len(d.Clients))
 	}
 	want := map[string]string{"Mikrotik RB5009UG": "192.168.15.5", "Keenetic Giga": "192.168.15.2", "POCO X3": "192.168.15.10", "Samsung Fold 8": "192.168.15.11"}
+	keys := map[string]string{"POCO X3": pocoPriv, "Samsung Fold 8": foldPriv}
 	for _, c := range d.Clients {
 		if want[c.Name] != c.IP {
 			t.Errorf("клиент %q: адрес %s", c.Name, c.IP)
 		}
-		if (c.Name == "POCO X3") != (c.Priv == pocoPriv) && c.Name != "Samsung Fold 8" {
+		if c.Priv != keys[c.Name] || c.Priv != "" && pubOf(c.Priv) != c.Pub {
 			t.Errorf("клиент %q: ключ из конфигурации клиента", c.Name)
 		}
 		if strings.Contains(c.Extra, "Keepalive = 0") {
@@ -79,13 +81,25 @@ func TestImportFromWindows(t *testing.T) {
 	// файл сервера, который запишет агент, принимается его же проверкой и содержит прежние ключи
 	text := wgMod.conf(false)
 	if _, _, _, _, _, peers, err := wgMod.parseServerConf(text); err != nil || len(peers) != 4 {
-		t.Fatalf("итоговый файл: %v (%d клиентов)\n%s", err, len(peers), text)
+		t.Fatalf("итоговый файл: %v (%d клиентов)", err, len(peers))
 	}
 	if !strings.Contains(text, "PrivateKey = "+sp) || !strings.Contains(text, "# Keenetic Giga") {
 		t.Error("в итоговом файле нет ключа сервера или имени клиента")
 	}
-	// QR клиента, у которого есть конфигурация, строится; ключи не меняются
-	if _, err := importWindows(t.TempDir()); err == nil {
+	firstConfig, err := readImportBackup("config.json")
+	must(err)
+	firstState, err := readImportBackup("wg.json")
+	must(err)
+	_, err = importWindows(dir, false)
+	must(err)
+	secondConfig, err := readImportBackup("config.json")
+	must(err)
+	secondState, err := readImportBackup("wg.json")
+	must(err)
+	if !bytes.Equal(firstConfig, secondConfig) || !bytes.Equal(firstState, secondState) {
+		t.Fatal("повторный импорт изменил сохранённые данные")
+	}
+	if _, err := importWindows(t.TempDir(), false); err == nil {
 		t.Error("пустая папка должна давать ошибку")
 	}
 }
