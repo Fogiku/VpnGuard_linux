@@ -150,13 +150,24 @@ func TestPolicyLANIngressIsolatedKernel(t *testing.T) {
 		}
 		return out
 	}
-	if out, code := S.Run(5*time.Second, "table inet canary { chain observe { type filter hook input priority filter; policy accept; ip protocol icmp counter; } }\n", "nsenter", "-t", wan, "-n", "nft", "-f", "-"); code != 0 {
+	canary := `table inet canary {
+  chain observe {
+    type filter hook input priority filter; policy accept;
+    ip protocol icmp counter
+  }
+}
+`
+	if out, code := S.Run(5*time.Second, canary, "nsenter", "-t", wan, "-n", "nft", "-f", "-"); code != 0 {
 		t.Fatal(out)
 	}
 	ping(client, "192.168.199.2", false)
 	ping(unknown, "192.168.112.2", false)
 	if counts := wanCounter(); !strings.Contains(counts, "counter packets 0 bytes 0") {
 		t.Fatalf("an untrusted packet reached the WAN: %s", counts)
+	}
+	ping(client, "192.168.111.2", true)
+	if counts := wanCounter(); !strings.Contains(counts, "counter packets 1 bytes ") {
+		t.Fatalf("the canary did not see the trusted control packet: %s", counts)
 	}
 	model.Global.Order = []string{"meduza"}
 	load(compileRouteModel(reg, model, nil).nft)
