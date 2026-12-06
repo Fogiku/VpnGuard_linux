@@ -20,7 +20,13 @@ async function post(path, body, quiet, signal) {
 function login() {
   if (MODAL) return;
   modal(`<div class="sec">Вход</div><form id="lf"><div class="field"><label for="lt">Пароль веб-интерфейса (web.token)</label><input type="password" id="lt"></div><div class="row" style="margin-top:12px"><button class="p" type="submit">Войти</button><span class="err" id="le"></span></div></form>`);
-  $('lf').onsubmit = async ev => { ev.preventDefault(); const r = await fetch('/api/login', { method: 'POST', body: new URLSearchParams({ token: $('lt').value }) }); if (r.ok) { closeModal(); refresh(true); } else $('le').textContent = 'Неверный пароль'; };
+  $('lf').onsubmit = async ev => {
+    ev.preventDefault();
+    const r = await fetch('/api/login', { method: 'POST', body: new URLSearchParams({ token: $('lt').value }) });
+    if (r.ok) { closeModal(); refresh(true); }
+    else if (r.status === 429) $('le').textContent = 'Слишком много попыток. Повторите вход позже.';
+    else $('le').textContent = 'Неверный пароль';
+  };
 }
 let pendingConfirmation = null;
 function modal(html) {

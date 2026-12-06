@@ -211,29 +211,35 @@ func clientIP(r *http.Request) net.IP {
 	return net.ParseIP(h)
 }
 
-// remoteAllowed — включено ли, верный ли токен, разрешён ли адрес. Код ответа и причина — для отказа.
-func remoteAllowed(r *http.Request) (int, string) {
+func (g *authThrottle) serveRemote(w http.ResponseWriter, r *http.Request) {
+	deny := func(code int, message string) {
+		closeOnAuthRejection(w, r)
+		http.Error(w, message, code)
+	}
 	if !remoteOn() {
-		return http.StatusForbidden, "удалённая диагностика выключена — включите её на вкладке «Диагностика»"
-	}
-	tok := cfg("remote.token", "")
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Token")), []byte(tok)) != 1 {
-		time.Sleep(time.Second) // перебор токена — медленно
-		return http.StatusUnauthorized, "неверный токен"
-	}
-	if ip := clientIP(r); cfg("remote.allowFrom", "local") != "any" && (ip == nil || !(ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast())) {
-		return http.StatusForbidden, "подключение разрешено только из домашней сети"
-	}
-	return 0, ""
-}
-func remoteServe(w http.ResponseWriter, r *http.Request) {
-	if code, why := remoteAllowed(r); code != 0 {
-		http.Error(w, why, code)
+		deny(http.StatusForbidden, "удалённая диагностика выключена — включите её на вкладке «Диагностика»")
 		return
 	}
+	ip := clientIP(r)
+	if cfg("remote.allowFrom", "local") != "any" && (ip == nil || !(ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast())) {
+		deny(http.StatusForbidden, "подключение разрешено только из домашней сети")
+		return
+	}
+	attempt, retry := g.begin(r.RemoteAddr, time.Now())
+	if retry != 0 {
+		authLimitHeaders(w, retry)
+		deny(http.StatusTooManyRequests, authLimitMessage)
+		return
+	}
+	tok := cfg("remote.token", "")
+	if tok == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Token")), []byte(tok)) != 1 {
+		deny(http.StatusUnauthorized, "неверный токен")
+		return
+	}
+	g.succeeded(attempt)
 	path := r.URL.Path
 	q := r.URL.Query()
-	from := fmt.Sprint(clientIP(r))
+	from := fmt.Sprint(ip)
 	remMod.rmu.Lock()
 	remMod.n++
 	desc := path

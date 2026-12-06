@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,12 +38,32 @@ func remoteGet(path, token, from string) (int, string) {
 		r.Header.Set("X-Token", token)
 	}
 	w := &recorder{}
-	remoteServe(w, r)
+	(&authThrottle{}).serveRemote(w, r)
 	return w.Code, w.body.String()
 }
 
+type observedRemoteTick struct {
+	Module
+	done chan struct{}
+}
+
+func (m observedRemoteTick) Tick() {
+	defer close(m.done)
+	m.Module.Tick()
+}
+
 func TestRemoteDiagnostics(t *testing.T) {
+	oldModules := Mods
+	t.Cleanup(func() { Mods = oldModules })
 	setup(t)
+	wgTick := observedRemoteTick{Module: wgMod, done: make(chan struct{})}
+	Mods = slices.Clone(Mods)
+	for i, m := range Mods {
+		if m == wgMod {
+			Mods[i] = wgTick
+			break
+		}
+	}
 	webToken()
 	if c, _ := remoteGet("/status", "x", "192.168.1.10"); c != http.StatusForbidden {
 		t.Fatalf("выключенная диагностика должна отказывать, код %d", c)
@@ -102,7 +123,12 @@ func TestRemoteDiagnostics(t *testing.T) {
 		}
 	}
 	if c, b := remoteGet("/cmd?c=fix:wg.enabled", tok, "192.168.1.10"); c != 200 {
-		t.Errorf("исправление проверки: %d %s", c, b)
+		t.Fatalf("исправление проверки: %d %s", c, b)
+	}
+	select {
+	case <-wgTick.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("фоновая проверка после исправления не завершилась")
 	}
 	// откуда угодно — по выбору; новый токен отменяет старый; срок истёк — выключается сама
 	setCfg("remote.allowFrom", "any")

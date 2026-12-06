@@ -197,27 +197,43 @@ func sessionCookie(token, expires string) string {
 	mac.Write([]byte("vpnguard-session/" + expires))
 	return expires + "." + hex.EncodeToString(mac.Sum(nil))
 }
-func allowed(r *http.Request) bool {
+
+// panelAccess returns the denial status and retry delay, or zero when allowed.
+func (g *authThrottle) panelAccess(r *http.Request) (int, int) {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() && r.TLS == nil && os.Getenv("VPNGUARD_LOCAL_AUTH") != "required" && r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" {
-		return true
+		return 0, 0
 	}
 	token := webToken()
 	if token == "" {
-		return false
+		return http.StatusUnauthorized, 0
 	}
 	if c, err := r.Cookie("vg"); err == nil {
 		expires, _, ok := strings.Cut(c.Value, ".")
 		unix, err := strconv.ParseInt(expires, 10, 64)
 		if ok && err == nil && time.Now().Unix() < unix && hmac.Equal([]byte(c.Value), []byte(sessionCookie(token, expires))) {
-			return true
+			return 0, 0
 		}
 	}
-	return subtle.ConstantTimeCompare([]byte(r.Header.Get("X-VG-Token")), []byte(token)) == 1
+	credential := r.Header.Get("X-VG-Token")
+	if credential == "" {
+		return http.StatusUnauthorized, 0
+	}
+	attempt, retry := g.begin(r.RemoteAddr, time.Now())
+	if retry != 0 {
+		return http.StatusTooManyRequests, retry
+	}
+	if subtle.ConstantTimeCompare([]byte(credential), []byte(token)) != 1 {
+		return http.StatusUnauthorized, 0
+	}
+	g.succeeded(attempt)
+	return 0, 0
 }
+
 func webHandler(addr string) http.Handler {
 	listenAddr = addr
 	mux := http.NewServeMux()
+	var panelAuth, remoteAuth authThrottle
 	sub, _ := fs.Sub(webFS, "web")
 	files := http.FileServer(http.FS(sub))
 	index, err := fs.ReadFile(sub, "index.html")
@@ -228,7 +244,7 @@ func webHandler(addr string) http.Handler {
 	// удалённая диагностика: запросы с заголовком X-Token (корень — список отчётов), веб-интерфейс — без него
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" && r.Header.Get("X-Token") != "" {
-			remoteServe(w, r)
+			remoteAuth.serveRemote(w, r)
 			return
 		}
 		if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
@@ -240,19 +256,29 @@ func webHandler(addr string) http.Handler {
 		files.ServeHTTP(w, r)
 	})
 	for _, p := range remotePaths[1:] {
-		mux.HandleFunc(p, remoteServe)
+		mux.HandleFunc(p, remoteAuth.serveRemote)
 	}
 	js := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(v)
 	}
+	authError := func(w http.ResponseWriter, r *http.Request, code, retry int, message string) {
+		closeOnAuthRejection(w, r)
+		if retry != 0 {
+			authLimitHeaders(w, retry)
+			message = authLimitMessage
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+	}
 	// api: get — чтение, post — изменение (нужен заголовок X-VG, защита от запросов с чужих сайтов)
 	api := func(path string, post bool, h func(body map[string]json.RawMessage) (any, error)) {
 		mux.HandleFunc("/api/"+path, func(w http.ResponseWriter, r *http.Request) {
-			if !allowed(r) {
-				w.WriteHeader(http.StatusUnauthorized)
-				js(w, map[string]string{"error": "нужен пароль"})
+			if code, retry := panelAuth.panelAccess(r); code != 0 {
+				authError(w, r, code, retry, "нужен пароль")
 				return
 			}
 			body := map[string]json.RawMessage{}
@@ -290,15 +316,31 @@ func webHandler(addr string) http.Handler {
 		return nil
 	}
 	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			authError(w, r, http.StatusUnauthorized, 0, "неверный пароль")
+			return
+		}
+		attempt, retry := panelAuth.begin(r.RemoteAddr, time.Now())
+		if retry != 0 {
+			authError(w, r, http.StatusTooManyRequests, retry, authLimitMessage)
+			return
+		}
+		const maxLoginBody = 64 << 10
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxLoginBody)
+		}
+		controller := http.NewResponseController(w)
+		_ = controller.SetReadDeadline(time.Now().Add(5 * time.Second))
+		credential := r.FormValue("token")
+		_ = controller.SetReadDeadline(time.Time{})
 		token := webToken()
-		if token != "" && r.Method == http.MethodPost && subtle.ConstantTimeCompare([]byte(r.FormValue("token")), []byte(token)) == 1 {
+		if token != "" && subtle.ConstantTimeCompare([]byte(credential), []byte(token)) == 1 {
+			panelAuth.succeeded(attempt)
 			http.SetCookie(w, &http.Cookie{Name: "vg", Value: sessionCookie(token, strconv.FormatInt(time.Now().Add(30*24*time.Hour).Unix(), 10)), Path: "/", Secure: r.TLS != nil, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 86400 * 30})
 			js(w, map[string]any{"ok": true})
 			return
 		}
-		time.Sleep(time.Second)
-		w.WriteHeader(http.StatusUnauthorized)
-		js(w, map[string]string{"error": "неверный пароль"})
+		authError(w, r, http.StatusUnauthorized, 0, "неверный пароль")
 	})
 	api("repository/check", false, func(map[string]json.RawMessage) (any, error) {
 		r, err := fetchRelease()

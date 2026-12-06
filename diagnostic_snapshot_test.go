@@ -53,7 +53,7 @@ func TestDiagnosticSnapshotV1(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:1234"
 	req.Header.Set("X-Token", secret)
 	w := &recorder{}
-	remoteServe(w, req)
+	(&authThrottle{}).serveRemote(w, req)
 	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != "GET" {
 		t.Fatal("unexpected method policy")
 	}
