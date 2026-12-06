@@ -63,16 +63,17 @@ func rankedEgress(id string, policy ExitPolicy, available egressSnapshot, interf
 	return candidates
 }
 
-func recentEgressSamples() []qualityResult {
+func recentEgressSamples() (latest, previous []qualityResult) {
 	networkTelemetry.Lock()
 	defer networkTelemetry.Unlock()
-	return slices.Clone(networkTelemetry.Quality)
+	return slices.Clone(networkTelemetry.Quality), slices.Clone(networkTelemetry.Previous)
 }
 
 type adaptiveController struct {
 	available  egressSnapshot
 	interfaces map[string]string
 	samples    []qualityResult
+	previous   []qualityResult
 	target     string
 	now        time.Time
 	act        bool
@@ -81,7 +82,7 @@ type adaptiveController struct {
 func newAdaptiveController(available egressSnapshot, interfaces map[string]string, act bool) adaptiveController {
 	controller := adaptiveController{available: available, interfaces: interfaces, act: act, now: time.Now(), target: cfg("net.qualityIP", "1.1.1.1")}
 	if act && cfgBool("net.qualityEnabled", true) {
-		controller.samples = recentEgressSamples()
+		controller.samples, controller.previous = recentEgressSamples()
 	}
 	return controller
 }
@@ -109,17 +110,24 @@ func (c adaptiveController) choose(id string, policy ExitPolicy) (string, string
 	if best == nil || best.Exit == current {
 		return current, state, why
 	}
-	for _, base := range ranked {
-		if base.Exit != current {
-			continue
-		}
-		// Avoid switches on small RTT fluctuations, and always prioritize
-		// packet loss over latency. Both observations are required.
-		if base.Loss-best.Loss >= 2 || (base.Loss == best.Loss && base.RTT-best.RTT >= 10 && best.RTT <= base.RTT*0.85) {
-			return best.Exit, state, "по замерам ICMP → " + c.available[best.Exit].name
+	previous := rankedEgress(id, policy, c.available, c.interfaces, c.previous, c.target, c.now)
+	oldBest := previous.best()
+	if oldBest == nil || oldBest.Exit != best.Exit || oldBest.SampledAt >= best.SampledAt ||
+		!ranked.improves(current, *best) || !previous.improves(current, *oldBest) {
+		return current, state, why
+	}
+	return best.Exit, state, "по двум сериям ICMP → " + c.available[best.Exit].name
+}
+
+func (r egressRanking) improves(current string, best egressRecommendation) bool {
+	for _, base := range r {
+		if base.Exit == current {
+			// Prioritize packet loss; ignore small RTT fluctuations.
+			return base.Loss-best.Loss >= 2 ||
+				(base.Loss == best.Loss && base.RTT-best.RTT >= 10 && best.RTT <= base.RTT*0.85)
 		}
 	}
-	return current, state, why
+	return false
 }
 
 func refreshAdaptiveRoutes() {

@@ -77,10 +77,12 @@ func findEgress(id string) EgressProvider {
 // These describe the declared routing mechanism. Availability and measured
 // path quality are separate from transport support.
 type egressCapabilities struct {
-	Mode    string `json:"mode"`
-	TCPOnly bool   `json:"tcpOnly"`
-	IPv4    bool   `json:"ipv4"`
-	IPv6    string `json:"ipv6"`
+	Mode           string   `json:"mode"`
+	TCPOnly        bool     `json:"tcpOnly"`
+	IPv4           bool     `json:"ipv4"`
+	IPv6           string   `json:"ipv6"`
+	Transports     []string `json:"transports"`
+	AutoAssignment bool     `json:"autoAssignment"`
 }
 
 func (e Exit) capabilities() egressCapabilities {
@@ -93,7 +95,15 @@ func (e Exit) capabilities() egressCapabilities {
 	case e.Table > 0 || e.AutoRoutes:
 		mode = "interface"
 	}
-	return egressCapabilities{Mode: mode, TCPOnly: e.TCPOnly, IPv4: !e.Block, IPv6: "unknown"}
+	transports := []string{}
+	switch {
+	case e.Block:
+	case e.TCPOnly:
+		transports = append(transports, "tcp")
+	default:
+		transports = append(transports, "tcp", "udp", "icmp")
+	}
+	return egressCapabilities{Mode: mode, TCPOnly: e.TCPOnly, IPv4: !e.Block, IPv6: "blocked", Transports: transports, AutoAssignment: e.AutoRoutes}
 }
 
 // EgressDescriptor identifies the adapter family and the components that back

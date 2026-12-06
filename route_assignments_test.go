@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +42,7 @@ func TestWireGuardExitAllocationLifecycle(t *testing.T) {
 		"1103: from all fwmark 0x20 lookup 103\n7: from all fwmark 0x20/0xf0 lookup 104\n1106: from all lookup 201",
 		"default dev foreign table 105"}, t: t, owner: "wg-out-wg1"}
 	S = s
-	exits, err := configuredTunnelExits("wg1", "")
+	exits, err := configuredTunnelExits("wg1", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +298,7 @@ func TestOlcRTCExit(t *testing.T) {
 			t.Fatal("accepted collision or invalid name", conflict)
 		}
 	}
-	exits, err := configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""))
+	exits, err := configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""), cfg("vpn.externalTUN", ""))
 	if err != nil || len(exits) != 2 || exits[0].ID() != "wg-out-wg1" || exits[1].ID() != "olcrtc-out-olc0" {
 		t.Fatal(exits, err)
 	}
@@ -334,5 +335,32 @@ func TestOlcRTCExit(t *testing.T) {
 	exit.Tick()
 	if exit.Status().Up {
 		t.Fatal("accepted TAP in place of TUN")
+	}
+}
+
+func TestExternalTUNEgressUsesStableResources(t *testing.T) {
+	setup(t)
+	original := Mods
+	t.Cleanup(func() { Mods = original })
+	if _, err := configuredTunnelExits("tun1", "", "tun1"); err == nil {
+		t.Fatal("interface collision was accepted")
+	}
+	exits, err := configuredTunnelExits("", "", "tun1")
+	if err != nil || len(exits) != 1 {
+		t.Fatalf("cannot configure external TUN: %v", err)
+	}
+	m := exits[0]
+	Register(m)
+	m.Tick()
+	if m.ID() != "tun-out-tun1" || !m.Ready() || m.Exit().TCPOnly {
+		t.Fatal("external tunnel did not expose a ready IPv4 exit")
+	}
+	first, err := resolveRouteRegistry(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := resolveRouteRegistry(false)
+	if err != nil || !slices.Equal(first.active, second.active) {
+		t.Fatalf("external TUN assignments changed: %v", err)
 	}
 }

@@ -38,6 +38,10 @@ jobs:
           cache: false
       - name: Measure dashboard response size and allocations
         run: go test -run '^$' -bench '^BenchmarkPageState$' -benchmem -benchtime=100x .
+      - name: Check the administrative boundary on the built simulator
+        run: |
+          go build -o "$RUNNER_TEMP/vpnguard-smoke" .
+          python3 deploy/replay_gateway_boundary.py "$RUNNER_TEMP/vpnguard-smoke"
       - name: Replay stage 0 regression baseline
         run: python3 deploy/replay_stage0.py > "$RUNNER_TEMP/stage0.json"
       - uses: actions/upload-artifact@v4

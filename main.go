@@ -132,7 +132,7 @@ func main() {
 		}
 		if err == nil {
 			var exits []*tunnelExit
-			exits, err = configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""))
+			exits, err = configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""), cfg("vpn.externalTUN", ""))
 			if err == nil {
 				for _, exit := range exits {
 					Register(exit)
@@ -142,6 +142,9 @@ func main() {
 		}
 		if err == nil {
 			err = validateDNSBinding(cfg("dns.egress", ""), cfg("dns.upstream", "127.0.0.53:53"))
+		}
+		if err == nil {
+			_, err = decodeSecureDNS(cfg("dns.secureResolvers", ""))
 		}
 		if err == nil {
 			err = validateWGExportDNS(cfg("wg.dns", "1.1.1.1"))
@@ -180,7 +183,7 @@ func main() {
 		fmt.Print(r)
 		return
 	}
-	exits, err := configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""))
+	exits, err := configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""), cfg("vpn.externalTUN", ""))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -193,6 +196,7 @@ func main() {
 		os.Exit(2)
 	}
 	loadAIHistory()
+	loadEgressExperience()
 	initTelemetry()
 	initDNS()
 	Log("INFO", "VpnGuard %s запущен (имитация: %v, данные: %s)", Version, Sim, DataDir)

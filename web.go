@@ -127,9 +127,9 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		}
 	}
 	pinFlows := cfgBool("net.pinFlows", false)
-	var samples []qualityResult
+	var samples, previousSamples []qualityResult
 	if (page == "routes" || pinFlows) && cfgBool("net.qualityEnabled", true) {
-		samples = recentEgressSamples()
+		samples, previousSamples = recentEgressSamples()
 	}
 	target, now := cfg("net.qualityIP", "1.1.1.1"), time.Now()
 	resources, resourceErr := currentRouteResources()
@@ -144,7 +144,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			}
 		}
 	} else {
-		samples = nil
+		samples, previousSamples = nil, nil
 	}
 	info := routeApplyView.Load()
 	rtMu.Lock()
@@ -154,7 +154,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			available[id] = status
 		}
 	}
-	controller := adaptiveController{available: available, interfaces: interfaces, samples: samples, target: target, now: now, act: pinFlows}
+	controller := adaptiveController{available: available, interfaces: interfaces, samples: samples, previous: previousSamples, target: target, now: now, act: pinFlows}
 	for _, exit := range exits {
 		id := exit["id"].(string)
 		policy := rt.Policy[id]
@@ -460,7 +460,25 @@ func webHandler(addr string) http.Handler {
 	})
 	api("resource-processes", false, func(map[string]json.RawMessage) (any, error) { return processResources() })
 	api("resources", false, func(map[string]json.RawMessage) (any, error) { return gatewayResources(), nil })
+	api("egress/experience", false, func(map[string]json.RawMessage) (any, error) {
+		return map[string]any{"schemaVersion": 1, "providers": egressExperienceView()}, nil
+	})
 	api("dependencies", false, func(map[string]json.RawMessage) (any, error) { return readDependencyReport() })
+	api("dependencies/integrity", false, func(map[string]json.RawMessage) (any, error) { return readDependencyIntegrity() })
+	api("dependencies/integrity-policy", true, func(body map[string]json.RawMessage) (any, error) {
+		var values map[string]dependencyBaseline
+		if err := json.Unmarshal(body["components"], &values); err != nil || values == nil {
+			return nil, fmt.Errorf("ожидается карта эталонных версий и SHA-256 компонентов")
+		}
+		if err := validateDependencyBaseline(values); err != nil {
+			return nil, err
+		}
+		data, err := json.Marshal(values)
+		if err != nil {
+			return nil, err
+		}
+		return "Эталонные версии и SHA-256 сохранены", setCfg(dependencyIntegrityKey, string(data))
+	})
 	api("log", false, func(map[string]json.RawMessage) (any, error) { return snapshotAgentLog(), nil })
 	api("route-trial", true, func(b map[string]json.RawMessage) (any, error) {
 		return previewRoute(str(b, "client"), str(b, "exit"))

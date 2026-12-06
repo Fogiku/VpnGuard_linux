@@ -47,12 +47,12 @@ func TestOrderedEgressReservesAndDisabledInstances(t *testing.T) {
 func TestAdaptiveCompilerUsesMetricsOnlyWithPinning(t *testing.T) {
 	oldMods, oldDir, oldSim, oldSys, oldCfg := Mods, DataDir, Sim, S, cfgMap
 	networkTelemetry.Lock()
-	oldQuality := networkTelemetry.Quality
+	oldQuality, oldPrevious := networkTelemetry.Quality, networkTelemetry.Previous
 	networkTelemetry.Unlock()
 	t.Cleanup(func() {
 		Mods, DataDir, Sim, S, cfgMap = oldMods, oldDir, oldSim, oldSys, oldCfg
 		networkTelemetry.Lock()
-		networkTelemetry.Quality = oldQuality
+		networkTelemetry.Quality, networkTelemetry.Previous = oldQuality, oldPrevious
 		networkTelemetry.Unlock()
 	})
 	DataDir, Sim, S = t.TempDir(), true, newSim()
@@ -69,12 +69,22 @@ func TestAdaptiveCompilerUsesMetricsOnlyWithPinning(t *testing.T) {
 		{ID: "meduza", Iface: "out1", Target: "1.1.1.1", At: now, Loss: &zero, RTT: &rttPrimary, Received: 5},
 		{ID: "awg", Iface: "out2", Target: "1.1.1.1", At: now, Loss: &zero, RTT: &rttReserve, Received: 5},
 	}
+	networkTelemetry.Previous = nil
 	networkTelemetry.Unlock()
 	model := defaultRoutes()
 	model.Profiles[0].Rules = []Rule{{ID: "last", Exit: "meduza", Last: true}}
 	model.Policy["meduza"] = ExitPolicy{Reserves: []string{"awg"}, Adaptive: true}
 	peers := []WgClient{{IP: "10.253.0.2"}}
 	reg := routeRegistry{active: legacyRouteResources(), reserved: legacyRouteResources()}
+	if script := compileRouteModel(reg, model, peers).nft; !strings.Contains(script, `meta mark set 0x11 ct mark set (ct mark & 0xff00ffff) | 0x110000 return comment "p1_last"`) {
+		t.Fatal("one quality sample changed the selected exit")
+	}
+	networkTelemetry.Lock()
+	for _, sample := range networkTelemetry.Quality {
+		sample.At -= 30
+		networkTelemetry.Previous = append(networkTelemetry.Previous, sample)
+	}
+	networkTelemetry.Unlock()
 	script := compileRouteModel(reg, model, peers).nft
 	if !strings.Contains(script, `meta mark set 0x12 ct mark set (ct mark & 0xff00ffff) | 0x120000 return comment "p1_last"`) ||
 		!strings.Contains(script, `ct mark & 0x00ff0000 { `) {

@@ -122,6 +122,7 @@ func (m *dnsModule) Fields() []Field {
 		fb("dns.loopbackPort", "Порт DNS на loopback", "select", strings.TrimPrefix(dnsAddress(), "127.0.0.1:"), "15353 освобождает порт 5353 для mDNS/WebRTC. DNS клиентов LAN и WG продолжает слушать порт 53.", Opt{"5353", "5353"}, Opt{"15353", "15353"}),
 		fb("dns.enabled", "DNS и TTL-кэш", "bool", "true", "Общий выключатель локального и клиентского DNS. Отключение остановит DNS для использующих его клиентов."),
 		fb("dns.upstream", "Вышестоящий DNS (IPv4:порт)", "text", "127.0.0.53:53", "По умолчанию системный resolved с настройками MeduzaVPN/провайдера. Кэш обновляет IPv4-адреса доменов в правилах; AAAA локальный прокси отклоняет."),
+		fb("dns.secureResolvers", "DoH / DoT и политики клиентов", "textarea", "", "Объект JSON с default и clients. Нужны адрес резолвера, имя сертификата и явный выход. Формат приведён в документации."),
 		fb("dns.egress", "Выход вышестоящего DNS", "text", "", "ID выхода для UDP и TCP DNS. Пусто — системная маршрутизация. Если указать выход, нужен внешний IPv4 DNS. При отказе запроса через другой выход не будет."),
 		fb("dns.serveWG", "DNS для WireGuard-клиентов", "bool", "false", "Адрес сервера WG, порт 53. Запросы принимаются только через WG-интерфейс из его подсети."),
 		fb("dns.zapretPublic", "Публичный DNS через DNS шлюза для zapret2", "bool", "false", "Запросы WG-клиентов к публичным DNS Google и Cloudflare по TCP/UDP 53 с маршрутом zapret2 обслуживает DNS шлюза. Требуется DNS для WireGuard-клиентов."),
@@ -130,6 +131,27 @@ func (m *dnsModule) Fields() []Field {
 	}
 }
 func (m *dnsModule) Set(key, value string) error {
+	if key == "dns.secureResolvers" {
+		if _, err := decodeSecureDNS(value); err != nil {
+			return err
+		}
+		m.tk.Lock()
+		defer m.tk.Unlock()
+		if err := setCfg(key, strings.TrimSpace(value)); err != nil {
+			return err
+		}
+		if routingDNS != nil {
+			routingDNS.mu.Lock()
+			routingDNS.entries = map[string]dnsEntry{}
+			routingDNS.retry = map[string]time.Time{}
+			routingDNS.generation++
+			routingDNS.mu.Unlock()
+		}
+		if routeAgentRunning {
+			applySoon("DNS: изменение защищённых резолверов")
+		}
+		return nil
+	}
 	if key == "dns.zapretPublic" {
 		if value != "true" && value != "false" {
 			return fmt.Errorf("нужно логическое значение")
@@ -355,6 +377,23 @@ func dnsErrorReply(packet []byte, code dnsmessage.RCode) []byte {
 	return reply
 }
 func (e *dnsEngine) serve(packet []byte, apply func() error) []byte {
+	return e.serveWithResolver(packet, apply, e.exchange, true)
+}
+
+func (e *dnsEngine) servePeer(packet []byte, apply func() error, peer net.IP) []byte {
+	settings, err := currentSecureDNS()
+	if err != nil {
+		return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
+	}
+	if resolver, ok := settings.Clients[peer.String()]; ok {
+		return e.serveWithResolver(packet, nil, func(packet []byte) ([]byte, error) {
+			return exchangeSecureDNS(packet, resolver)
+		}, false)
+	}
+	return e.serve(packet, apply)
+}
+
+func (e *dnsEngine) serveWithResolver(packet []byte, apply func() error, exchange func([]byte) ([]byte, error), shared bool) []byte {
 	e.mu.Lock()
 	generation := e.generation
 	e.mu.Unlock()
@@ -369,7 +408,15 @@ func (e *dnsEngine) serve(packet []byte, apply func() error) []byte {
 		e.mu.Unlock()
 		return dnsErrorReply(packet, dnsmessage.RCodeRefused)
 	}
-	reply, err := e.exchange(packet)
+	if !shared {
+		e.mu.Lock()
+		watched := e.watchedLocked(dnsName(q.Name.String()))
+		e.mu.Unlock()
+		if watched {
+			return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
+		}
+	}
+	reply, err := exchange(packet)
 	e.mu.Lock()
 	e.queries++
 	if err != nil {
@@ -384,7 +431,15 @@ func (e *dnsEngine) serve(packet []byte, apply func() error) []byte {
 	if err != nil || m.ID != request.ID || !sameDNSQuestion(m.Questions[0], q) || m.Truncated {
 		return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
 	}
-	if q.Type == dnsmessage.TypeA && (m.RCode == 0 || m.RCode == dnsmessage.RCodeNameError) {
+	if !shared {
+		e.mu.Lock()
+		stillIsolated := generation == e.generation && !e.watchedLocked(dnsName(q.Name.String()))
+		e.mu.Unlock()
+		if !stillIsolated {
+			return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
+		}
+	}
+	if shared && q.Type == dnsmessage.TypeA && (m.RCode == 0 || m.RCode == dnsmessage.RCodeNameError) {
 		if !e.learn(m, generation, "Запрос через DNS-прокси") {
 			return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
 		}
@@ -455,7 +510,7 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 					if !policy.allows(peer.IP) {
 						return
 					}
-					reply := e.serve(packet, apply)
+					reply := e.servePeer(packet, apply, peer.IP)
 					if len(reply) > 512 {
 						request, _ := dnsQuestion(packet, false)
 						short := dnsmessage.Message{Header: dnsmessage.Header{ID: request.ID, Response: true, RecursionDesired: request.RecursionDesired, RecursionAvailable: true, Truncated: true}, Questions: request.Questions}
@@ -514,7 +569,7 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 						if !policy.allows(peer.IP) {
 							return
 						}
-						reply := e.serve(packet, apply)
+						reply := e.servePeer(packet, apply, peer.IP)
 						select {
 						case <-done:
 							return

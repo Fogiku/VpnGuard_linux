@@ -204,7 +204,7 @@ func hideSecrets(s string) string {
 	return reImageData.ReplaceAllString(s, "(картинка скрыта)")
 }
 
-var remotePaths = []string{"/", "/status", "/check", "/diag", "/decisions", "/net", "/system", "/files", "/logs", "/bundle", "/cmd", "/v1/diagnostics/snapshot", "/v1/diagnostics/explanation", "/v1/diagnostics/events", "/v1/diagnostics/telemetry", "/v1/diagnostics/flows", "/v1/diagnostics/flow-lifecycle", "/v1/diagnostics/link-quality", "/v1/diagnostics/dpi"}
+var remotePaths = []string{"/", "/status", "/check", "/diag", "/decisions", "/net", "/system", "/files", "/logs", "/bundle", "/cmd", "/v1/diagnostics/snapshot", "/v1/diagnostics/explanation", "/v1/diagnostics/events", "/v1/diagnostics/telemetry", "/v1/diagnostics/flows", "/v1/diagnostics/flow-lifecycle", "/v1/diagnostics/link-quality", "/v1/diagnostics/dpi", "/v1/diagnostics/egress"}
 
 func clientIP(r *http.Request) net.IP {
 	h, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -270,13 +270,17 @@ func (g *authThrottle) serveRemote(w http.ResponseWriter, r *http.Request) {
 		text(remoteIndex())
 	case "/v1/diagnostics/events":
 		serveDiagnosticEvents(w, r)
-	case "/v1/diagnostics/snapshot", "/v1/diagnostics/explanation", "/v1/diagnostics/telemetry", "/v1/diagnostics/flows", "/v1/diagnostics/flow-lifecycle", "/v1/diagnostics/link-quality", "/v1/diagnostics/dpi":
+	case "/v1/diagnostics/snapshot", "/v1/diagnostics/explanation", "/v1/diagnostics/telemetry", "/v1/diagnostics/flows", "/v1/diagnostics/flow-lifecycle", "/v1/diagnostics/link-quality", "/v1/diagnostics/dpi", "/v1/diagnostics/egress":
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
 			http.Error(w, "требуется GET", http.StatusMethodNotAllowed)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if path == "/v1/diagnostics/egress" {
+			_ = json.NewEncoder(w).Encode(summarizeEgress(time.Now().Unix()))
+			return
+		}
 		if path == "/v1/diagnostics/dpi" {
 			_ = json.NewEncoder(w).Encode(flowsMod.diagnosticDPI())
 			return
@@ -352,6 +356,7 @@ func remoteIndex() string {
 /v1/diagnostics/telemetry   история DNS и состояния MeduzaVPN за пять минут
 /v1/diagnostics/events   изменения после cursor или снимок для восстановления
 /v1/diagnostics/explanation   объяснение состояния по снимку (JSON, схема 1)
+/v1/diagnostics/egress     агрегированное состояние выходов (JSON, схема 1)
 /v1/diagnostics/snapshot   обезличенный снимок модулей и счётчиков решений (JSON, схема 1)
 /status      состояние всех модулей (JSON)
 /check       проверки диагностики (выполняются заново)

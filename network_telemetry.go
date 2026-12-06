@@ -62,9 +62,11 @@ type ruleCountView struct {
 
 var networkTelemetry struct {
 	sync.Mutex
-	Quality  []qualityResult
-	window   qualityWindow
-	Counters ruleCountView
+	Quality       []qualityResult
+	Previous      []qualityResult
+	qualityCursor int
+	window        qualityWindow
+	Counters      ruleCountView
 }
 
 type zapretCounterEpoch struct {
@@ -195,6 +197,53 @@ func currentQualityTargets() []qualityTarget {
 	return targets
 }
 
+const maxQualityProbes = 6
+
+// Bound the number of external probes in one cycle. When many tunnels
+// register, advance the window instead of starving the tail of the registry.
+func qualityProbeBatch(targets []qualityTarget) []qualityTarget {
+	if len(targets) <= maxQualityProbes {
+		return targets
+	}
+	networkTelemetry.Lock()
+	defer networkTelemetry.Unlock()
+	start := networkTelemetry.qualityCursor % len(targets)
+	batch := make([]qualityTarget, 0, maxQualityProbes)
+	for i := 0; i < maxQualityProbes; i++ {
+		batch = append(batch, targets[(start+i)%len(targets)])
+	}
+	networkTelemetry.qualityCursor = (start + maxQualityProbes) % len(targets)
+	return batch
+}
+
+// Caller holds networkTelemetry. Each ID retains at most two eligible
+// observations, and a changed target or interface breaks the series.
+func updateQualityRounds(fresh []qualityResult, configured []qualityTarget, target string, now int64) {
+	byID, previous := make(map[string]qualityResult), make(map[string]qualityResult)
+	for _, result := range networkTelemetry.Quality {
+		byID[result.ID] = result
+	}
+	for _, result := range networkTelemetry.Previous {
+		previous[result.ID] = result
+	}
+	for _, result := range fresh {
+		previous[result.ID] = byID[result.ID]
+		byID[result.ID] = result
+	}
+	networkTelemetry.Quality, networkTelemetry.Previous = nil, nil
+	eligible := func(r qualityResult, p qualityTarget) bool {
+		return r.Iface == p.Iface && r.Target == target && now >= r.At && now-r.At <= int64(egressSampleMaxAge/time.Second)
+	}
+	for _, p := range configured {
+		if r, ok := byID[p.ID]; ok && eligible(r, p) {
+			networkTelemetry.Quality = append(networkTelemetry.Quality, r)
+			if old, ok := previous[p.ID]; ok && old.At < r.At && eligible(old, p) {
+				networkTelemetry.Previous = append(networkTelemetry.Previous, old)
+			}
+		}
+	}
+}
+
 func collectQuality() {
 	if routesStarting.Load() {
 		return
@@ -202,13 +251,15 @@ func collectQuality() {
 	if !cfgBool("net.qualityEnabled", true) {
 		networkTelemetry.Lock()
 		networkTelemetry.Quality = nil
+		networkTelemetry.Previous = nil
 		networkTelemetry.window = nil
 		networkTelemetry.Unlock()
+		recordEgressExperience(nil, time.Now().Unix())
 		refreshAdaptiveRoutes()
 		return
 	}
 	ip := cfg("net.qualityIP", "1.1.1.1")
-	targets := currentQualityTargets()
+	targets := qualityProbeBatch(currentQualityTargets())
 	var results []qualityResult
 	for _, target := range targets {
 		r := qualityResult{}
@@ -236,12 +287,13 @@ func collectQuality() {
 		}
 	}
 	networkTelemetry.Lock()
-	networkTelemetry.Quality = filtered
+	updateQualityRounds(filtered, current, ip, time.Now().Unix())
 	if networkTelemetry.window == nil {
 		networkTelemetry.window = qualityWindow{}
 	}
 	networkTelemetry.window.record(filtered)
 	networkTelemetry.Unlock()
+	recordEgressExperience(filtered, time.Now().Unix())
 	refreshAdaptiveRoutes()
 }
 

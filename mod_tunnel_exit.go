@@ -10,8 +10,9 @@ import (
 // The tunnel is managed by the administrator. VpnGuard only monitors it and routes clients.
 type tunnelExit struct {
 	base
-	iface  string
-	olcRTC bool
+	iface       string
+	olcRTC      bool
+	externalTUN bool
 }
 
 var extraIfaceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$`)
@@ -21,11 +22,17 @@ func (m *tunnelExit) ID() string {
 	if m.olcRTC {
 		return "olcrtc-out-" + m.iface
 	}
+	if m.externalTUN {
+		return "tun-out-" + m.iface
+	}
 	return "wg-out-" + m.iface
 }
 func (m *tunnelExit) Name() string {
 	if m.olcRTC {
 		return "olcRTC · " + m.iface
+	}
+	if m.externalTUN {
+		return "Внешний TUN · " + m.iface
 	}
 	return "WireGuard · " + m.iface
 }
@@ -43,11 +50,11 @@ func (m *tunnelExit) Tick() {
 		m.setSt(2, false, "Конфликт интерфейса", "Интерфейс уже используется MeduzaVPN")
 		return
 	}
-	if m.olcRTC {
+	if m.olcRTC || m.externalTUN {
 		raw, err := S.ReadFile("/sys/class/net/" + m.iface + "/tun_flags")
 		flags, parseErr := strconv.ParseUint(strings.TrimSpace(raw), 0, 32)
 		if err != nil || parseErr != nil || flags&3 != 1 {
-			m.setSt(2, false, "Нет TUN-интерфейса", "Проверьте адаптер tun2socks для olcRTC")
+			m.setSt(2, false, "Нет TUN-интерфейса", "Проверьте службу, которая создаёт TUN")
 			return
 		}
 	} else {
@@ -62,7 +69,7 @@ func (m *tunnelExit) Tick() {
 		return
 	}
 	var counters [][2]string
-	if m.olcRTC {
+	if m.olcRTC || m.externalTUN {
 		rx, _ := S.ReadFile("/sys/class/net/" + m.iface + "/statistics/rx_bytes")
 		tx, _ := S.ReadFile("/sys/class/net/" + m.iface + "/statistics/tx_bytes")
 		counters = append(counters, [2]string{"Принято через TUN", olcBytes(rx)}, [2]string{"Передано через TUN", olcBytes(tx)})
@@ -70,10 +77,10 @@ func (m *tunnelExit) Tick() {
 	m.setSt(0, true, "Подключено", "", counters...)
 }
 
-func configuredTunnelExits(wireGuard, olcRTC string) ([]*tunnelExit, error) {
+func configuredTunnelExits(wireGuard, olcRTC, externalTUN string) ([]*tunnelExit, error) {
 	var exits []*tunnelExit
 	used := map[string]bool{wgMod.iface(): true, cfg("awg.active", "awg0"): true, cfg("net.wan", ""): true, "lo": true}
-	for _, list := range []struct{ key, value string }{{"vpn.extraWireGuard", wireGuard}, {"vpn.olcRTC", olcRTC}} {
+	for _, list := range []struct{ key, value string }{{"vpn.extraWireGuard", wireGuard}, {"vpn.olcRTC", olcRTC}, {"vpn.externalTUN", externalTUN}} {
 		if strings.TrimSpace(list.value) == "" {
 			continue
 		}
@@ -86,7 +93,7 @@ func configuredTunnelExits(wireGuard, olcRTC string) ([]*tunnelExit, error) {
 				return nil, fmt.Errorf("%s: недопустимый или занятый интерфейс %q", list.key, name)
 			}
 			used[name] = true
-			exits = append(exits, &tunnelExit{iface: name, olcRTC: list.key == "vpn.olcRTC"})
+			exits = append(exits, &tunnelExit{iface: name, olcRTC: list.key == "vpn.olcRTC", externalTUN: list.key == "vpn.externalTUN"})
 		}
 	}
 	return exits, nil
@@ -95,6 +102,9 @@ func configuredTunnelExits(wireGuard, olcRTC string) ([]*tunnelExit, error) {
 func (m *tunnelExit) DescribeEgress() EgressDescriptor {
 	if m.olcRTC {
 		return EgressDescriptor{"olcrtc", []string{"olcrtc", "tun2socks", "iproute2"}}
+	}
+	if m.externalTUN {
+		return EgressDescriptor{"external-tun", []string{"iproute2"}}
 	}
 	return EgressDescriptor{"wireguard", []string{"wireguard-tools", "iproute2"}}
 }

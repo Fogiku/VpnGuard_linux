@@ -385,6 +385,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	}
 	controller := newAdaptiveController(available, interfaces, pinFlows && hasAdaptivePolicy(model.Policy))
 	var sets, lines []string
+	type ruleMatch struct {
+		addresses, ports []string
+		pendingDNS       bool
+	}
+	matches := make(map[string]ruleMatch)
 	marks := make(map[string]int)
 	mark := func(id string) int {
 		if value, ok := marks[id]; ok {
@@ -406,15 +411,25 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			lines = append(lines, fmt.Sprintf("    %s %s", src, mk))
 			return
 		}
-		addrs, ports, _ := parseMatch(matchText(r), true)
-		if len(addrs) == 0 {
-			for _, token := range strings.FieldsFunc(matchText(r), func(c rune) bool { return c == ',' || c == '\n' || c == ' ' }) {
-				if reDomain.MatchString(strings.ToLower(strings.TrimSpace(token))) {
-					lines = append(lines, "    # DNS-условие пока без адресов; правило пропущено")
-					return
+		text := matchText(r)
+		match, found := matches[text]
+		if !found {
+			match.addresses, match.ports, _ = parseMatch(text, true)
+			if len(match.addresses) == 0 {
+				for _, token := range strings.FieldsFunc(text, func(c rune) bool { return c == ',' || c == '\n' || c == ' ' }) {
+					if reDomain.MatchString(strings.ToLower(strings.TrimSpace(token))) {
+						match.pendingDNS = true
+						break
+					}
 				}
 			}
+			matches[text] = match
 		}
+		if match.pendingDNS {
+			lines = append(lines, "    # DNS-условие пока без адресов; правило пропущено")
+			return
+		}
+		addrs, ports := match.addresses, match.ports
 		dst := ""
 		if len(addrs) > 0 {
 			name := routeAddressSet(tag)

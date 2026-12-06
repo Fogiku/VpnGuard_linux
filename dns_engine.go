@@ -407,6 +407,14 @@ func validDNSUpstream(value string) bool {
 
 // Используем DNS systemd-resolved, сохраняя выбор DNS MeduzaVPN и провайдера.
 func exchangeDNS(packet []byte) ([]byte, error) {
+	settings, err := currentSecureDNS()
+	if err != nil {
+		return nil, err
+	}
+	if settings.Default != nil {
+		return exchangeSecureDNS(packet, *settings.Default)
+	}
+
 	upstream := cfg("dns.upstream", "127.0.0.53:53")
 	if !validDNSUpstream(upstream) {
 		return nil, fmt.Errorf("нужен IPv4-адрес DNS и числовой порт; петля к прокси запрещена")
@@ -420,18 +428,9 @@ func exchangeDNS(packet []byte) ([]byte, error) {
 		return nil, err
 	}
 	if Sim {
-		m := dnsmessage.Message{Header: dnsmessage.Header{ID: request.ID, Response: true, RecursionAvailable: true, RecursionDesired: request.RecursionDesired}, Questions: request.Questions}
-		if request.Questions[0].Type == dnsmessage.TypeA {
-			for _, value := range S.Resolve(dnsName(request.Questions[0].Name.String())) {
-				if ip := net.ParseIP(value).To4(); ip != nil {
-					var a [4]byte
-					copy(a[:], ip)
-					m.Answers = append(m.Answers, dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: request.Questions[0].Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60}, Body: &dnsmessage.AResource{A: a}})
-				}
-			}
-		}
-		return m.Pack()
+		return simulateDNS(request)
 	}
+
 	query := append([]byte(nil), packet...)
 	var nonce [2]byte
 	if _, err = rand.Read(nonce[:]); err != nil {
@@ -499,4 +498,18 @@ func exchangeDNS(packet []byte) ([]byte, error) {
 	}
 	binary.BigEndian.PutUint16(reply[:2], request.ID)
 	return reply, nil
+}
+
+func simulateDNS(request dnsmessage.Message) ([]byte, error) {
+	m := dnsmessage.Message{Header: dnsmessage.Header{ID: request.ID, Response: true, RecursionAvailable: true, RecursionDesired: request.RecursionDesired}, Questions: request.Questions}
+	if request.Questions[0].Type == dnsmessage.TypeA {
+		for _, value := range S.Resolve(dnsName(request.Questions[0].Name.String())) {
+			if ip := net.ParseIP(value).To4(); ip != nil {
+				var a [4]byte
+				copy(a[:], ip)
+				m.Answers = append(m.Answers, dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: request.Questions[0].Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60}, Body: &dnsmessage.AResource{A: a}})
+			}
+		}
+	}
+	return m.Pack()
 }

@@ -81,9 +81,10 @@ func (m *inet) Tick() {
 func (m *inet) Fields() []Field {
 	fields := []Field{fb("modules.olc", "Включить olcRTC", "bool", "false", "Показывает модуль и сохранённые профили. Службы устройств запускаются отдельно."), fb("net.wan", "Интерфейс провайдера", "text", "", "Пусто — определять автоматически"),
 		fb("vpn.extraWireGuard", "Дополнительные выходы WireGuard", "text", "", "Имена настроенных исходящих интерфейсов через запятую. Список вступает в силу после перезапуска VpnGuard."),
+		fb("vpn.externalTUN", "Внешние TUN-выходы", "text", "", "Имена уже управляемых внешней службой TUN-интерфейсов. VpnGuard не запускает эту службу. Список применяется после перезапуска агента."),
 
 		fb("vpn.probeUrl", "Адрес для проверки туннелей", "text", "https://1.1.1.1", ""),
-		fb("net.qualityEnabled", "Измерять качество соединений", "bool", "true", "Пять ICMP-пакетов примерно раз в 30 секунд через WAN и активные VPN. Измерения не переключают маршруты."),
+		fb("net.qualityEnabled", "Измерять качество соединений", "bool", "true", "Пять ICMP-пакетов примерно раз в 30 секунд через WAN и активные VPN. Автовыбор использует две сопоставимые серии и включается отдельно для каждой политики."),
 		fb("net.qualityIP", "IPv4-адрес для измерений", "text", "1.1.1.1", "Один контрольный адрес для RTT, потерь ICMP и изменения RTT. Отсутствие ping не означает недоступность приложений."),
 		fb("net.localNetworks", "Локальные сети без VPN", "textarea", "", "IPv4-подсети через запятую. Доступ к этим сетям, SSH и вебу шлюза не отправляется в VPN."),
 		fb("net.pinFlows", "Сохранять маршрут соединений", "bool", "false", "Новые правила действуют на новые соединения. При отказе выхода существующие потоки блокируются до его восстановления. Выключение разрешает смену пути действующих соединений.")}
@@ -106,22 +107,22 @@ func (m *inet) Set(key, value string) error {
 		}
 		return setCfg(key, value)
 	}
-	if key == "vpn.extraWireGuard" || key == "vpn.olcRTC" {
+	if key == "vpn.extraWireGuard" || key == "vpn.olcRTC" || key == "vpn.externalTUN" {
 		m.tk.Lock()
 		defer m.tk.Unlock()
-		wg, olc := cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", "")
-		if key == "vpn.olcRTC" {
-			olc = value
-		} else {
-			wg = value
+		values := map[string]string{
+			"vpn.extraWireGuard": cfg("vpn.extraWireGuard", ""),
+			"vpn.olcRTC":         cfg("vpn.olcRTC", ""),
+			"vpn.externalTUN":    cfg("vpn.externalTUN", ""),
 		}
-		exits, err := configuredTunnelExits(wg, olc)
+		values[key] = value
+		exits, err := configuredTunnelExits(values["vpn.extraWireGuard"], values["vpn.olcRTC"], values["vpn.externalTUN"])
 		if err != nil {
 			return err
 		}
 		names := make([]string, 0, len(exits))
 		for _, exit := range exits {
-			if exit.olcRTC == (key == "vpn.olcRTC") {
+			if exit.olcRTC == (key == "vpn.olcRTC") && exit.externalTUN == (key == "vpn.externalTUN") {
 				names = append(names, exit.iface)
 			}
 		}

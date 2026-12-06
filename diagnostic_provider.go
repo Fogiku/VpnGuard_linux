@@ -28,7 +28,7 @@ const providerEnv = "VPNGUARD_DIAGNOSTIC_PROVIDER"
 
 var providerRequest sync.Mutex
 var providerHTTP = &http.Client{
-	Timeout: 8 * time.Second,
+	Timeout:       8 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
@@ -48,7 +48,15 @@ func reviewDiagnostics(snapshot diagnosticSnapshotV1, endpoint string, client *h
 	}
 	defer providerRequest.Unlock()
 	result.Status = "unavailable"
-	payload, err := json.Marshal(snapshot)
+	var context any = snapshot
+	if os.Getenv("VPNGUARD_DIAGNOSTIC_PROVIDER_SCHEMA") == "2" {
+		context = struct {
+			SchemaVersion int                  `json:"schemaVersion"`
+			Snapshot      diagnosticSnapshotV1 `json:"snapshot"`
+			Egress        diagnosticEgressV1   `json:"egress"`
+		}{2, snapshot, summarizeEgress(time.Now().Unix())}
+	}
+	payload, err := json.Marshal(context)
 	if err != nil {
 		return result
 	}
