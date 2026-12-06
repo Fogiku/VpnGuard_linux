@@ -61,9 +61,15 @@ func TestWGBootGuardIsolatedKernel(t *testing.T) {
 	}
 	ping := func(family, addr string, pass bool) {
 		t.Helper()
-		out, err := exec.Command("nsenter", "-t", client, "-n", "ping", family, "-c", "1", "-W", "1", addr).CombinedOutput()
+		out, err := exec.Command("nsenter", "-t", client, "-n", "ping", family, "-c", "3", "-W", "2", addr).CombinedOutput()
 		if (err == nil) != pass {
 			t.Fatalf("ping %s, expected success=%t, got %v: %s", addr, pass, err, out)
+		}
+		if !pass {
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != 1 {
+				t.Fatalf("ping did not complete as a delivery probe: %v: %s", err, out)
+			}
 		}
 	}
 	ping("-4", "198.18.12.2", true)

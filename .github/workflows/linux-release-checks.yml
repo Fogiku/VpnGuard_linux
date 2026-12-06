@@ -95,6 +95,7 @@ jobs:
       - name: Verify the boot guard and DNS egress in isolated namespaces
         shell: bash
         run: |
+          failed=0
           for test in TestWGBootGuardIsolatedKernel TestDNSBoundEgressIsolatedKernel; do
             log="$RUNNER_TEMP/$test.log"
             if sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run "^$test$" -test.v > "$log" 2>&1; then
@@ -106,9 +107,10 @@ jobs:
               detail=${detail//$'\n'/%0A}
               detail=${detail//$'\r'/%0D}
               echo "::error::$detail"
-              exit 1
+              failed=1
             fi
           done
+          exit "$failed"
   browser-live:
     runs-on: ubuntu-24.04
     steps:
