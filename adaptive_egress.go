@@ -18,9 +18,21 @@ type egressRecommendation struct {
 // Recommendations compare observed paths only within the configured policy.
 // ICMP scores have meaning only for the same target and registered interface.
 func recommendEgress(id string, policy ExitPolicy, available egressSnapshot, interfaces map[string]string, samples []qualityResult, target string, now time.Time) *egressRecommendation {
-	// IfDown is an emergency action. Only an explicit reserve is eligible for
-	// promotion by a quality recommendation while the primary is healthy.
-	allowed := []string{id, policy.Reserve}
+	return rankedEgress(id, policy, available, interfaces, samples, target, now).best()
+}
+
+type egressRanking []egressRecommendation
+
+func (r egressRanking) best() *egressRecommendation {
+	if len(r) < 2 {
+		return nil
+	}
+	return &r[0]
+}
+
+func rankedEgress(id string, policy ExitPolicy, available egressSnapshot, interfaces map[string]string, samples []qualityResult, target string, now time.Time) egressRanking {
+	// IfDown is an emergency action and is never ranked.
+	allowed := append([]string{id}, policy.reserves()...)
 	candidates := make([]egressRecommendation, 0, len(allowed))
 	seen := map[string]bool{}
 	for _, exit := range allowed {
@@ -41,9 +53,6 @@ func recommendEgress(id string, policy ExitPolicy, available egressSnapshot, int
 		}
 		candidates = append(candidates, egressRecommendation{exit, newest.At, *newest.Loss, *newest.RTT})
 	}
-	if len(candidates) < 2 {
-		return nil
-	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
 		if a.Loss != b.Loss {
@@ -51,11 +60,76 @@ func recommendEgress(id string, policy ExitPolicy, available egressSnapshot, int
 		}
 		return a.RTT < b.RTT
 	})
-	return &candidates[0]
+	return candidates
 }
 
 func recentEgressSamples() []qualityResult {
 	networkTelemetry.Lock()
 	defer networkTelemetry.Unlock()
 	return slices.Clone(networkTelemetry.Quality)
+}
+
+type adaptiveController struct {
+	available  egressSnapshot
+	interfaces map[string]string
+	samples    []qualityResult
+	target     string
+	now        time.Time
+	act        bool
+}
+
+func newAdaptiveController(available egressSnapshot, interfaces map[string]string, act bool) adaptiveController {
+	controller := adaptiveController{available: available, interfaces: interfaces, act: act, now: time.Now(), target: cfg("net.qualityIP", "1.1.1.1")}
+	if act && cfgBool("net.qualityEnabled", true) {
+		controller.samples = recentEgressSamples()
+	}
+	return controller
+}
+
+func hasAdaptivePolicy(policies map[string]ExitPolicy) bool {
+	for _, policy := range policies {
+		if policy.Adaptive {
+			return true
+		}
+	}
+	return false
+}
+
+func (c adaptiveController) ranking(id string, policy ExitPolicy) egressRanking {
+	return rankedEgress(id, policy, c.available, c.interfaces, c.samples, c.target, c.now)
+}
+
+func (c adaptiveController) choose(id string, policy ExitPolicy) (string, string, string) {
+	current, state, why := chooseExit(id, policy, c.available.lookup)
+	if !c.act || !policy.Adaptive || current == "block" {
+		return current, state, why
+	}
+	ranked := c.ranking(id, policy)
+	best := ranked.best()
+	if best == nil || best.Exit == current {
+		return current, state, why
+	}
+	for _, base := range ranked {
+		if base.Exit != current {
+			continue
+		}
+		// Avoid switches on small RTT fluctuations, and always prioritize
+		// packet loss over latency. Both observations are required.
+		if base.Loss-best.Loss >= 2 || (base.Loss == best.Loss && base.RTT-best.RTT >= 10 && best.RTT <= base.RTT*0.85) {
+			return best.Exit, state, "по замерам ICMP → " + c.available[best.Exit].name
+		}
+	}
+	return current, state, why
+}
+
+func refreshAdaptiveRoutes() {
+	if !cfgBool("net.pinFlows", false) {
+		return
+	}
+	rtMu.Lock()
+	enabled := hasAdaptivePolicy(rt.Policy)
+	rtMu.Unlock()
+	if enabled {
+		applySoon("обновлены замеры выходов")
+	}
 }

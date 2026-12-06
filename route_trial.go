@@ -47,8 +47,11 @@ func planRouteTrial(ip, exit string) (routeTrial, error) {
 	if m == nil {
 		return trial, errors.New("выберите доступный выход для проверки маршрута")
 	}
+	rtMu.Lock()
+	disabled := rt.Policy[exit].Disabled
+	rtMu.Unlock()
 	selected := m.Exit()
-	if selected == nil || selected.Block || !m.Ready() {
+	if selected == nil || selected.Block || disabled || !m.Ready() {
 		return trial, errors.New("выберите доступный выход для проверки маршрута")
 	}
 	reg, err := resolveRouteRegistry(false)

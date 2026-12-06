@@ -95,3 +95,33 @@ func (e Exit) capabilities() egressCapabilities {
 	}
 	return egressCapabilities{Mode: mode, TCPOnly: e.TCPOnly, IPv4: !e.Block, IPv6: "unknown"}
 }
+
+// EgressDescriptor identifies the adapter family and the components that back
+// it. Readiness, resource assignment and declared transport remain separate.
+type EgressDescriptor struct {
+	Adapter      string   `json:"adapter"`
+	Dependencies []string `json:"dependencies,omitempty"`
+}
+
+type EgressDescriber interface {
+	DescribeEgress() EgressDescriptor
+}
+
+func egressDescriptor(p EgressProvider) EgressDescriptor {
+	if d, ok := p.(EgressDescriber); ok {
+		return d.DescribeEgress()
+	}
+	switch p.ID() {
+	case "direct":
+		return EgressDescriptor{"direct", []string{"iproute2", "nftables"}}
+	case "block":
+		return EgressDescriptor{"block", []string{"nftables"}}
+	case "meduza":
+		return EgressDescriptor{"meduza", []string{"meduzavpn", "iproute2"}}
+	case "awg":
+		return EgressDescriptor{"amnezia-wireguard", []string{"amneziawg-tools", "iproute2"}}
+	case "zapret":
+		return EgressDescriptor{"packet-queue", []string{"nfqws2", "nftables"}}
+	}
+	return EgressDescriptor{Adapter: "external"}
+}

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,10 +31,10 @@ type ruleView struct {
 	Why   string `json:"why"`
 }
 
-func viewRules(rs []Rule, policy map[string]ExitPolicy, available egressSnapshot) []ruleView {
+func viewRules(rs []Rule, policy map[string]ExitPolicy, controller adaptiveController) []ruleView {
 	out := make([]ruleView, 0, len(rs))
 	for _, r := range rs {
-		e, s, w := chooseExit(r.Exit, policy[r.Exit], available.lookup)
+		e, s, w := controller.choose(r.Exit, policy[r.Exit])
 		out = append(out, ruleView{r, e, s, w})
 	}
 	return out
@@ -44,7 +45,7 @@ func forecastExit(id string, policy ExitPolicy, available egressSnapshot) map[st
 	choose := func(primaryDown, reserveDown bool) string {
 		exit, _, _ := chooseExit(id, policy, func(key string) (egressStatus, bool) {
 			status, ok := available[key]
-			if (primaryDown && key == id) || (reserveDown && key == policy.Reserve) {
+			if (primaryDown && key == id) || (reserveDown && slices.Contains(policy.reserves(), key)) {
 				status.up = false
 			}
 			return status, ok
@@ -61,13 +62,13 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	var mods, exits []map[string]any
 	available := make(egressSnapshot)
 	interfaces := make(map[string]string)
-	addExit := func(id, name, color string, st Status, exit Exit) {
+	addExit := func(id, name, color string, st Status, exit Exit, descriptor EgressDescriptor) {
 		available[id] = egressStatus{name: name, up: st.Up}
 		if !exit.TCPOnly {
 			interfaces[id] = exit.Iface
 		}
 		exits = append(exits, map[string]any{"id": id, "name": name, "color": color, "up": st.Up, "level": st.Level, "state": st.State,
-			"why": st.Why, "policy": id != "direct" && id != "block", "tcpOnly": exit.TCPOnly, "capabilities": exit.capabilities()})
+			"why": st.Why, "policy": id != "direct" && id != "block", "tcpOnly": exit.TCPOnly, "capabilities": exit.capabilities(), "provider": descriptor, "interface": exit.Iface})
 	}
 	level, problems := 0, []string{}
 	for _, m := range Mods {
@@ -112,7 +113,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		mods = append(mods, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "status": st, "fields": fields,
 			"actions": acts, "tables": tables, "exit": exit != nil, "metrics": metrics, "page": visible, "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
 		if exit != nil {
-			addExit(m.ID(), m.Name(), m.Color(), st, *exit)
+			addExit(m.ID(), m.Name(), m.Color(), st, *exit, egressDescriptor(moduleProvider(m)))
 		}
 	}
 	for _, p := range registeredEgress {
@@ -121,11 +122,12 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			if st.Up {
 				st.Level, st.State = 0, "Доступен"
 			}
-			addExit(p.ID(), p.Name(), "#68a8d6", st, *exit)
+			addExit(p.ID(), p.Name(), "#68a8d6", st, *exit, egressDescriptor(p))
 		}
 	}
+	pinFlows := cfgBool("net.pinFlows", false)
 	var samples []qualityResult
-	if page == "routes" && cfgBool("net.qualityEnabled", true) {
+	if (page == "routes" || pinFlows) && cfgBool("net.qualityEnabled", true) {
 		samples = recentEgressSamples()
 	}
 	target, now := cfg("net.qualityIP", "1.1.1.1"), time.Now()
@@ -145,6 +147,13 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	}
 	info := routeApplyView.Load()
 	rtMu.Lock()
+	for id, status := range available {
+		if rt.Policy[id].Disabled {
+			status.up = false
+			available[id] = status
+		}
+	}
+	controller := adaptiveController{available: available, interfaces: interfaces, samples: samples, target: target, now: now, act: pinFlows}
 	for _, exit := range exits {
 		id := exit["id"].(string)
 		policy := rt.Policy[id]
@@ -152,12 +161,18 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			exit["assigned"] = assigned[id]
 		}
 		if exit["policy"].(bool) {
-			exit["failover"] = forecastExit(id, policy, available)
-			if recommendation := recommendEgress(id, policy, available, interfaces, samples, target, now); recommendation != nil {
+			forecast := forecastExit(id, policy, available)
+			forecast["current"], _, _ = controller.choose(id, policy)
+			exit["failover"] = forecast
+			if policy.Disabled {
+				exit["up"], exit["state"] = false, "Отключён в маршрутизации"
+			}
+			if recommendation := controller.ranking(id, policy).best(); recommendation != nil {
 				exit["recommendation"] = recommendation
 			}
 		}
 		exit["reserve"] = policy.Reserve
+		exit["reserves"], exit["adaptive"], exit["disabled"] = policy.reserves(), policy.Adaptive, policy.Disabled
 		if policy.IfDown == "" {
 			policy.IfDown = "block"
 		}
@@ -165,7 +180,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	}
 	var profs []map[string]any
 	for _, p := range rt.Profiles {
-		profs = append(profs, map[string]any{"id": p.ID, "name": p.Name, "rules": viewRules(p.Rules, rt.Policy, available)})
+		profs = append(profs, map[string]any{"id": p.ID, "name": p.Name, "rules": viewRules(p.Rules, rt.Policy, controller)})
 	}
 	var clients []map[string]any
 	for _, c := range wgMod.Clients() {
@@ -175,7 +190,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			rx = window.value("upload." + c.IP)
 		}
 		clients = append(clients, map[string]any{"ip": c.IP, "name": c.Name, "on": c.On, "off": c.Off, "tx": tx, "rx": rx, "seen": c.Seen,
-			"profile": profileOf(c.IP), "overrides": viewRules(rt.Overrides[c.IP], rt.Policy, available)})
+			"profile": profileOf(c.IP), "overrides": viewRules(rt.Overrides[c.IP], rt.Policy, controller)})
 	}
 	rtMu.Unlock()
 	var pres []map[string]string
@@ -185,7 +200,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	title := []string{"Всё работает", "Есть предупреждения", "Сбой"}[level]
 	out := map[string]any{"version": Version, "sim": Sim, "routingReady": !routesStarting.Load(), "time": time.Now().Format("15:04:05"), "modules": mods,
 		"hero":      map[string]any{"level": level, "title": title, "text": strings.Join(problems, " · ")},
-		"routes":    map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 1, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
+		"routes":    map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
 		"decisions": snapshotLog(&decRing)}
 	if page == "" {
 		out["releases"] = releases

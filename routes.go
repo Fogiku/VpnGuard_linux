@@ -45,9 +45,23 @@ type Profile struct {
 	Rules []Rule `json:"rules"`
 }
 type ExitPolicy struct {
-	Reserve string `json:"reserve"`
-	IfDown  string `json:"ifDown"` // block | direct
+	Reserve  string   `json:"reserve"`
+	IfDown   string   `json:"ifDown"` // block | direct
+	Reserves []string `json:"reserves,omitempty"`
+	Adaptive bool     `json:"adaptive,omitempty"`
+	Disabled bool     `json:"disabled,omitempty"`
 }
+
+func (p ExitPolicy) reserves() []string {
+	if len(p.Reserves) > 0 {
+		return p.Reserves
+	}
+	if p.Reserve != "" {
+		return []string{p.Reserve}
+	}
+	return nil
+}
+
 type Routes struct {
 	Profiles  []Profile             `json:"profiles"`
 	Clients   map[string]string     `json:"clients"`   // IP клиента → профиль
@@ -81,7 +95,7 @@ func defaultRoutes() Routes {
 		{ID: "r1", Title: "YouTube и Discord", Preset: "yt", Exit: "zapret"},
 		{ID: "r2", Title: "Всё остальное", Exit: "meduza", Last: true}}}},
 		Clients: map[string]string{}, Overrides: map[string][]Rule{},
-		Policy: map[string]ExitPolicy{"meduza": {"awg", "block"}, "awg": {"meduza", "block"}, "zapret": {"meduza", "block"}}}
+		Policy: map[string]ExitPolicy{"meduza": {Reserve: "awg", IfDown: "block"}, "awg": {Reserve: "meduza", IfDown: "block"}, "zapret": {Reserve: "meduza", IfDown: "block"}}}
 }
 func loadRoutes() error {
 	var next Routes
@@ -114,7 +128,11 @@ func loadRoutes() error {
 
 // resolveExit — куда на самом деле пойдёт трафик правила: сам выход, его резерв или действие «если всё упало».
 func resolveExit(id string, pol map[string]ExitPolicy) (eff, state, why string) {
-	return chooseExit(id, pol[id], liveEgress)
+	return chooseExit(id, pol[id], func(key string) (egressStatus, bool) {
+		st, ok := liveEgress(key)
+		st.up = st.up && !pol[key].Disabled
+		return st, ok
+	})
 }
 
 // Selection needs only the configured egress identity and its current readiness.
@@ -146,8 +164,10 @@ func chooseExit(id string, p ExitPolicy, lookup func(string) (egressStatus, bool
 	if primary.up {
 		return id, "ok", ""
 	}
-	if reserve, ok := lookup(p.Reserve); ok && reserve.up {
-		return p.Reserve, "warn", primary.name + " не отвечает → резерв " + reserve.name
+	for _, id := range p.reserves() {
+		if reserve, ok := lookup(id); ok && reserve.up {
+			return id, "warn", primary.name + " не отвечает → резерв " + reserve.name
+		}
 	}
 	if p.IfDown == "direct" {
 		if direct, ok := lookup("direct"); ok && direct.up {
@@ -249,6 +269,26 @@ func validateRoutes(r *Routes) error {
 			return err
 		}
 	}
+	for id, policy := range r.Policy {
+		// Old models can retain a removed reserve. It is skipped until the
+		// adapter is configured again; invalid new chains are rejected.
+		if len(policy.Reserves) > 16 {
+			return fmt.Errorf("%s: цепочка резервов превышает 16 выходов", id)
+		}
+		seen := map[string]bool{id: true, "block": true}
+		for _, reserve := range policy.Reserves {
+			if !egressIDPattern.MatchString(reserve) || seen[reserve] {
+				return fmt.Errorf("%s: недопустимый или повторный резерв %q", id, reserve)
+			}
+			seen[reserve] = true
+		}
+		if (id == "direct" || id == "block") && policy.Disabled {
+			return fmt.Errorf("%s: системный выход нельзя отключить", id)
+		}
+		if policy.IfDown != "" && policy.IfDown != "block" && policy.IfDown != "direct" {
+			return fmt.Errorf("%s: неизвестное действие при отказе", id)
+		}
+	}
 	return nil
 }
 func profileOf(ip string) string { return rt.profileOf(ip) }
@@ -324,6 +364,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	}
 	var exits []compiledEgress
 	available := make(egressSnapshot)
+	interfaces := make(map[string]string)
 	for _, m := range egressProviders() {
 		r, assigned := byOwner[m.ID()]
 		if !assigned {
@@ -334,15 +375,25 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		if e != nil {
 			config := *e
 			ex.config = &config
-			ex.up = m.Ready()
+			ex.up = m.Ready() && !model.Policy[r.Owner].Disabled
+			if !config.TCPOnly {
+				interfaces[r.Owner] = config.Iface
+			}
 			available[r.Owner] = egressStatus{name: m.Name(), up: ex.up}
 		}
 		exits = append(exits, ex)
 	}
+	controller := newAdaptiveController(available, interfaces, pinFlows && hasAdaptivePolicy(model.Policy))
 	var sets, lines []string
+	marks := make(map[string]int)
 	mark := func(id string) int {
-		eff, _, _ := chooseExit(id, model.Policy[id], available.lookup)
-		return int(byOwner[eff].Mark)
+		if value, ok := marks[id]; ok {
+			return value
+		}
+		eff, _, _ := controller.choose(id, model.Policy[id])
+		value := int(byOwner[eff].Mark)
+		marks[id] = value
+		return value
 	}
 	emit := func(src string, r Rule, tag string) {
 		exitMark := mark(r.Exit)
@@ -674,7 +725,11 @@ func startRoutes() {
 						wasDown.Store(data, true)
 						Decide("WARN", "Маршруты: %s", why)
 					} else if _, was := wasDown.LoadAndDelete(data); was && eff == data {
-						Decide("INFO", "Маршруты: %s снова работает → трафик возвращён", m.Name())
+						if policy[data].Adaptive {
+							Decide("INFO", "Маршруты: %s снова доступен для автовыбора", m.Name())
+						} else {
+							Decide("INFO", "Маршруты: %s снова работает → трафик возвращён", m.Name())
+						}
 					}
 				}
 			}

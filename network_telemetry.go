@@ -204,6 +204,7 @@ func collectQuality() {
 		networkTelemetry.Quality = nil
 		networkTelemetry.window = nil
 		networkTelemetry.Unlock()
+		refreshAdaptiveRoutes()
 		return
 	}
 	ip := cfg("net.qualityIP", "1.1.1.1")
@@ -241,6 +242,7 @@ func collectQuality() {
 	}
 	networkTelemetry.window.record(filtered)
 	networkTelemetry.Unlock()
+	refreshAdaptiveRoutes()
 }
 
 func ruleLabels() map[string]string {

@@ -618,7 +618,7 @@ function RT() { // рабочая копия маршрутов в том вид
   const r = S.routes, strip = x => ({ id: x.id, title: x.title, preset: x.preset || '', match: x.match || '', exit: x.exit, last: !!x.last });
   const out = { profiles: r.profiles.map(p => ({ id: p.id, name: p.name, rules: orderedRules(p.rules).map(strip) })), clients: {}, overrides: {}, policy: {} };
   r.clients.forEach(c => { out.clients[c.ip] = c.profile; if (c.overrides.length) out.overrides[c.ip] = orderedRules(c.overrides).map(strip); });
-  r.exits.forEach(e => { if (e.policy) out.policy[e.id] = { reserve: e.reserve || '', ifDown: e.ifDown || 'block' }; });
+  r.exits.forEach(e => { if (e.policy) out.policy[e.id] = { reserve: e.reserve || '', reserves: e.reserves || [], ifDown: e.ifDown || 'block', adaptive: !!e.adaptive, disabled: !!e.disabled }; });
   return out;
 }
 const saveRT = (rt, quiet) => post('routes', { routes: rt }, quiet);
@@ -647,14 +647,16 @@ function pRoutes() {
   const exitName = id => esc(R.exits.find(x => x.id === id)?.name || id);
   const exits = R.exits.map(e => `<div class="fnode xnode${e.up ? '' : ' down'}" data-exit="${e.id}" style="--xc:${e.color}"><div class="row"><span class="dot ${e.level >= 0 ? 'l' + e.level : ''}"></span><span class="n1 grow">${esc(e.name)}</span>
     ${e.policy ? `<button type="button" class="sq" data-xedit="${e.id}" title="Резерв и поведение при сбое" aria-label="Настройки выхода">✎</button>${M(e.id)?.page ? `<a href="#${e.id}" class="n3" title="Открыть страницу модуля">модуль →</a>` : ''}` : ''}</div>
-    <div class="n3">${esc(e.state)}${e.why ? ' · ' + esc(e.why) : ''}</div>${e.tcpOnly ? '<div class="n3">Только TCP</div>' : ''}${e.policy ? `<div class="n3">резерв: ${esc((R.exits.find(x => x.id === e.reserve) || { name: 'нет' }).name)} · если всё упало: ${e.ifDown === 'direct' ? 'напрямую' : 'блокировать'}</div>` : ''}
-    ${OPENX === e.id ? `<div class="row"><div class="field"><label for="xr">Резерв</label><select id="xr" data-pol="${e.id}:reserve">${xopts(e.reserve, e.id, true)}</select></div><div class="field"><label for="xd">Если всё упало</label><select id="xd" data-pol="${e.id}:ifDown"><option value="block"${e.ifDown !== 'direct' ? ' selected' : ''}>блокировать</option><option value="direct"${e.ifDown === 'direct' ? ' selected' : ''}>напрямую</option></select></div></div>
-      <div class="n3"><b>Прогноз для новых соединений</b><br>Сейчас → ${exitName(e.failover.current)}<br>При отказе основного → ${exitName(e.failover.primaryDown)}<br>При отказе основного и резерва → ${exitName(e.failover.bothDown)}</div>
+    <div class="n3">${esc(e.state)}${e.why ? ' · ' + esc(e.why) : ''}</div>${e.tcpOnly ? '<div class="n3">Только TCP</div>' : ''}${e.policy ? `<div class="n3">резервы: ${(e.reserves || []).map(exitName).join(' → ') || 'нет'} · если всё упало: ${e.ifDown === 'direct' ? 'напрямую' : 'блокировать'}</div>` : ''}
+    ${OPENX === e.id ? `<div class="row"><div class="field"><label for="xr">Резервы по порядку</label><input id="xr" data-pol="${e.id}:reserves" list="route-reserve-ids" value="${esc((e.reserves || []).join(', '))}" placeholder="ID через запятую"><datalist id="route-reserve-ids">${R.exits.filter(x => x.id !== e.id && x.id !== 'block').map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</datalist></div><div class="field"><label for="xd">Если всё упало</label><select id="xd" data-pol="${e.id}:ifDown"><option value="block"${e.ifDown !== 'direct' ? ' selected' : ''}>блокировать</option><option value="direct"${e.ifDown === 'direct' ? ' selected' : ''}>напрямую</option></select></div></div>
+      <div class="row"><label><input type="checkbox" data-pol="${e.id}:adaptive"${e.adaptive ? ' checked' : ''}> Выбирать по метрикам</label><label><input type="checkbox" data-pol="${e.id}:disabled"${e.disabled ? ' checked' : ''}> Исключить из маршрутизации</label></div>
+      ${e.adaptive && !R.pinFlows ? '<div class="n3">Автовыбор требует закрепления соединений.</div>' : ''}
+      <div class="n3"><b>Прогноз для новых соединений</b><br>Сейчас → ${exitName(e.failover.current)}<br>При отказе основного → ${exitName(e.failover.primaryDown)}<br>При отказе основного и всех резервов → ${exitName(e.failover.bothDown)}</div>
       ${e.recommendation ? `<div class="n3">По замерам ICMP: ${exitName(e.recommendation.exit)} · потери ${e.recommendation.lossPct.toFixed(1)}% · RTT ${e.recommendation.rttMs.toFixed(1)} мс · ${new Date(e.recommendation.sampledAt * 1000).toLocaleTimeString()}</div>` : ''}` : ''}</div>`).join('');
   const extra = (S.routeResources || []).filter(r => r.priority && Number(r.table) >= 103 && Number(r.table) <= 199);
   const assignments = extra.length ? '<div class="card"><div class="sec">Назначения дополнительных VPN</div><table><tr><th>Выход</th><th>Метка</th><th>Таблица</th><th>Приоритет</th></tr>' +
     extra.map(r => `<tr><td>${esc(M(r.owner)?.name || r.owner)}</td><td>0x${r.mark.toString(16)}</td><td>${esc(r.table)}</td><td>${r.priority}</td></tr>`).join('') + '</table></div>' : '';
-  const key = 'routes' + JSON.stringify([extra, S.routeResourceError, R.profiles, R.clients.map(x => [x.ip, x.name, x.on, x.profile, x.overrides]), R.exits, SELP, SELC, OPENX, R.canRollback]);
+  const key = 'routes' + JSON.stringify([extra, S.routeResourceError, R.profiles, R.clients.map(x => [x.ip, x.name, x.on, x.profile, x.overrides]), R.exits, R.pinFlows, SELP, SELC, OPENX, R.canRollback]);
   const done = setHtml(hero(lvl, ['Все маршруты работают', 'Есть предупреждения', 'Часть трафика заблокирована'][lvl], whys.join(' · ') || 'Последнее применение правил: ' + (R.applyInfo || 'ещё не применялись'),
       `<div class="row"><button type="button" id="btrial">Испытать выход</button><button type="button" id="bnft">Показать правила nftables</button>${R.canRollback ? '<button type="button" id="brb">Откатить последнее изменение</button>' : ''}</div>`) +
     (S.routeResourceError ? '<div class="card err">' + esc(S.routeResourceError) + '</div>' : '') + assignments +
@@ -699,7 +701,16 @@ function pRoutes() {
   q('[data-selp]', t => { t.onclick = ev => { const ch = ev.target.closest('.chip'); SELP = t.dataset.selp; SELC = ch ? (SELC === ch.dataset.ip ? '' : ch.dataset.ip) : ''; LASTKEY = ''; render(); }; });
   q('[data-selc]', t => { t.onclick = () => { SELC = SELC === t.dataset.selc ? '' : t.dataset.selc; render(); }; });
   q('[data-xedit]', b => { b.onclick = () => { OPENX = OPENX === b.dataset.xedit ? '' : b.dataset.xedit; render(); }; });
-  q('[data-pol]', s => { s.onchange = () => { const [id, k] = s.dataset.pol.split(':'), rt = RT(); rt.policy[id][k] = s.value; s.blur(); saveRT(rt); }; });
+  q('[data-pol]', s => { s.onchange = () => {
+    const [id, k] = s.dataset.pol.split(':'), rt = RT(), policy = rt.policy[id];
+    if (k === 'reserves') {
+      policy.reserves = s.value.split(',').map(id => id.trim()).filter(Boolean);
+      policy.reserve = policy.reserves[0] || '';
+    } else {
+      policy[k] = s.type === 'checkbox' ? s.checked : s.value;
+    }
+    s.blur(); saveRT(rt);
+  }; });
   const at = (rt, k) => { const x = list[k]; return x.sc === 'o' ? rt.overrides[SELC] : rt.profiles.find(p => p.id === P.id).rules; };
   q('[data-rx]', s => { s.onchange = () => { const k = +s.dataset.rx, rt = RT(); at(rt, k)[list[k].i].exit = s.value; s.blur(); saveRT(rt); }; });
   q('[data-del]', b => { b.onclick = () => { const k = +b.dataset.del, rt = RT(); at(rt, k).splice(list[k].i, 1); if (rt.overrides[SELC] && !rt.overrides[SELC].length) delete rt.overrides[SELC]; saveRT(rt); }; });

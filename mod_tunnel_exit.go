@@ -91,3 +91,10 @@ func configuredTunnelExits(wireGuard, olcRTC string) ([]*tunnelExit, error) {
 	}
 	return exits, nil
 }
+
+func (m *tunnelExit) DescribeEgress() EgressDescriptor {
+	if m.olcRTC {
+		return EgressDescriptor{"olcrtc", []string{"olcrtc", "tun2socks", "iproute2"}}
+	}
+	return EgressDescriptor{"wireguard", []string{"wireguard-tools", "iproute2"}}
+}
