@@ -118,7 +118,7 @@ func (m *zapret2) verifyReserve(i int, base siteCheck) (siteCheck, string) {
 	if !m.apply(i) {
 		return siteCheck{}, "Резерв не запустился"
 	}
-	time.Sleep(time.Duration(cfgInt("zapret.settleMs", 300)) * time.Millisecond)
+	zapretWait(time.Duration(cfgInt("zapret.settleMs", 300)) * time.Millisecond)
 	var check, weakest siteCheck
 	for _, stage := range []string{"Первая проверка", "Повторная проверка"} {
 		check = m.check()

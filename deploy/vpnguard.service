@@ -8,6 +8,12 @@ EnvironmentFile=-/etc/vpnguard/web.env
 ExecStart=/usr/local/bin/vpnguard --listen 127.0.0.1:8765
 Restart=always
 RestartSec=5
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+ProtectClock=yes
+ProtectHostname=yes
 
 [Install]
 WantedBy=multi-user.target

@@ -415,6 +415,10 @@ func exchangeDNS(packet []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	binding, err := selectedDNSBinding(cfg("dns.egress", ""), upstream)
+	if err != nil {
+		return nil, err
+	}
 	if Sim {
 		m := dnsmessage.Message{Header: dnsmessage.Header{ID: request.ID, Response: true, RecursionAvailable: true, RecursionDesired: request.RecursionDesired}, Questions: request.Questions}
 		if request.Questions[0].Type == dnsmessage.TypeA {
@@ -434,7 +438,11 @@ func exchangeDNS(packet []byte) ([]byte, error) {
 		return nil, err
 	}
 	copy(query[:2], nonce[:])
-	c, err := net.DialTimeout("udp4", upstream, time.Second)
+	dialer, err := dnsUpstreamDialer(binding)
+	if err != nil {
+		return nil, err
+	}
+	c, err := dialer.Dial("udp4", upstream)
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +470,7 @@ func exchangeDNS(packet []byte) ([]byte, error) {
 		return nil, err
 	}
 	if m.Truncated {
-		c, err = net.DialTimeout("tcp4", upstream, time.Second)
+		c, err = dialer.Dial("tcp4", upstream)
 		if err != nil {
 			return nil, err
 		}

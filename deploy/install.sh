@@ -5,7 +5,8 @@ set -eu
 [ "$(id -u)" = 0 ] || { echo "Запустите от root: sudo sh install.sh"; exit 1; }
 cd "$(dirname "$0")/.."
 apt-get update
-apt-get install -y wireguard-tools nftables curl
+apt-get install -y --no-install-recommends wireguard-tools nftables iproute2 iputils-ping \
+  ca-certificates curl python3 procps util-linux conntrack
 install -m 755 bin/vpnguard /usr/local/bin/vpnguard
 install -d -m 700 /var/lib/vpnguard /etc/vpnguard
 install -m 644 deploy/vpnguard.service deploy/vpnguard-nfqws2.service /etc/systemd/system/
@@ -14,4 +15,4 @@ sysctl --system >/dev/null
 systemctl daemon-reload
 systemctl enable --now vpnguard
 echo "Готово. Веб-интерфейс: http://127.0.0.1:8765/ через SSH-туннель (см. deploy/README.md)  Пароль для входа из сети: значение web.token в /var/lib/vpnguard/config.json"
-echo "Отдельно установите: meduzavpn (пакет с сайта MeduzaVPN), amneziawg-tools и модуль amneziawg, zapret2."
+echo "Необязательные компоненты: MeduzaVPN, AmneziaWG, zapret2, olcRTC, nDPI и Ollama."

@@ -35,7 +35,7 @@ type WgClient struct {
 type wgData struct {
 	Priv, Pub string
 	Clients   []*WgClient
-	Extra     []string `json:",omitempty"` // прочие строки [Interface] (PostUp, Table …) из правки файла
+	Extra     []string `json:",omitempty"` // параметры [Interface] из управляемой конфигурации
 }
 type wgBackup struct {
 	At   string            `json:"at"`
@@ -104,7 +104,7 @@ func renderWGConf(d wgData, hide bool, subnet, port, mtu string) string {
 	}
 	for _, c := range d.Clients {
 		if !c.Off {
-			fmt.Fprintf(&b, "\n[Peer]\n# %s\nPublicKey = %s\n", c.Name, c.Pub)
+			fmt.Fprintf(&b, "\n[Peer]\n# %s\nPublicKey = %s\n", strings.Join(strings.Fields(c.Name), " "), c.Pub)
 			if c.Psk != "" {
 				fmt.Fprintf(&b, "PresharedKey = %s\n", h(c.Psk))
 			}
@@ -307,10 +307,12 @@ func (m *wgServer) parseServerConf(text string) (priv, sub, port, mtu string, ex
 				mtu = v
 			case "saveconfig":
 				return "", "", "", "", nil, nil, fail(n, "SaveConfig не поддерживается: файл ведёт VpnGuard")
-			case "dns", "table", "preup", "postup", "predown", "postdown", "fwmark":
+			case "preup", "postup", "predown", "postdown":
+				return "", "", "", "", nil, nil, fail(n, "%s запрещён в конфигурации WG-Server под управлением VpnGuard", k)
+			case "dns", "table", "fwmark":
 				extra = append(extra, k+" = "+v)
 			default:
-				return "", "", "", "", nil, nil, fail(n, "неизвестный параметр [Interface] %q (допустимы Address, ListenPort, PrivateKey, MTU, DNS, Table, FwMark, PreUp, PostUp, PreDown, PostDown)", k)
+				return "", "", "", "", nil, nil, fail(n, "неизвестный параметр [Interface] %q (допустимы Address, ListenPort, PrivateKey, MTU, DNS, Table, FwMark)", k)
 			}
 			continue
 		}
@@ -446,8 +448,14 @@ func (m *wgServer) Tick() {
 		return
 	}
 	if !active(m.unit()) {
-		run("systemctl", "enable", "--now", m.unit())
-		run("systemctl", "start", m.unit())
+		if err := wgService("enable", m.unit()); err != nil {
+			m.setSt(2, false, "Не удалось включить службу", err.Error())
+			return
+		}
+		if err := wgService("start", m.unit()); err != nil {
+			m.setSt(2, false, "Не удалось запустить службу", err.Error())
+			return
+		}
 		Decide("WARN", "WG-Server: интерфейс %s не поднят → запуск", m.iface())
 	}
 	en, _ := run("systemctl", "is-enabled", m.unit())
@@ -582,7 +590,7 @@ func (m *wgServer) Fields() []Field {
 		{Key: "wg.mtu", Title: "MTU", Type: "number", Value: cfg("wg.mtu", "1420"), Group: g1, Help: "Пусто — автоматически. Адрес, порт и MTU применяются перезапуском сервера"},
 		{Key: "wg.endpoint", Title: "Внешний адрес", Type: "text", Value: cfg("wg.endpoint", ""), Group: g2, Help: "Домен (DDNS) или внешний IP, можно с :портом, если на роутере проброшен другой"},
 		{Key: "wg.dns", Title: "DNS", Type: "text", Value: cfg("wg.dns", "1.1.1.1"), Group: g2, Help: "Адреса через запятую. Адрес сервера подойдёт, только когда на шлюзе работает DNS"},
-		{Key: "wg.allowed", Title: "Маршруты (AllowedIPs)", Type: "text", Value: cfg("wg.allowed", "0.0.0.0/0"), Group: g2, Help: "0.0.0.0/0 — весь трафик устройства через шлюз; или нужные сети через запятую"},
+		{Key: "wg.allowed", Title: "Маршруты (AllowedIPs)", Type: "text", Value: cfg("wg.allowed", "0.0.0.0/0"), Group: g2, Help: "0.0.0.0/0 — все IPv4-адреса. Новые профили направляют IPv6 в туннель, где форвардинг блокируется."},
 		{Key: "wg.keepalive", Title: "Keepalive, с", Type: "number", Value: cfg("wg.keepalive", "25"), Group: g2, Help: "0 — выключен"},
 	}
 }
@@ -684,7 +692,14 @@ func (m *wgServer) clientConf(c *WgClient) string {
 		ep = "ВНЕШНИЙ_АДРЕС:" + cfg("wg.port", "51820")
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "[Interface]\nPrivateKey = %s\nAddress = %s/32\n", c.Priv, c.IP)
+	fmt.Fprintf(&b, "[Interface]\nPrivateKey = %s\nAddress = %s/32", c.Priv, c.IP)
+	// A destination route and a tunnel source are both needed for IPv6
+	// capture on clients. There is deliberately no IPv6 peer route on the
+	// server in this mode, so WireGuard and the forward guard drop IPv6.
+	if ip := net.ParseIP(c.IP).To4(); ip != nil {
+		fmt.Fprintf(&b, ", fd76:706e:6775::%x:%x/128", uint16(ip[0])<<8|uint16(ip[1]), uint16(ip[2])<<8|uint16(ip[3]))
+	}
+	b.WriteByte('\n')
 	if d := cfg("wg.dns", "1.1.1.1"); d != "" {
 		fmt.Fprintf(&b, "DNS = %s\n", d)
 	}
@@ -695,7 +710,18 @@ func (m *wgServer) clientConf(c *WgClient) string {
 	if c.Psk != "" {
 		fmt.Fprintf(&b, "PresharedKey = %s\n", c.Psk)
 	}
-	fmt.Fprintf(&b, "Endpoint = %s\nAllowedIPs = %s\n", ep, cfg("wg.allowed", "0.0.0.0/0"))
+	allowed := cfg("wg.allowed", "0.0.0.0/0")
+	hasIPv6Default := false
+	for _, entry := range strings.Split(allowed, ",") {
+		if ip, nw, err := net.ParseCIDR(strings.TrimSpace(entry)); err == nil && ip.To4() == nil && maskLen(nw) == 0 {
+			hasIPv6Default = true
+			break
+		}
+	}
+	if !hasIPv6Default {
+		allowed += ", ::/0"
+	}
+	fmt.Fprintf(&b, "Endpoint = %s\nAllowedIPs = %s\n", ep, allowed)
 	if ka := cfg("wg.keepalive", "25"); ka != "" && ka != "0" {
 		fmt.Fprintf(&b, "PersistentKeepalive = %s\n", ka)
 	}

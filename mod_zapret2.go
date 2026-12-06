@@ -135,6 +135,14 @@ func (m *zapret2) targets() []string {
 	}
 	return targets
 }
+
+// Simulated service transitions complete synchronously.
+func zapretWait(delay time.Duration) {
+	if !Sim {
+		time.Sleep(delay)
+	}
+}
+
 func (m *zapret2) apply(i int) bool {
 	m.running, m.startErr = "", ""
 	m.checkedAt = time.Time{}
@@ -147,7 +155,7 @@ func (m *zapret2) apply(i int) bool {
 		m.startErr = "Запуск nfqws2: " + firstLine(out)
 		return false
 	}
-	time.Sleep(200 * time.Millisecond)
+	zapretWait(200 * time.Millisecond)
 	if !active(zUnit) {
 		m.startErr = "nfqws2 завершился при запуске — проверьте журнал службы"
 		return false
@@ -387,7 +395,7 @@ func (m *zapret2) pick() bool {
 			m.strat[i].Last = m.startErr
 			continue
 		}
-		time.Sleep(time.Duration(cfgInt("zapret.settleMs", 300)) * time.Millisecond)
+		zapretWait(time.Duration(cfgInt("zapret.settleMs", 300)) * time.Millisecond)
 		check := m.check()
 		if check.setupError != "" {
 			if previous >= 0 && previous != i {
@@ -417,7 +425,7 @@ func (m *zapret2) pick() bool {
 	var verified siteCheck
 	for best >= 0 {
 		if m.apply(best) {
-			time.Sleep(time.Duration(cfgInt("zapret.settleMs", 300)) * time.Millisecond)
+			zapretWait(time.Duration(cfgInt("zapret.settleMs", 300)) * time.Millisecond)
 			verified = m.check()
 			if verified.setupError != "" {
 				break

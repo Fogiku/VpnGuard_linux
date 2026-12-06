@@ -163,20 +163,20 @@ func TestWgServerConfigEditBackupRestore(t *testing.T) {
 			t.Errorf("конфигурация должна отклоняться:\n%s", bad)
 		}
 	}
-	// правка: новый порт, PostUp, удаление второго клиента, ключи оставлены скрытыми
-	edited := strings.Replace(shown, "ListenPort = 51820", "ListenPort = 51900\nPostUp = echo up", 1)
+	// правка: новый порт, Table, удаление второго клиента, ключи оставлены скрытыми
+	edited := strings.Replace(shown, "ListenPort = 51820", "ListenPort = 51900\nTable = auto", 1)
 	edited = edited[:strings.LastIndex(edited, "[Peer]")]
 	if _, err := w.applyConf(edited); err != nil {
 		t.Fatal(err)
 	}
-	if cfg("wg.port", "") != "51900" || len(w.d.Clients) != n0-1 || w.d.Extra[0] != "PostUp = echo up" {
+	if cfg("wg.port", "") != "51900" || len(w.d.Clients) != n0-1 || w.d.Extra[0] != "Table = auto" {
 		t.Fatalf("правка не применилась: порт %s, клиентов %d, доп. строки %v", cfg("wg.port", ""), len(w.d.Clients), w.d.Extra)
 	}
 	if w.d.Clients[0].Psk == wgHidden || w.d.Priv == wgHidden {
 		t.Fatal("скрытые ключи должны сохраниться прежними")
 	}
 	disk, _ := S.ReadFile(w.confPath())
-	if !strings.Contains(disk, "ListenPort = 51900") || !strings.Contains(disk, "PostUp = echo up") {
+	if !strings.Contains(disk, "ListenPort = 51900") || !strings.Contains(disk, "Table = auto") {
 		t.Fatal("файл сервера не записан")
 	}
 	files := w.backupFiles()

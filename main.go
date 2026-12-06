@@ -141,6 +141,9 @@ func main() {
 			}
 		}
 		if err == nil {
+			err = validateDNSBinding(cfg("dns.egress", ""), cfg("dns.upstream", "127.0.0.53:53"))
+		}
+		if err == nil {
 			err = validateWGExportDNS(cfg("wg.dns", "1.1.1.1"))
 		}
 		if err != nil {
@@ -149,6 +152,12 @@ func main() {
 		}
 		fmt.Println("NETWORK_POLICY_OK")
 		return
+	}
+	if *imp == "" {
+		if err := installWGBootGuard(wgMod.iface()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 	if err := recoverWGOnStartup(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -210,6 +219,10 @@ func main() {
 	if (httpsAddr != "" || cert != "" || key != "") && (httpsAddr == "" || cert == "" || key == "") {
 		fmt.Fprintln(os.Stderr, "для HTTPS укажите адрес, сертификат и ключ")
 		os.Exit(2)
+	}
+	if webToken() == "" {
+		fmt.Fprintln(os.Stderr, "не удалось инициализировать токен веб-панели")
+		os.Exit(1)
 	}
 	handler := webHandler(addr)
 	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}

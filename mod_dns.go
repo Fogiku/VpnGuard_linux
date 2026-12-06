@@ -122,6 +122,7 @@ func (m *dnsModule) Fields() []Field {
 		fb("dns.loopbackPort", "Порт DNS на loopback", "select", strings.TrimPrefix(dnsAddress(), "127.0.0.1:"), "15353 освобождает порт 5353 для mDNS/WebRTC. DNS клиентов LAN и WG продолжает слушать порт 53.", Opt{"5353", "5353"}, Opt{"15353", "15353"}),
 		fb("dns.enabled", "DNS и TTL-кэш", "bool", "true", "Общий выключатель локального и клиентского DNS. Отключение остановит DNS для использующих его клиентов."),
 		fb("dns.upstream", "Вышестоящий DNS (IPv4:порт)", "text", "127.0.0.53:53", "По умолчанию системный resolved с настройками MeduzaVPN/провайдера. Кэш обновляет IPv4-адреса доменов в правилах; AAAA локальный прокси отклоняет."),
+		fb("dns.egress", "Выход вышестоящего DNS", "text", "", "ID выхода для UDP и TCP DNS. Пусто — системная маршрутизация. Если указать выход, нужен внешний IPv4 DNS. При отказе запроса через другой выход не будет."),
 		fb("dns.serveWG", "DNS для WireGuard-клиентов", "bool", "false", "Адрес сервера WG, порт 53. Запросы принимаются только через WG-интерфейс из его подсети."),
 		fb("dns.zapretPublic", "Публичный DNS через DNS шлюза для zapret2", "bool", "false", "Запросы WG-клиентов к публичным DNS Google и Cloudflare по TCP/UDP 53 с маршрутом zapret2 обслуживает DNS шлюза. Требуется DNS для WireGuard-клиентов."),
 		fb("dns.allowLAN", "Разрешённые LAN-подсети", "textarea", "", "Частные IPv4-подсети через запятую. Требуются для включения DNS на LAN-адресе."),
@@ -163,12 +164,22 @@ func (m *dnsModule) Set(key, value string) error {
 		m.stop, m.address = stop, addr
 		return nil
 	}
-	if key != "dns.enabled" && key != "dns.upstream" && key != "dns.serveWG" && key != "dns.allowLAN" && key != "dns.lanAddress" {
+	if key != "dns.enabled" && key != "dns.upstream" && key != "dns.egress" && key != "dns.serveWG" && key != "dns.allowLAN" && key != "dns.lanAddress" {
 		return errNoField
 	}
 	value = strings.TrimSpace(value)
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	id, upstream := cfg("dns.egress", ""), cfg("dns.upstream", "127.0.0.53:53")
+	switch key {
+	case "dns.egress":
+		id = value
+	case "dns.upstream":
+		upstream = value
+	}
+	if err := validateDNSBinding(id, upstream); err != nil {
+		return err
+	}
 	settings, err := readDNSClientSettings(map[string]string{key: value})
 	if err != nil {
 		return err
@@ -199,14 +210,14 @@ func (m *dnsModule) Set(key, value string) error {
 		m.clientError = ""
 		m.tickLocked()
 	}
-	if routingDNS != nil && (key == "dns.enabled" || key == "dns.upstream") {
+	if routingDNS != nil && (key == "dns.enabled" || key == "dns.upstream" || key == "dns.egress") {
 		routingDNS.mu.Lock()
 		routingDNS.entries = map[string]dnsEntry{}
 		routingDNS.retry = map[string]time.Time{}
 		routingDNS.generation++
 		routingDNS.mu.Unlock()
 	}
-	if routeAgentRunning && (key == "dns.enabled" || key == "dns.upstream" || key == "dns.serveWG") {
+	if routeAgentRunning && (key == "dns.enabled" || key == "dns.upstream" || key == "dns.egress" || key == "dns.serveWG") {
 		applySoon("DNS: изменение настроек")
 	}
 	return nil

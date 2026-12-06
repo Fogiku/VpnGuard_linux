@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -125,15 +126,20 @@ func (m *awg) Tick() {
 		return
 	}
 	n := m.name()
-	if _, err := S.ReadFile(m.dir() + "/" + n + ".conf"); err != nil {
+	conf, err := S.ReadFile(m.dir() + "/" + n + ".conf")
+	if err != nil {
 		m.updateTransfer("", "", time.Time{})
 		m.lastHandshake.Store(0)
 		m.setSt(2, false, "Нет конфигурации", "Загрузите конфигурацию AmneziaWG на этой странице")
 		return
 	}
+	if err := rejectWGHooks(conf); err != nil {
+		m.setSt(2, false, "Запрещённые команды AmneziaWG", err.Error())
+		return
+	}
 	if !active(m.unit()) {
 		if allow("awg.start", 5, 30*time.Minute) {
-			run("systemctl", "start", m.unit())
+			_ = awgServiceAction("start", m.unit())
 			Decide("WARN", "AmneziaWG: туннель %s не запущен → запуск", n)
 		}
 	}
@@ -168,11 +174,10 @@ func (m *awg) Tick() {
 	need := cfgInt("awg.failChecks", 2)
 	if m.fails == need && allow("awg.restart", 5, 30*time.Minute) {
 		Decide("WARN", "AmneziaWG: трафик не проходит %d проверки подряд → перезапуск туннеля %s", m.fails, n)
-		run("systemctl", "restart", m.unit())
+		_ = awgServiceAction("restart", m.unit())
 	} else if m.fails == need+1 && cfgBool("awg.autoSwitch", true) {
 		selected, err := tryAWGFallback(n, m.configs(), func(action, name string) bool {
-			_, code := run("systemctl", action, "awg-quick@"+name)
-			return code == 0
+			return awgServiceAction(action, "awg-quick@"+name) == nil
 		}, func(name string) bool { return probe(name, cfg("vpn.probeUrl", "https://1.1.1.1")) })
 		if err != nil {
 			Decide("ERROR", "AmneziaWG: %s", err)
@@ -343,6 +348,9 @@ func awgTable(lines []string, repair bool) (header int, found, allOff bool) {
 
 // normalizeAwg проверяет конфигурацию и добавляет Table = off: маршрутами управляет VpnGuard, а не awg-quick.
 func normalizeAwg(text string) (string, error) {
+	if err := rejectWGHooks(text); err != nil {
+		return "", err
+	}
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	for _, need := range []string{"[Interface]", "[Peer]", "PrivateKey", "PublicKey", "Endpoint"} {
 		if !strings.Contains(text, need) {
@@ -367,6 +375,15 @@ func (m *awg) Actions() []Action {
 	}
 }
 func awgServiceAction(action, unit string) error {
+	name := strings.TrimPrefix(unit, "awg-quick@")
+	conf, err := S.ReadFile(filepath.Join(cfg("awg.dir", "/etc/amnezia/amneziawg"), name+".conf"))
+	if err == nil {
+		if err := rejectWGHooks(conf); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	if _, code := run("systemctl", action, unit); code != 0 {
 		return fmt.Errorf("systemctl %s %s: код завершения %d", action, unit, code)
 	}

@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  unit:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -18,7 +18,24 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test -race ./...
+      - run: go test ./...
+  race:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test -race -count=1 ./...
+  integration:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Measure dashboard response size and allocations
         run: go test -run '^$' -bench '^BenchmarkPageState$' -benchmem -benchtime=100x .
       - name: Replay stage 0 regression baseline
@@ -28,13 +45,26 @@ jobs:
           name: stage0-report
           path: ${{ runner.temp }}/stage0.json
       - run: python3 -m unittest discover -s deploy
+  root-netns:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install core network test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools nftables iproute2 iputils-ping ca-certificates curl python3 procps util-linux conntrack
+          sudo systemd-analyze security --offline=yes "$PWD/deploy/vpnguard.service"
       - name: Verify client tuple on an isolated Linux kernel network stack
         shell: bash
         run: |
-          if ! command -v nft >/dev/null || ! command -v wg >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y nftables wireguard-tools
-          fi
           sudo unshare --net env VPNGUARD_PATH_NETNS=1 python3 -m unittest discover -s deploy -p test_client_path.py 2>&1 | tee "$RUNNER_TEMP/client-path.log" || { sed -n '/ERROR:\|FAIL:/,$p' "$RUNNER_TEMP/client-path.log" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
           go test -c -o "$RUNNER_TEMP/vpnguard-path.test"
           python3 -m pip install --target "$RUNNER_TEMP/path-libs" 'websockets==16.0'
@@ -43,10 +73,16 @@ jobs:
           sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestClientDefaultIsolatedKernel$' -test.v
           sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSCoverageIsolatedKernel$' -test.v
           sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSInterfaceAccessIsolatedKernel$' -test.v
+          sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestWGBootGuardIsolatedKernel$' -test.v
+          sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSBoundEgressIsolatedKernel$' -test.v
           sudo modprobe nfnetlink_queue
           sudo unshare --net env VPNGUARD_TEST_ROUTE_TRIAL=1 python3 -m unittest discover -s deploy -p test_route_trial.py
           sudo unshare --net env VPNGUARD_TEST_ROUTE_TRIAL=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestRouteTrialCompiledKernel$' -test.v
           sudo env VPNGUARD_TEST_PROFILE_NETNS=1 python3 -m unittest discover -s deploy -p test_compare_client_profiles.py
+  browser-live:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
       - name: Verify browser egress evidence against a local HTTPS server
         run: |
           python3 -m venv "$RUNNER_TEMP/browser-probe"

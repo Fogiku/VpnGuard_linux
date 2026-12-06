@@ -376,3 +376,23 @@ func TestDNSTTLRefreshIsolatedKernel(t *testing.T) {
 		t.Fatal("TTL refresh changed policy routing or kept expired addresses", sets, rulesBefore, rulesAfter)
 	}
 }
+
+func TestDNSBindingRejectsUnavailableOrIncompatibleEgress(t *testing.T) {
+	setup(t)
+	if _, err := selectedDNSBinding("direct", "127.0.0.53:53"); err == nil {
+		t.Fatal("a tunnel-bound DNS request accepted a loopback resolver")
+	}
+	if _, err := selectedDNSBinding("zapret", "192.0.2.53:53"); err == nil {
+		t.Fatal("a tunnel-bound DNS request accepted an unimplemented queue adapter")
+	}
+	for _, id := range []string{"direct", "meduza"} {
+		binding, err := selectedDNSBinding(id, "192.0.2.53:53")
+		if err != nil || binding.iface == "" || binding.mark == 0 {
+			t.Fatalf("%s: incomplete interface binding %+v: %v", id, binding, err)
+		}
+	}
+	rt.Policy["meduza"] = ExitPolicy{Disabled: true}
+	if _, err := selectedDNSBinding("meduza", "192.0.2.53:53"); err == nil {
+		t.Fatal("DNS used a disabled exit")
+	}
+}

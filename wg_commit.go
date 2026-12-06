@@ -25,14 +25,34 @@ func (d wgData) clone() wgData {
 	return d
 }
 
+func rejectWGHooks(text string) error {
+	for _, line := range strings.Split(text, "\n") {
+		key, _, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "preup", "postup", "predown", "postdown":
+			return errors.New("WG-Server: PreUp, PostUp, PreDown и PostDown запрещены; перенесите команды в отдельную службу администратора")
+		}
+	}
+	return nil
+}
+
 func (d wgData) validate() error {
 	if !validKey(d.Priv) || !validKey(d.Pub) {
 		return errors.New("повреждены ключи WG-Server")
+	}
+	if err := rejectWGHooks(strings.Join(d.Extra, "\n")); err != nil {
+		return err
 	}
 	ips, pubs := map[string]bool{}, map[string]bool{}
 	for _, c := range d.Clients {
 		if c == nil || !validKey(c.Pub) {
 			return errors.New("повреждена запись клиента WG-Server")
+		}
+		if err := rejectWGHooks(c.Extra); err != nil {
+			return err
 		}
 		if ips[c.IP] || pubs[c.Pub] {
 			return fmt.Errorf("повтор адреса или открытого ключа клиента WG-Server (%s)", c.IP)
@@ -77,6 +97,14 @@ func wgPeerRoutes(r Routes, previous, next wgData) (Routes, bool) {
 }
 
 func wgService(action, unit string) error {
+	conf, err := S.ReadFile("/etc/wireguard/" + strings.TrimPrefix(unit, "wg-quick@") + ".conf")
+	if err == nil {
+		if err := rejectWGHooks(conf); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	if _, code := run("systemctl", action, unit); code != 0 {
 		return fmt.Errorf("systemctl %s %s: код %d", action, unit, code)
 	}
@@ -166,6 +194,9 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 	}
 	oldConf, readErr := S.ReadFile(m.confPath())
 	if readErr == nil {
+		if err := rejectWGHooks(oldConf); err != nil {
+			return err
+		}
 		before.Conf = &oldConf
 	} else if !os.IsNotExist(readErr) {
 		return readErr

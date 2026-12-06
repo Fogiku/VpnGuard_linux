@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -236,18 +237,34 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	return out
 }
 func webToken() string {
-	t := cfg("web.token", "")
-	if t == "" {
-		b := make([]byte, 9)
-		if _, err := rand.Read(b); err != nil {
-			return ""
-		}
-		t = hex.EncodeToString(b)
-		if err := setCfg("web.token", t); err != nil {
-			return ""
-		}
+	if token := cfg("web.token", ""); token != "" {
+		return token
 	}
-	return t
+	// The guarded updater may be promoting an old install that never
+	// generated a token. Permit only this server-generated credential under
+	// the config lease, even during the pending release's health check.
+	unlock, err := lockGatewayFile("config.lock")
+	if err != nil {
+		return ""
+	}
+	defer unlock()
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	if token := cfgMap["web.token"]; token != "" {
+		return token
+	}
+	b := make([]byte, 18)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	token := hex.EncodeToString(b)
+	next := maps.Clone(cfgMap)
+	next["web.token"] = token
+	if err := saveJSON("config.json", next); err != nil {
+		return ""
+	}
+	cfgMap = next
+	return token
 }
 func sessionCookie(token, expires string) string {
 	mac := hmac.New(sha256.New, []byte(token))
@@ -258,7 +275,9 @@ func sessionCookie(token, expires string) string {
 // panelAccess returns the denial status and retry delay, or zero when allowed.
 func (g *authThrottle) panelAccess(r *http.Request) (int, int) {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() && r.TLS == nil && os.Getenv("VPNGUARD_LOCAL_AUTH") != "required" && r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" {
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() && r.TLS == nil &&
+		os.Getenv("VPNGUARD_INSECURE_LOOPBACK_NO_AUTH") == "1" && os.Getenv("VPNGUARD_LOCAL_AUTH") != "required" &&
+		r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" {
 		return 0, 0
 	}
 	token := webToken()
