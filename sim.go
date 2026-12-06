@@ -449,6 +449,9 @@ func (s *simSys) Run(_ time.Duration, stdin, name string, a ...string) (string, 
 	case "timedatectl":
 		return "yes\n", 0
 	case "df":
+		if arg(0) == "--output=pcent" {
+			return "Use%\n 37%\n", 0
+		}
 		return "Filesystem Use%\n/dev/sda2 37%\n", 0
 	case "journalctl":
 		return time.Now().Format("Jan 02 15:04:05") + " gw " + arg(1) + "[812]: (имитация) служба работает штатно\n", 0

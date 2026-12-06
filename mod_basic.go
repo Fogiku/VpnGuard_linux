@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -169,12 +170,24 @@ func (m *inet) Checks() []Check {
 			}},
 		{ID: "sys.disk", Title: "На диске есть место",
 			Run: func() Finding {
-				f := strings.Fields(val("df", "--output=pcent", "/"))
-				p := ""
-				if len(f) > 0 {
-					p = f[len(f)-1]
+				out, code := run("df", "--output=pcent", "/")
+				if code != 0 {
+					return Finding{Text: fmt.Sprintf("не удалось измерить заполнение диска (код df: %d)", code)}
 				}
-				return Finding{OK: len(p) < 3 || p < "90%", Text: "занято " + p, Hint: "Очистите журналы: journalctl --vacuum-size=200M"}
+				lines := strings.Split(strings.TrimSpace(out), "\n")
+				invalid := Finding{Text: "не удалось измерить заполнение диска: некорректный вывод df"}
+				if len(lines) != 2 {
+					return invalid
+				}
+				percent, ok := strings.CutSuffix(strings.TrimSpace(lines[1]), "%")
+				if !ok {
+					return invalid
+				}
+				usage, err := strconv.ParseUint(percent, 10, 8)
+				if err != nil || usage > 100 {
+					return invalid
+				}
+				return Finding{OK: usage < 90, Text: fmt.Sprintf("занято %d%%", usage), Hint: "Очистите журналы: journalctl --vacuum-size=200M"}
 			}},
 	}
 }
