@@ -1,4 +1,4 @@
-// Удалённая диагностика — как в Windows-версии: включается на время с вкладки «Диагностика», доступ по токену
+// Удалённая диагностика включается на время на странице «Внешний API». Доступ по токену.
 // в заголовке X-Token, адреса те же (/status /check /diag /net /system /files /logs /decisions /bundle /cmd),
 // поэтому клиент RemoteDiag.ps1 из Windows-версии работает и с Linux-шлюзом без изменений.
 // Токен даёт только чтение; команды (/cmd) — если разрешены отдельно, и только безопасные: без подтверждения «опасно»
@@ -217,7 +217,7 @@ func (g *authThrottle) serveRemote(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, message, code)
 	}
 	if !remoteOn() {
-		deny(http.StatusForbidden, "удалённая диагностика выключена — включите её на вкладке «Диагностика»")
+		deny(http.StatusForbidden, "удалённая диагностика выключена. Включите её на странице «Внешний API»")
 		return
 	}
 	ip := clientIP(r)
@@ -537,7 +537,7 @@ func remoteCmds() []string {
 }
 func remoteCmd(c, from string) (string, error) {
 	if !cfgBool("remote.allowActions", false) {
-		return "", errors.New("команды запрещены: разрешите их на вкладке «Диагностика» шлюза")
+		return "", errors.New("команды запрещены. Разрешите их на странице «Внешний API» шлюза")
 	}
 	switch {
 	case c == "diagrun":

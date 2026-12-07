@@ -131,9 +131,17 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Verify browser egress evidence against a local HTTPS server
         run: |
           python3 -m venv "$RUNNER_TEMP/browser-probe"
           "$RUNNER_TEMP/browser-probe/bin/pip" install 'playwright==1.62.0'
           "$RUNNER_TEMP/browser-probe/bin/playwright" install --with-deps chromium
           VPNGUARD_TEST_BROWSER=chromium "$RUNNER_TEMP/browser-probe/bin/python" -m unittest discover -s deploy -p test_browser_egress.py
+      - name: Verify the full panel navigation on the simulator
+        run: |
+          go build -o "$RUNNER_TEMP/vpnguard-navigation" .
+          "$RUNNER_TEMP/browser-probe/bin/python" deploy/replay_panel_navigation.py "$RUNNER_TEMP/vpnguard-navigation"

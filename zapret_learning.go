@@ -104,8 +104,16 @@ func learnedProfiles(key string) []learnedProfile {
 	if !loadJSON(experienceFile, &memory) || memory.Key != key {
 		return nil
 	}
+	profiles := summarizeStrategyTrials(memory.Trials)
+	if len(profiles) > 8 {
+		profiles = append(profiles[:4], profiles[len(profiles)-4:]...)
+	}
+	return profiles
+}
+
+func summarizeStrategyTrials(trials []strategyObservation) []learnedProfile {
 	var profiles []learnedProfile
-	for _, t := range memory.Trials {
+	for _, t := range trials {
 		i := slices.IndexFunc(profiles, func(p learnedProfile) bool { return p.Steps == t.Steps && p.Test == t.Test })
 		if i < 0 {
 			i = len(profiles)
@@ -126,8 +134,13 @@ func learnedProfiles(key string) []learnedProfile {
 		a, b := profiles[i], profiles[j]
 		return (a.Full+1)*(b.Runs+2) > (b.Full+1)*(a.Runs+2)
 	})
-	if len(profiles) > 8 {
-		profiles = append(profiles[:4], profiles[len(profiles)-4:]...)
-	}
 	return profiles
+}
+
+func strategyExperienceView() map[string]any {
+	var memory strategyExperience
+	found := loadJSON(experienceFile, &memory)
+	module, ok := mod("zapret").(*zapret2)
+	current := found && ok && memory.Key == module.poolKey("")
+	return map[string]any{"current": current, "profiles": summarizeStrategyTrials(memory.Trials)}
 }

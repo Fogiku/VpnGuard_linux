@@ -106,8 +106,9 @@ h1 { text-transform: uppercase; letter-spacing: .12em; font-size: 20px; color: v
 .logo small { letter-spacing: .08em; font-family: var(--hud-font); }
 .logo small::before { content: "// "; color: var(--accent); }
 nav { background: linear-gradient(180deg, var(--nav), var(--bg)); border-right: 1px solid var(--border); box-shadow: inset -1px 0 0 var(--hud-line); }
-nav a { text-transform: uppercase; letter-spacing: .08em; font-size: 13px; margin: 2px 10px 2px 0; border-left: 3px solid transparent;
+nav a { letter-spacing: .01em; font-size: 13px; padding: 7px 16px; margin: 2px 10px 2px 0; border-left: 3px solid transparent;
   clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%); }
+.nav-heading { padding: 5px 12px; font-size: 11px; }
 nav a.sel { color: var(--accent); background: linear-gradient(90deg, var(--hud-sel), transparent); border-left-color: var(--accent); }
 nav hr { border-top: 1px dashed var(--border); }
 

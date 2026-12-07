@@ -1,0 +1,214 @@
+"""Exercise the administrator's navigation against the real loopback simulator."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+
+from playwright.sync_api import expect, sync_playwright
+
+
+GROUPS = {
+    "СЕТЕВАЯ ИНФРАСТРУКТУРА": ["Сетевые интерфейсы", "Клиенты", "Локальные сети"],
+    "ВХОДЯЩИЕ СЕРВИСЫ": [
+        "Обзор входящих сервисов", "LAN Gateway", "WireGuard Server", "AmneziaWG Server", "Добавить сервис",
+    ],
+    "ИСХОДЯЩИЕ СЕРВИСЫ": [
+        "Обзор интернет-выходов", "Direct", "zapret2", "MeduzaVPN", "WireGuard Client",
+        "AmneziaWG Client", "olcRTC", "External TUN", "Добавить выход",
+    ],
+    "УПРАВЛЕНИЕ ТРАФИКОМ": [
+        "Глобальная политика", "Правила маршрутизации", "DNS", "Потоки и приложения", "Проблемный трафик",
+    ],
+    "АДАПТИВНОЕ УПРАВЛЕНИЕ": [
+        "Adaptive Controller", "Поиск стратегий", "База опыта", "Резервы и восстановление", "Искусственный интеллект",
+    ],
+    "СИСТЕМА": [
+        "Управление модулями", "Мониторинг", "Диагностика", "Журнал событий",
+        "Зависимости и обновления", "Настройки", "Внешний API",
+    ],
+}
+
+
+def replay(binary, executable):
+    with tempfile.TemporaryDirectory(prefix="vpnguard-navigation-") as directory:
+        root = Path(directory)
+        token = "navigation-test-panel-token"
+        (root / "config.json").write_text(json.dumps({"web.token": token, "zapret.enabled": "false", "net.wan": "eth0"}))
+        (root / "zapret-experience.json").write_text(json.dumps({
+            "Key": "fixture",
+            "Trials": [{"Steps": "fixture-strategy", "Test": "https", "Passed": 1, "Total": 2}],
+        }))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            address, port = sock.getsockname()
+        url = f"http://{address}:{port}"
+        env = {**os.environ, "VPNGUARD_INSECURE_LOOPBACK_NO_AUTH": ""}
+        with (root / "sim.log").open("w+") as log:
+            process = subprocess.Popen(
+                [str(binary), "--sim", "--data", directory, "--listen", f"{address}:{port}"],
+                stdout=log, stderr=subprocess.STDOUT, env=env,
+            )
+            try:
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(executable_path=executable)
+                    context = browser.new_context()
+                    preview = f"{url}/api/ingress/preview"
+                    zone = {"interface": "lan0", "role": "lan", "sources": ["192.168.201.0/24"]}
+                    unauthenticated = context.request.post(preview, data={"zone": zone}, headers={"X-VG": "1"}, max_retries=5)
+                    assert unauthenticated.status == 401
+                    authenticated = context.request.post(f"{url}/api/login", form={"token": token}, max_retries=5)
+                    assert authenticated.json()["ok"], "simulator login failed"
+                    rejected = context.request.post(preview, data={"zone": {**zone, "interface": "eth0"}}, headers={"X-VG": "1"})
+                    assert rejected.json()["error"], "WAN must not be assigned as a trusted input"
+                    page = context.new_page()
+                    page.set_default_timeout(12000)
+                    errors = []
+                    page.on("pageerror", lambda err: errors.append(str(err)))
+                    page.goto(url)
+                    nav = page.locator("#navitems")
+                    expect(nav.locator("a").first).to_have_text("Главная")
+                    assert nav.locator(".n3").all_text_contents() == list(GROUPS)
+                    for group, names in GROUPS.items():
+                        heading = nav.get_by_text(group, exact=True)
+                        expect(heading).to_be_visible()
+                        actual = heading.evaluate("""heading => {
+                            const links = [];
+                            for (let node = heading.nextElementSibling; node?.matches('a'); node = node.nextElementSibling)
+                                links.push(node.textContent.trim());
+                            return links;
+                        }""")
+                        assert actual == names, (group, actual)
+
+                    content = page.locator("#page")
+
+                    def visit(name):
+                        nav.get_by_role("link", name=name, exact=True).click()
+                        expect(page.locator("#title")).to_have_text(name)
+                        expect(nav.locator('[aria-current="page"]')).to_have_text(name)
+
+                    for name, anchor in [
+                        ("Главная", "table"),
+                        ("Сетевые интерфейсы", "#network-preview"),
+                        ("Клиенты", 'a[href="#wg"]'),
+                        ("Локальные сети", 'a[href="#lan"]'),
+                        ("Обзор входящих сервисов", "table"),
+                        ("LAN Gateway", 'a[href="#add-ingress"]'),
+                        ("WireGuard Server", "table"),
+                        ("AmneziaWG Server", 'a[href="#add-ingress"]'),
+                    ]:
+                        visit(name)
+                        expect(content.locator(anchor).first).to_be_visible()
+
+                    visit("Добавить сервис")
+                    content.get_by_label("Интерфейс", exact=True).fill("lan0")
+                    content.get_by_label("Разрешённые IPv4-сети").fill("192.168.201.0/24")
+                    content.get_by_role("button", name="Проверить конфигурацию входа").click()
+                    expect(content.locator("#ingress-preview")).to_contain_text("192.168.201.0/24")
+                    assert "net.trustedIngress" not in json.loads((root / "config.json").read_text())
+
+                    visit("Обзор интернет-выходов")
+                    content.get_by_role("button", name="Проверить совместимость").click()
+                    expect(content.get_by_text("Результаты проверки совместимости", exact=True)).to_be_visible()
+
+                    for name, anchor in [
+                        ("Direct", "table"),
+                        ("zapret2", 'a[href="#strategies"]'),
+                        ("MeduzaVPN", ".hero"),
+                        ("WireGuard Client", '#inet0'),
+                        ("AmneziaWG Client", ".hero"),
+                        ("olcRTC", '#inet0'),
+                        ("External TUN", '#inet0'),
+                    ]:
+                        visit(name)
+                        expect(content.locator(anchor).first).to_be_visible()
+
+                    visit("Добавить выход")
+                    expect(content.get_by_label("Дополнительные выходы WireGuard")).to_be_visible()
+                    tunnel = content.get_by_label("Внешние TUN-выходы")
+                    tunnel.fill("tun-replay")
+                    with page.expect_response(lambda response: response.url.endswith("/api/set")) as change:
+                        tunnel.press("Tab")
+                    assert change.value.json()["ok"]
+                    assert json.loads((root / "config.json").read_text())["vpn.externalTUN"] == "tun-replay"
+
+                    visit("Глобальная политика")
+                    content.get_by_role("button", name="Изменить глобальную политику").click()
+                    expect(page.locator("#mbody").get_by_label("Режим", exact=True)).to_be_visible()
+                    page.keyboard.press("Escape")
+
+                    for name, marker in [
+                        ("Правила маршрутизации", "#frule"),
+                        ("DNS", ".hero"),
+                        ("Потоки и приложения", ".hero"),
+                        ("Проблемный трафик", 'a[href="#flows"]'),
+                        ("Adaptive Controller", 'a[href="#recovery"]'),
+                    ]:
+                        visit(name)
+                        expect(content.locator(marker).first).to_be_visible()
+
+                    visit("Поиск стратегий")
+                    content.get_by_role("button", name="Добавить стратегию", exact=True).click()
+                    expect(page.locator("#mbody").get_by_label("Название", exact=True)).to_be_visible()
+                    page.keyboard.press("Escape")
+
+                    visit("База опыта")
+                    expect(content.get_by_text("fixture-strategy", exact=True)).to_be_visible()
+                    expect(content.get_by_text("Наблюдения за выходами", exact=True)).to_be_visible()
+
+                    visit("Резервы и восстановление")
+                    expect(content.get_by_text("Готовность резервных выходов", exact=True)).to_be_visible()
+
+                    visit("Искусственный интеллект")
+                    content.get_by_role("button", name="Создать стратегию с ИИ", exact=True).click()
+                    expect(page.locator("#mbody").get_by_label("Исходная стратегия", exact=True)).to_be_visible()
+                    page.keyboard.press("Escape")
+
+                    for name, anchor in [
+                        ("Управление модулями", 'button[data-lifecycle="meduza"]'),
+                        ("Мониторинг", "[data-tl]"),
+                        ("Диагностика", "#drun"),
+                        ("Журнал событий", "#gateway-log"),
+                    ]:
+                        visit(name)
+                        expect(content.locator(anchor).first).to_be_visible()
+
+                    visit("Зависимости и обновления")
+                    content.get_by_role("button", name="Проверить компоненты").click()
+                    expect(content.get_by_text("wireguard-tools", exact=True)).to_be_visible()
+
+                    visit("Настройки")
+                    target = content.get_by_label("Адрес для проверки туннелей")
+                    expect(target).to_be_visible()
+                    expected = "https://192.0.2.44"
+                    target.fill(expected)
+                    with page.expect_response(lambda response: response.url.endswith("/api/set")) as change:
+                        target.press("Tab")
+                    assert change.value.json()["ok"]
+                    assert json.loads((root / "config.json").read_text())["vpn.probeUrl"] == expected
+
+                    visit("Внешний API")
+                    expect(content.get_by_text("GET /v1/diagnostics/egress", exact=True)).to_be_visible()
+                    content.get_by_role("button", name="Включить удалённую диагностику").click()
+                    page.locator("#my").click()
+                    expect(content.get_by_text("Доступ включён.", exact=False)).to_be_visible()
+                    remote_token = json.loads((root / "config.json").read_text())["remote.token"]
+                    response = context.request.get(f"{url}/v1/diagnostics/egress", headers={"X-Token": remote_token})
+                    assert response.ok and response.json()["schemaVersion"] == 1
+                    assert not errors, errors
+                    browser.close()
+            finally:
+                process.terminate()
+                process.wait(timeout=15)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--chromium")
+    args = parser.parse_args()
+    replay(args.binary.resolve(), args.chromium)
+    print(f"Verified panel navigation across {1 + sum(map(len, GROUPS.values()))} pages")

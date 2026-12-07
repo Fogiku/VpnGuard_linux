@@ -94,7 +94,12 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		var fields []Field
 		var tables []Table
 		visible := hasPage(m)
-		if page == "" || page == m.ID() || page == "diag" && !visible || page == "ai" && m.ID() == "zapret" {
+		if m.ID() == "inet" && slices.Contains([]string{"settings", "local-networks", "add-egress", "wg-client", "olc", "external-tun", "adaptive", "problem-traffic"}, page) ||
+			page == "settings" && m.ID() == "dns" {
+			fields = m.Fields()
+		}
+		if page == "" || page == m.ID() || page == "diag" && !visible && m.ID() != "inet" && m.ID() != "remote" ||
+			(page == "ai" || page == "strategies") && m.ID() == "zapret" || page == "remote-api" && m.ID() == "remote" {
 			acts = m.Actions()
 			fields = m.Fields()
 			if m == wgMod {
@@ -137,7 +142,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	}
 	pinFlows := cfgBool("net.pinFlows", false)
 	var samples, previousSamples []qualityResult
-	if (page == "routes" || pinFlows) && cfgBool("net.qualityEnabled", true) {
+	if (page == "routes" || page == "global" || page == "adaptive" || pinFlows) && cfgBool("net.qualityEnabled", true) {
 		samples, previousSamples = recentEgressSamples()
 	}
 	target, now := cfg("net.qualityIP", "1.1.1.1"), time.Now()
@@ -236,7 +241,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		"hero":      map[string]any{"level": level, "title": title, "text": strings.Join(problems, " · ")},
 		"routes":    map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
 		"decisions": snapshotLog(&decRing)}
-	if page == "routes" || page == "" {
+	if page == "routes" || page == "global" || page == "adaptive" || page == "problem-traffic" || page == "" {
 		routePage := out["routes"].(map[string]any)
 		routePage["configuration"], routePage["revision"] = model, revision
 		routePage["globalDecision"] = map[string]any{"exit": globalExit, "state": globalState, "reason": globalReason}
@@ -244,16 +249,38 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			routePage["problemTraffic"] = map[string]any{"target": problem.String(), "reserve": reserve, "cause": evidence.Cause, "observedAt": evidence.ObservedAt}
 		}
 	}
-	if page == "gateway" {
-		inventory, err := gatewayInventory(zones)
-		var problem string
-		if err != nil {
-			problem = err.Error()
+	if slices.Contains([]string{"gateway", "local-networks", "ingress", "lan", "wg", "awg-server"}, page) {
+		view := map[string]any{"ingress": ingressDefinitions(zones)}
+		if page == "gateway" {
+			inventory, err := gatewayInventory(zones)
+			view["interfaces"] = inventory
+			if err != nil {
+				view["inventoryError"] = err.Error()
+			}
 		}
-		out["gateway"] = map[string]any{"interfaces": inventory, "ingress": ingressDefinitions(zones), "inventoryError": problem}
+		out["gateway"] = view
+	}
+	if page == "problem-traffic" {
+		out["pathDiagnostics"] = recentPathDiagnostics(now.Unix())
 	}
 	if page == "modules" {
 		out["lifecycle"] = lifecycleOverview()
+	}
+	if page == "experience" {
+		out["experience"] = map[string]any{"exits": egressExperienceView(), "strategies": strategyExperienceView()}
+	}
+	if page == "recovery" || page == "adaptive" {
+		out["recovery"] = map[string]any{"attempts": egressRecoveryAttempts.Load(), "selfHeal": cfgBool("net.selfHealEgress", false),
+			"prewarm": cfgBool("net.autoPrewarmEgress", false), "governor": currentResourceBudget()}
+	}
+	if page == "remote-api" {
+		var paths []string
+		for _, path := range remotePaths {
+			if strings.HasPrefix(path, "/v1/diagnostics/") {
+				paths = append(paths, path)
+			}
+		}
+		out["externalAPI"] = map[string]any{"enabled": remoteOn(), "paths": paths}
 	}
 	if page == "" {
 		out["releases"] = releases
@@ -503,7 +530,7 @@ func webHandler(addr string) http.Handler {
 		offset, _ := strconv.Atoi(str(body, "_offset"))
 		state := buildPageState(str(body, "_page"), offset, str(body, "_flowClient"))
 		state["clientIP"] = str(body, "_remoteIP")
-		if str(body, "_page") == "gateway" {
+		if page := str(body, "_page"); page == "gateway" || page == "recovery" {
 			state["netplan"] = map[string]any{"enabled": netplanChangesEnabled(), "change": netplanState(str(body, "_remoteIP"))}
 		}
 		if !Sim {
@@ -520,6 +547,19 @@ func webHandler(addr string) http.Handler {
 		return map[string]any{"schemaVersion": 1, "providers": egressExperienceView()}, nil
 	})
 	api("dependencies", false, func(map[string]json.RawMessage) (any, error) { return readDependencyReport() })
+	api("dependencies/overview", false, func(map[string]json.RawMessage) (any, error) {
+		inventory, err := readDependencyReport()
+		if err != nil {
+			return nil, err
+		}
+		report := map[string]any{"components": inventory.Components, "simulation": inventory.Simulation}
+		if integrity, err := checkDependencyIntegrity(inventory); err != nil {
+			report["integrityError"] = err.Error()
+		} else {
+			report["integrity"] = integrity
+		}
+		return report, nil
+	})
 	api("dependencies/integrity", false, func(map[string]json.RawMessage) (any, error) { return readDependencyIntegrity() })
 	api("dependencies/integrity-policy", true, func(body map[string]json.RawMessage) (any, error) {
 		var values map[string]dependencyBaseline
@@ -719,6 +759,28 @@ func webHandler(addr string) http.Handler {
 			return "Профиль сохранён", nil
 		}
 		return "Действие передано systemd", nil
+	})
+	api("ingress/preview", true, func(b map[string]json.RawMessage) (any, error) {
+		var zone IngressZone
+		if err := json.Unmarshal(b["zone"], &zone); err != nil {
+			return nil, err
+		}
+		current, err := configuredIngress()
+		if err != nil {
+			return nil, err
+		}
+		data, err := json.Marshal(append(current, zone))
+		if err != nil {
+			return nil, err
+		}
+		zones, err := parseIngress(string(data), wgMod.iface(), wgMod.subnet())
+		if err == nil {
+			err = validateIngressRoles(zones, egressProviders())
+		}
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{ingressConfigKey: string(data)}, nil
 	})
 	api("modules/lifecycle", true, func(b map[string]json.RawMessage) (any, error) {
 		var enabled *bool

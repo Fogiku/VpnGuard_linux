@@ -1,11 +1,24 @@
 'use strict';
-// VpnGuard для Linux — веб-интерфейс. Страницы модулей строятся из описания, которое присылает сам модуль
-// (поля, действия, таблицы), поэтому новый модуль появляется в меню без правок этого файла.
+// VpnGuard для Linux. Страницы модулей используют поля, действия и таблицы, которые присылает агент.
 let DIAGNEW = true, S = null, PAGE = location.hash.slice(1) || 'home', DRAG = null, WIRE = null, SELP = '', SELC = '', OPENX = '', LASTKEY = '', MODAL = null;
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const rate = b => b >= 1e6 ? (b / 1e6).toFixed(1).replace('.', ',') + ' Мбит/с' : b > 0 && b < 1000 ? (b < 1 ? 'менее 1' : Math.round(b)) + ' бит/с' : Math.round((b || 0) / 1e3) + ' кбит/с';
-const FIXED = [['home', 'Главная'], ['gateway', 'Интерфейсы и клиенты'], ['routes', 'Маршруты']], TAIL = [['modules', 'Управление модулями'], ['ai', 'Действия ИИ'], ['mon', 'Мониторинг'], ['diag', 'Диагностика'], ['logs', 'Журнал'], ['updates', 'Обновления']];
+const NAVIGATION = [
+  ['', [['home', 'Главная']]],
+  ['СЕТЕВАЯ ИНФРАСТРУКТУРА', [['gateway', 'Сетевые интерфейсы'], ['clients', 'Клиенты'], ['local-networks', 'Локальные сети']]],
+  ['ВХОДЯЩИЕ СЕРВИСЫ', [['ingress', 'Обзор входящих сервисов'], ['lan', 'LAN Gateway'], ['wg', 'WireGuard Server'],
+    ['awg-server', 'AmneziaWG Server'], ['add-ingress', 'Добавить сервис']]],
+  ['ИСХОДЯЩИЕ СЕРВИСЫ', [['egress', 'Обзор интернет-выходов'], ['direct', 'Direct'], ['zapret', 'zapret2'], ['meduza', 'MeduzaVPN'],
+    ['wg-client', 'WireGuard Client'], ['awg', 'AmneziaWG Client'], ['olc', 'olcRTC'], ['external-tun', 'External TUN'], ['add-egress', 'Добавить выход']]],
+  ['УПРАВЛЕНИЕ ТРАФИКОМ', [['global', 'Глобальная политика'], ['routes', 'Правила маршрутизации'], ['dns', 'DNS'],
+    ['flows', 'Потоки и приложения'], ['problem-traffic', 'Проблемный трафик']]],
+  ['АДАПТИВНОЕ УПРАВЛЕНИЕ', [['adaptive', 'Adaptive Controller'], ['strategies', 'Поиск стратегий'], ['experience', 'База опыта'],
+    ['recovery', 'Резервы и восстановление'], ['ai', 'Искусственный интеллект']]],
+  ['СИСТЕМА', [['modules', 'Управление модулями'], ['mon', 'Мониторинг'], ['diag', 'Диагностика'], ['logs', 'Журнал событий'],
+    ['updates', 'Зависимости и обновления'], ['settings', 'Настройки'], ['remote-api', 'Внешний API']]],
+];
+const NAV_NAMES = new Map(NAVIGATION.flatMap(([, items]) => items));
 let TT = 0;
 function toast(t, bad) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; el.style.color = bad ? 'var(--bad)' : ''; clearTimeout(TT); TT = setTimeout(() => { el.style.display = 'none'; }, bad ? 6000 : 2800); }
 async function get(path, signal) { const r = await fetch('/api/' + path, { cache: 'no-store', signal }); if (r.status === 401) { login(); throw new Error('нужен пароль'); } const j = await r.json(); if (j.error) throw new Error(j.error); return j.result; }
@@ -385,22 +398,24 @@ async function refreshState(force, signal) {
   }
   $('ver').textContent = 'Linux · ' + S.version; $('simnote').hidden = !S.sim;
   $('adot').className = 'dot l' + S.hero.level; $('agent').textContent = 'агент на связи · ' + S.time;
-  const visible = S.modules.filter(m => m.page);
-  const links = items => items.map(([id,name,level]) => `<a href="#${esc(id)}" class="${id === PAGE ? 'sel' : ''}">${esc(name)}${level !== undefined ? ` <span class="dot ${level >= 0 ? 'l' + level : ''}"></span>` : ''}</a>`).join('');
-  const modules = role => visible.filter(m => m.role === role).map(m => [m.id, m.name, m.status.level]);
-  const group = (title, items) => items.length ? `<hr><div class="n3" style="padding:6px 12px">${title}</div>${links(items)}` : '';
-  const navHtml = links(FIXED.slice(0,2)) + group('Входящие сервисы', modules('ingress')) +
-    group('Исходящие сервисы', modules('egress')) + group('Управление трафиком', [FIXED[2], ...modules('traffic')]) +
-    group('Система', [...modules('system'), ...TAIL]);
+  const navHtml = NAVIGATION.map(([title, items]) => (title ? `<hr><div class="n3 nav-heading">${title}</div>` : '') +
+    items.map(([id, name]) => {
+      const level = M(id)?.status.level;
+      return `<a href="#${id}"${id === PAGE ? ' class="sel" aria-current="page"' : ''}>${esc(name)}${level >= 0 ? ` <span class="dot l${level}" aria-hidden="true"></span>` : ''}</a>`;
+    }).join('')).join('');
   if ($('navitems').dataset.html !== navHtml && (force || !busyUI())) { $('navitems').innerHTML = navHtml; $('navitems').dataset.html = navHtml; }
   if (force || !busyUI()) render();
 }
 window.addEventListener('hashchange', () => { PAGE = location.hash.slice(1) || 'home'; LASTKEY = ''; LASTPAGE = ''; DIAGNEW = true; $('nav').classList.remove('open'); if (S) refresh(true); });
 function render() {
   if (!S) return;
-  const all = FIXED.concat(TAIL).concat(S.modules.map(m => [m.id, m.name]));
-  $('title').textContent = (all.find(x => x[0] === PAGE) || ['', 'Главная'])[1];
-  const fn = { home: pHome, gateway: pGateway, modules: pModuleLifecycle, ai: pAIJournal, routes: pRoutes, mon: pMon, diag: pDiag, logs: pLogs, updates: pUpdates }[PAGE] || (M(PAGE) ? pModule : pHome);
+  $('title').textContent = NAV_NAMES.get(PAGE) || M(PAGE)?.name || 'Главная';
+  const fn = {home: pHome, gateway: pGateway, clients: pClients, 'local-networks': pLocalNetworks,
+    ingress: pIngress, lan: pIngress, 'awg-server': pIngress, 'add-ingress': pAddIngress,
+    egress: pEgress, direct: pEgress, 'wg-client': pEgress, olc: pEgress, 'external-tun': pEgress, 'add-egress': pAddEgress,
+    global: pGlobal, routes: pRoutes, 'problem-traffic': pProblemTraffic, adaptive: pAdaptive,
+    strategies: pStrategies, experience: pExperience, recovery: pRecovery, ai: pAIJournal, modules: pModuleLifecycle, mon: pMon, diag: pDiag, logs: pLogs,
+    updates: pUpdates, settings: pSettings, 'remote-api': pExternalAPI }[PAGE] || (M(PAGE) ? pModule : pHome);
   fn();
 }
 const hero = (lvl, title, text, extra) => `<div class="card hero st${lvl}"><div class="hero"><div><div class="big st${lvl}"><span class="dot ${lvl >= 0 ? 'l' + lvl : ''}"></span>${esc(title)}</div><div class="sub" style="margin-top:6px">${esc(text || '')}</div></div>${extra || ''}</div></div>`;
@@ -558,60 +573,69 @@ function olcInstallHtml(status) {
     ? '<p class="sub">Предел установки — 30 минут.</p>'
     : `<p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(status.result)}</p>`);
 }
-function zapretPageHtml(m, tests, traffic) {
+function moduleActionsHtml(m, select = () => true) {
+  const buttons = (m.actions || []).map((action, index) => select(action)
+    ? `<button type="button" class="${action.danger ? 'bad' : ''}" data-ma="${index}">${esc(action.title)}</button>` : '').join('');
+  return buttons ? `<div class="row">${buttons}</div>` : '';
+}
+const strategyAction = action => ['trial', 'pick', 'check', 'add', 'reserve-setup'].includes(action.id);
+const aiAction = action => action.id.startsWith('ai-');
+const aiTable = table => ['Последний черновик ИИ', 'Локальный ИИ'].includes(table.title);
+const strategyTable = table => ['Стратегии', 'Последнее автоматическое переключение'].includes(table.title) || ['zapret-tests', 'zapret-components'].includes(table.id);
+function selectModuleTables(m, select) {
+  return (m.tables || []).map((table, i) => select(table) ? blockHtml(table, i) : '').join('');
+}
+function zapretPageHtml(m, traffic) {
   const st = m.status;
-  const groups = {components: [], strategies: [], ai: [], settings: []};
-  for (const [index, table] of (m.tables || []).entries()) {
-    if (table.id === 'zapret-tests') continue;
-    const group = table.id === 'zapret-components' ? 'components' : table.title === 'Стратегии' || table.title === 'Последнее автоматическое переключение'
-      ? 'strategies' : ['Последний черновик ИИ', 'Локальный ИИ'].includes(table.title) ? 'ai' : 'settings';
-    groups[group].push(blockHtml(table, index));
-  }
-  const buttons = {strategies: [], ai: [], settings: []};
-  for (const [index, action] of (m.actions || []).entries()) {
-    const group = action.id.startsWith('ai-') ? 'ai' : ['trial', 'pick', 'check', 'add'].includes(action.id) ? 'strategies' : 'settings';
-    buttons[group].push(`<button type="button" class="${action.danger ? 'bad' : ''}" data-ma="${index}">${esc(action.title)}</button>`);
-  }
-  const section = (key, title, content) => `<details class="card dev-stage" data-details-key="zapret-section-${key}"><summary><b>${title}</b></summary>${content}</details>`;
-  const contents = key => groups[key].join('') + `<div class="row">${buttons[key].join('')}</div>`;
   return hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why)
+    + '<div class="card row"><a href="#strategies">Поиск стратегий</a><a href="#experience">База опыта</a><a href="#recovery">Резервы и восстановление</a><a href="#ai">Искусственный интеллект</a></div>'
     + `<section class="card"><h3>Работа шлюза</h3><table class="kv">${st.kv.map(([k,v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></section>`
-    + tests
-    + section('components', 'Пулы компонентов', groups.components.join(''))
-    + section('strategies', 'Стратегии и переключения', contents('strategies'))
-    + section('ai', 'Локальный ИИ и черновики', contents('ai'))
     + traffic
-    + section('settings', 'Настройки и обслуживание', contents('settings') + fieldsHtml(m));
+    + selectModuleTables(m, table => !strategyTable(table) && !aiTable(table))
+    + moduleActionsHtml(m, action => !strategyAction(action) && !aiAction(action))
+    + fieldsHtml(m);
+}
+function pStrategies() {
+  const m = M('zapret');
+  if (!m) {
+    setHtml('<div class="card">Модуль zapret2 недоступен.</div>');
+    return;
+  }
+  const tests = (m.tables || []).find(t => t.id === 'zapret-tests');
+  const content = `<section class="card"><div class="sec">Ход испытаний</div><div id="zapret-progress">Получение статуса…</div>
+    ${tests?.rows?.length ? `<table class="kv">${tests.rows.map(([key, value]) => `<tr><td>${esc(key === 'Очередь' ? 'История попыток' : key)}</td><td>${esc(value)}</td></tr>`).join('')}</table>` : ''}
+    ${moduleActionsHtml(m, strategyAction)}</section>` +
+    selectModuleTables(m, table => strategyTable(table) && table.id !== 'zapret-tests' && table.title !== 'Последнее автоматическое переключение');
+  if (setHtml(content, 'strategies' + JSON.stringify([m.tables, m.actions]))) bindModule(m);
+  refreshStrategyProgress();
 }
 function pModule() {
   const m = M(PAGE), st = m.status, tb = (m.tables || []).map((t, ti) => [t, ti]);
-  const testTable = tb.find(([t]) => t.id === 'zapret-tests')?.[0];
-  const tests = testTable ? `<section class="card" id="zapret-tests"><h3>Испытания zapret2</h3>
-    <div id="zapret-progress" aria-live="off">Получение статуса…</div>
-    <table class="kv">${testTable.rows.map(([k,v]) => `<tr><td>${esc(k === 'Очередь' ? 'История попыток' : k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></section>` : '';
   const top = m.id === 'zapret' ? '' : tb.filter(x => x[0].top).map(x => blockHtml(x[0], x[1])).join(''), rest = m.id === 'zapret' ? '' : tb.filter(x => !x[0].top && x[0].id !== 'zapret-tests').map(x => blockHtml(x[0], x[1])).join('');
   const traffic = m.id === 'zapret' ? zapretTrafficHtml() : m.id === 'whitelist-bypass' ? `<div class="card"><div class="sec">Клиент Android</div><a href="https://github.com/kulikov0/whitelist-bypass/releases/download/v0.5.2/whitelist-bypass.apk">Скачать APK 0.5.2</a><p>Получите приглашение на этой странице, вставьте его в приложение и подтвердите системный запрос VPN на телефоне.</p></div>` : '';
   const olcExits = m.id === 'olcrtc-server' ? S.modules.filter(exit => exit.id.startsWith('olcrtc-out-')) : [];
   const olcRoutes = m.id === 'olcrtc-server' ? `<div class="card"><div class="sec">Выходы olcRTC для маршрутов</div>
     ${olcExits.length ? olcExits.map(exit => `<p><b>${esc(exit.name)}</b> · ${esc(exit.status.state)}
       ${exit.status.kv.map(([label, value]) => `<br>${esc(label)}: ${esc(value)}`).join('')}</p>`).join('')
-      : '<p>Исходящие TUN-выходы не настроены. Для маршрутов укажите интерфейс работающего адаптера tun2socks в «Диагностика → Интернет → Выходы olcRTC (TCP)».</p>'}
-    <a href="#${olcExits.length ? 'routes' : 'diag'}">${olcExits.length ? 'Открыть маршруты' : 'Открыть диагностику и настройки Интернета'}</a></div>` : '';
+      : '<p>Исходящие TUN-выходы не настроены. Для маршрутов укажите интерфейс работающего адаптера tun2socks в «Настройки → Интернет».</p>'}
+    <a href="#${olcExits.length ? 'routes' : 'settings'}">${olcExits.length ? 'Открыть маршруты' : 'Открыть настройки Интернета'}</a></div>` : '';
   const install = m.id === 'olcrtc-server' && S.olcInstall
     ? `<div class="card"><div class="sec">Установка olcRTC</div>${olcInstallHtml(S.olcInstall)}</div>` : '';
   const flowPage = m.id === 'flows' && tb[0]?.[0].page;
   const pagination = flowPage && flowPage.total > flowPage.limit ? '<div class="row"><button id="flows-prev"' + (flowPage.offset ? '' : ' disabled') + '>Назад</button><span>Потоки ' + (flowPage.offset + 1) + '–' + Math.min(flowPage.total,flowPage.offset + flowPage.limit) + ' из ' + flowPage.total + '</span><button id="flows-next"' + (flowPage.offset + flowPage.limit < flowPage.total ? '' : ' disabled') + '>Далее</button></div>' : '';
-  const html = m.id === 'zapret' ? zapretPageHtml(m, tests, traffic) : hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why) + tests +
+  const extraIngress = m.id === 'wg' ? (S.gateway?.ingress || []).filter(r => r.kind === 'wireguard-server' && r.id !== 'wg') : [];
+  const extra = extraIngress.length ? '<div class="sec">Дополнительные серверы WireGuard</div>' + ingressTable(extraIngress) : '';
+  const html = m.id === 'zapret' ? zapretPageHtml(m, traffic) : hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why) +
     (st.kv.length ? `<div class="card"><table class="kv">${st.kv.map(k => `<tr><td>${esc(k[0])}</td><td>${esc(k[1])}</td></tr>`).join('')}</table></div>` : '') + traffic + install + top +
     (m.actions && m.actions.length ? `<div class="sec">Управление</div><div class="row">${m.actions.map((a, i) => `<button type="button" class="${a.danger ? 'bad' : ''}" data-ma="${i}">${esc(a.title)}</button>`).join('')}</div>` : '') +
     pagination + (m.fieldsTop ? fieldsHtml(m) + rest : rest + fieldsHtml(m)) + olcRoutes;
-  if (!setHtml(html, PAGE + JSON.stringify([st, m.tables, m.fields, m.actions, probeProblemsOnly, install, olcRoutes, traffic, traffic && S.networkTelemetry?.counters?.at]))) return;
+  if (!setHtml(html + extra, PAGE + JSON.stringify([st, m.tables, m.fields, m.actions, probeProblemsOnly, install, olcRoutes, traffic, extra]))) return;
   bindModule(m);
+  if (extra) bindIngress();
   if (pagination) {
     $('flows-prev').onclick = () => {flowOffset = flowPage.offset - flowPage.limit; refresh(true);};
     $('flows-next').onclick = () => {flowOffset = flowPage.offset + flowPage.limit; refresh(true);};
   }
-  if (tests) refreshStrategyProgress();
   if (traffic && !document.hidden) {
     const charts = document.querySelectorAll('[data-ch^="zapret."]');
     loadHistory().then(h => { for (const cv of charts) if (cv.isConnected) drawRateChart(cv, h.series[cv.dataset.ch] || []); }).catch(() => {});
@@ -636,6 +660,194 @@ function ruleList() {
   const entries = personal.concat(profile);
   return {P, c, list: entries.filter(x => !x.r.last).concat(entries.filter(x => x.r.last))};
 }
+const displayDate = value => value ? new Date(value).toLocaleString('ru-RU') : '—';
+const stateLabel = (labels, state) => labels[state] || state || '—';
+const experienceStates = {unavailable:'Недоступен',unmeasured:'Без замера','no-reply':'Нет ответа',degraded:'Деградация',responding:'Отвечает'};
+const standbyStates = {hot:'Готов',warm:'Подготовка',cold:'Холодный резерв',disabled:'Отключён',unavailable:'Недоступен'};
+const routeEventStates = {committed:'Применено',aborted:'Выполнен откат',recovered:'Восстановлено после сбоя',recovery_failed:'Ошибка восстановления'};
+function exitLabel(id) { return S.routes.exits?.find(exit => exit.id === id)?.name || id; }
+
+function pExperience() {
+  const view = S.experience || {};
+  const exits = Object.entries(view.exits || {}).sort((a,b) => b[1].lastAt - a[1].lastAt);
+  const strategy = view.strategies || {};
+  const history = blockHtml({title:'Наблюдения за выходами', empty:'Замеров выходов пока нет.',
+    cols:['Выход','Наблюдений','Готов','Серий ICMP','Деградаций','Без ответа','Последний замер','Состояние'],
+    rows:exits.map(([id,row]) => [exitLabel(id),row.observed,row.ready,row.sampled,row.degraded,row.noReply,displayDate(row.lastAt * 1000),stateLabel(experienceStates,row.lastState)])});
+  const trials = blockHtml({title:'Результаты испытаний zapret2', empty:'Сохранённых испытаний пока нет.',
+    note:strategy.profiles?.length && !strategy.current ? 'Эти результаты получены с прежними сетевыми параметрами.' : '',
+    cols:['Стратегия','Проверка','Попыток','Прошли полностью','Последняя серия','Подробности'],
+    rows:(strategy.profiles || []).map(p => [p.steps,p.test,p.runs,p.full_passes, p.last_passed + ' из ' + p.last_total, [p.failed_service,p.last_detail].filter(Boolean).join(' · ') || '—'])});
+  setHtml(history + trials);
+}
+
+function routeEventsHtml(events, title, empty) {
+  return blockHtml({title, empty, cols:['Время','Операция','Результат'],
+    rows:events.slice(-12).reverse().map(e => [displayDate(e.at),e.reason,stateLabel(routeEventStates,e.status)])});
+}
+function pRecovery() {
+  const recovery = S.recovery || {}, last = S.zapretRecovery, net = S.netplan?.change;
+  const budgetStates = {normal:'Обычный', constrained:'Ограниченный', critical:'Критическая нагрузка'};
+  const exits = blockHtml({title:'Готовность резервных выходов', empty:'Управляемых выходов пока нет.',
+    cols:['Выход','Резервы по порядку','Состояние','При отказе основного','При отказе всех'],
+    rows:(S.routes.exits || []).filter(e => e.policy).map(e => [e.name,(e.reserves || []).map(exitLabel).join(' → ') || '—',
+      stateLabel(standbyStates,e.standby?.state),exitLabel(e.failover?.primaryDown || '—'),exitLabel(e.failover?.bothDown || '—')])});
+  const zapret = blockHtml({title:'Последнее автоматическое переключение zapret2', empty:'Автоматических попыток ещё не было.',
+    note:last ? displayDate(last.updated) + ' · ' + last.status : '',
+    cols:['SHA-256 резерва','Результат'], rows:(last?.attempts || []).map(a => [a.revision,a.result])});
+  const events = routeEventsHtml((S.routes.events || []).filter(e => e.status !== 'committed'), 'Откаты маршрутов', 'Откатов пока нет.');
+  const netStates = {prepared:'Подготовка',applying:'Применение',trial:'Ожидает подтверждения',committing:'Сохранение',confirmed:'Подтверждено',rolled_back:'Восстановлено'};
+  setHtml(`<div class="card"><div class="sec">Автоматическое восстановление</div><table class="kv">
+    <tr><td>Самовосстановление</td><td>${recovery.selfHeal ? 'Включено' : 'Выключено'}</td></tr>
+    <tr><td>Подготовка резерва при потерях</td><td>${recovery.prewarm ? 'Включена' : 'Выключена'}</td></tr>
+    <tr><td>Бюджет ресурсов</td><td>${esc(stateLabel(budgetStates,recovery.governor?.profile))}</td></tr>
+    <tr><td>Попыток восстановления с запуска</td><td>${esc(recovery.attempts ?? '—')}</td></tr></table>
+    <div class="row"><a href="#routes">Изменить резервы</a><a href="#settings">Настройки восстановления</a></div></div>` + exits + zapret + events +
+    `<div class="card"><div class="sec">Последнее изменение Netplan</div><p>${net ? esc(net.interface + ' · ' + stateLabel(netStates,net.state) + (net.reason ? ' · ' + net.reason : '')) : 'Изменений пока нет.'}</p>
+    <a href="#gateway">Открыть управление интерфейсами</a></div>`);
+}
+
+function pSettings() {
+  const modules = [M('inet'), M('dns')].filter(m => m?.fields?.length);
+  const fields = modules.map(m => `<section id="settings-${esc(m.id)}">${fieldsHtml(m, 'settings-' + m.id, m.name)}</section>`).join('');
+  const serviceLinks = S.modules.filter(m => m.role === 'system' && m.page).map(m => `<a href="#${esc(m.id)}">${esc(m.name)}</a>`).join('');
+  if (!setHtml(fields + `<div class="card"><div class="sec">Другие настройки</div><div class="row">
+    <a href="#gateway">Интерфейсы и Netplan</a><a href="#routes">Правила и глобальная политика</a><a href="#remote-api">Доступ к внешнему API</a>${serviceLinks}</div></div>`)) return;
+  modules.forEach(m => bindModule(m, $('settings-' + m.id), 'settings-' + m.id));
+}
+
+function renderInetFields(content, keys, title = 'Настройки') {
+  const inet = M('inet');
+  const fields = (inet?.fields || []).filter(f => keys.includes(f.key));
+  const module = {...inet, fields};
+  if (setHtml(content + fieldsHtml(module, 'inet', title))) bindModule(module, $('page'), 'inet');
+}
+
+function pLocalNetworks() {
+  const zones = (S.gateway?.ingress || []).filter(r => ['lan','transit'].includes(r.kind));
+  renderInetFields('<div class="sec">Сети доверенных входов</div>' + ingressTable(zones) +
+    '<div class="card row"><a href="#lan">LAN Gateway</a><a href="#add-ingress">Добавить сеть</a></div>', ['net.localNetworks']);
+}
+
+function pAddIngress() {
+  if (!setHtml(`<div class="card"><form id="add-ingress-form">
+    <label>Тип входа <select name="role">${Object.entries(ingressKinds).map(([role, name]) => `<option value="${role}">${name}</option>`).join('')}</select></label>
+    <label>Интерфейс <input name="interface" required maxlength="15" placeholder="lan0"></label>
+    <label>Разрешённые IPv4-сети <input name="sources" required placeholder="192.168.10.0/24"></label>
+    <label id="ingress-managed" hidden><input name="managed" type="checkbox"> Управлять службой VPN через VpnGuard</label>
+    <button class="p" type="submit">Проверить конфигурацию входа</button></form>
+    <p>Панель подготовит значение для <code>net.trustedIngress</code>. Применяйте его на шлюзе вместе с ранней защитой доверенных входов.</p>
+    <pre id="ingress-preview" aria-live="polite" hidden></pre><a href="https://github.com/Fogiku/VpnGuard_linux/blob/main/deploy/README.md#интерфейсы-и-политики-шлюза">Инструкция по применению</a></div>`)) return;
+  const form = $('add-ingress-form'), output = $('ingress-preview');
+  form.oninput = () => {
+    output.hidden = true;
+    const vpn = form.elements.role.value.endsWith('-server');
+    $('ingress-managed').hidden = !vpn;
+    if (!vpn) form.elements.managed.checked = false;
+  };
+  const draft = () => ({interface:form.elements.interface.value.trim(),role:form.elements.role.value,
+    sources:form.elements.sources.value.split(',').map(s => s.trim()).filter(Boolean),managed:form.elements.managed.checked});
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    const zone = draft();
+    output.hidden = true;
+    const result = await post('ingress/preview', {zone}, true);
+    if (result && output.isConnected && JSON.stringify(zone) === JSON.stringify(draft())) {
+      output.textContent = JSON.stringify(result, null, 2);
+      output.hidden = false;
+    }
+  };
+}
+
+function egressTable(exits, title, checked = false) {
+  const compatibility = {compatible:'Совместим',incompatible:'Несовместим',unknown:'Не определён'};
+  return blockHtml({title, empty:'Выходы этого типа пока не настроены.',
+    cols:['Выход','Интерфейс','Состояние','Транспорт IPv4','IPv6','Компоненты',...(checked ? ['Совместимость'] : [])],
+    rows:exits.map(e => [e.name,e.interface || '—',e.state,(e.capabilities?.transports || []).join(', ').toUpperCase() || '—',
+      e.capabilities?.ipv6 === 'blocked' ? 'Блокируется' : e.capabilities?.ipv6 || '—',(e.provider?.dependencies || []).join(', ') || '—',
+      ...(checked ? [[stateLabel(compatibility,e.compatibility?.state),...(e.compatibility?.issues || [])].join(' · ')] : [])])});
+}
+
+let egressScan, egressScanPending = false, egressScanError = '';
+function pEgress() {
+  const families = {direct:'direct','wg-client':'wireguard',olc:'olcrtc','external-tun':'external-tun'};
+  const exits = S.routes.exits.filter(e => PAGE === 'egress' ? e.id !== 'block' : e.provider?.adapter === families[PAGE]);
+  const keys = {'wg-client':['vpn.extraWireGuard','vpn.coldWireGuard'],olc:['modules.olc','vpn.olcRTC'],'external-tun':['vpn.externalTUN']};
+  const installation = PAGE === 'olc' && M('olcrtc-server') ? '<a href="#olcrtc-server">Управление olcRTC</a>' : '';
+  const result = egressScan ? egressTable(egressScan.providers.filter(e => e.id !== 'block'), 'Результаты проверки совместимости', true) : '';
+  const check = PAGE === 'egress' ? `<div class="card"><button type="button" id="check-egress" ${egressScanPending ? 'disabled' : ''}>${egressScanPending ? 'Проверка…' : 'Проверить совместимость'}</button>
+    ${egressScanError ? `<p class="err">${esc(egressScanError)}</p>` : ''}</div>${result}` : '';
+  renderInetFields(egressTable(exits, 'Состояние выходов') +
+    `<div class="card row"><a href="#add-egress">Добавить выход</a><a href="#routes">Правила маршрутизации</a><a href="#updates">Проверка компонентов</a>${installation}</div>` + check, keys[PAGE] || []);
+  if ($('check-egress')) $('check-egress').onclick = async () => {
+    if (egressScanPending) return;
+    egressScanPending = true;
+    egressScanError = '';
+    pEgress();
+    try { egressScan = await get('egress/capabilities', AbortSignal.timeout(25000)); }
+    catch (err) { egressScanError = err.message; }
+    finally { egressScanPending = false; if (PAGE === 'egress') pEgress(); }
+  };
+}
+
+function pAddEgress() {
+  renderInetFields('<div class="card"><p>Укажите имена настроенных интерфейсов. Списки дополнительных выходов применяются после перезапуска VpnGuard.</p>' +
+    '<div class="row"><a href="#awg">Профили AmneziaWG Client</a><a href="#meduza">MeduzaVPN</a><a href="#olc">olcRTC</a></div></div>',
+    ['vpn.extraWireGuard','vpn.externalTUN','vpn.olcRTC']);
+}
+
+const globalModes = {adaptive:'Адаптивный приоритет',priority:'Строгий приоритет',latency:'Минимальная задержка',
+  stability:'Максимальная стабильность',manual:'Ручной',geo:'Строгая геолокация'};
+function globalStatusHtml(R) {
+  const policy = R.configuration?.global, decision = R.globalDecision;
+  return `<div class="sec">Текущее решение</div><div class="card">${policy ? `<table class="kv">
+    <tr><td>Режим</td><td>${esc(stateLabel(globalModes,policy.mode))}</td></tr>
+    <tr><td>Приоритет выходов</td><td>${esc(policy.order.map(exitLabel).join(' → '))}</td></tr>
+    <tr><td>При недоступности выходов</td><td>${esc(exitLabel(policy.ifDown))}</td></tr>
+    ${policy.country ? `<tr><td>Страна</td><td>${esc(policy.country)}</td></tr>` : ''}
+    <tr><td>Выбранный выход</td><td>${esc(exitLabel(decision?.exit || '—'))}</td></tr></table><p>${esc(decision?.reason)}</p>` : '<p>Глобальная политика ещё не задана.</p>'}</div>`;
+}
+
+function pGlobal() {
+  const R = S.routes;
+  if (!R.configuration) return;
+  const profile = R.profiles.find(p => p.id === SELP) || R.profiles[0];
+  if (setHtml(globalStatusHtml(R) + `<div class="card row"><button id="global-edit" type="button">Изменить глобальную политику</button>
+    <a href="#routes">Правила маршрутизации</a></div>`)) $('global-edit').onclick = () => editGlobalEgress(R, profile.id, false);
+}
+
+function pProblemTraffic() {
+  const problem = S.routes.problemTraffic;
+  const detail = problem ? `<div class="card"><p>HTTPS ${esc(problem.target)} · ${esc(problem.cause)} · резерв ${esc(exitLabel(problem.reserve))} · ${esc(displayDate(problem.observedAt * 1000))}</p></div>` :
+    '<div class="card">Для контрольного HTTPS-адреса сейчас нет решения о переносе на резерв.</div>';
+  renderInetFields(detail + blockHtml({title:'Недавние проверки HTTPS', empty:'Нет свежих результатов диагностики HTTPS.',
+    cols:['Выход','Результат','Область','Код HTTP','Время'], rows:(S.pathDiagnostics || []).map(r =>
+      [exitLabel(r.exit),r.cause,r.scope,r.httpStatus || '—',displayDate(r.observedAt * 1000)])}) +
+    '<div class="card row"><a href="#flows">Потоки и приложения</a><a href="#diag">Диагностика</a></div>',
+    ['net.diagnoseHTTPS','vpn.probeUrl']);
+}
+
+function pAdaptive() {
+  const R = S.routes;
+  const recommendations = blockHtml({title:'Рекомендации по измерениям', empty:'Нет сопоставимых свежих серий для рекомендаций.',
+    cols:['Основной выход','Рекомендованный выход','Потери ICMP, %','RTT, мс','Время'],
+    rows:R.exits.filter(e => e.recommendation).map(e => [e.name,exitLabel(e.recommendation.exit),e.recommendation.lossPct.toFixed(1),
+      e.recommendation.rttMs.toFixed(1),displayDate(e.recommendation.sampledAt * 1000)])});
+  renderInetFields(globalStatusHtml(R) + recommendations +
+    `<div class="card row"><a href="#global">Глобальная политика</a><a href="#recovery">Резервы и восстановление</a>
+    <a href="#mon">История замеров</a></div>`, ['net.qualityEnabled','net.qualityIP','net.autoPrewarmEgress','net.selfHealEgress','net.pinFlows']);
+}
+
+function pExternalAPI() {
+  const remote = M('remote'), api = S.externalAPI || {};
+  const description = {snapshot:'Обезличенный снимок шлюза',explanation:'Объяснение состояния',events:'Поток событий',telemetry:'Агрегаты телеметрии',
+    flows:'Число соединений','flow-lifecycle':'Агрегаты жизненного цикла соединений','link-quality':'Потери и задержка',dpi:'Агрегаты выборок nDPI',egress:'Состояние интернет-выходов'};
+  const content = (remote ? moduleBlock(remote) : '<div class="card">Удалённая диагностика недоступна.</div>') +
+    `<div class="card"><div class="sec">Диагностический API v1</div><p>Для обращения к маршрутам передайте действующий токен удалённой диагностики в заголовке <code>X-Token</code>.</p>
+    <table><tr><th>Метод и путь</th><th>Данные</th></tr>${(api.paths || []).map(path => `<tr><td><code>GET ${esc(path)}</code></td><td>${esc(description[path.split('/').at(-1)] || 'Диагностика')}</td></tr>`).join('')}</table>
+    <p>Доступ ${api.enabled ? 'включён' : 'выключен'}. Срок действия и разрешённые источники настраиваются выше.</p></div>`;
+  if (setHtml(content) && remote) bindModule(remote, $('page'), 'x' + remote.id);
+}
 function pModuleLifecycle() {
   const modules = S.lifecycle || [];
   const content = `<div class="card"><table><tr><th>Модуль</th><th>Состояние</th><th>Маршрутизация</th><th>Управление</th></tr>
@@ -655,21 +867,51 @@ function pModuleLifecycle() {
 function pGateway() {
   const view = S.gateway;
   if (!view) return;
-  const rows = view.interfaces || [], clients = S.routes.clients || [];
+  const rows = view.interfaces || [];
   const network = S.netplan || {}, change = network.change;
   const phase = {prepared:'Подготовка',applying:'Применение',trial:'Ожидает подтверждения',committing:'Сохранение',confirmed:'Подтверждено',rolled_back:'Восстановлено'};
-  const usage = S.networkTelemetry?.countersCurrent ? S.networkTelemetry.counters?.ingress || {} : {};
-  const bytes = (kind, iface) => usage[kind + '.' + iface]?.bytes?.toLocaleString() ?? '—';
   const content = `<div class="sec">Физические и виртуальные интерфейсы</div><div class="card"><button type="button" id="network-preview">Предпросмотр Netplan</button>
     ${change ? `<div class="note"><b>${esc(phase[change.state] || change.state)} · ${esc(change.interface)}</b>
       <p>Прежний IPv4 · ${esc(change.oldIPv4?.join(', ') || '—')}<br>IPv4 пробы · ${esc(change.newIPv4?.join(', ') || '—')}${change.reason ? '<br>' + esc(change.reason) : ''}</p>
       ${change.canSettle ? `<p>Подтвердите до ${esc(new Date(change.deadline * 1000).toLocaleTimeString())} после проверки доступа к шлюзу.</p><div class="row"><button id="netplan-confirm" type="button" class="p">Подтвердить</button><button id="netplan-cancel" type="button">Откатить</button></div>` : ''}</div>` : ''}
     ${view.inventoryError ? `<p class="err">${esc(view.inventoryError)}</p>` : ''}
     ${rows.length ? `<table><tr><th>Интерфейс</th><th>Роль</th><th>Адреса</th><th>MTU</th><th>Состояние</th></tr>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.role || '—')}</td><td>${esc(r.addresses?.join(', ') || '—')}</td><td>${r.mtu}</td><td>${r.up ? 'Поднят' : 'Опущен'}</td></tr>`).join('')}</table>` : '<p>Нет данных об интерфейсах</p>'}</div>
-    <div class="sec">Входящие сервисы</div><div class="card"><table><tr><th>Сервис</th><th>Интерфейс</th><th>Разрешённые сети</th><th>От клиентов, байт</th><th>К клиентам, байт</th><th>Служба</th></tr>${view.ingress.map(r => `<tr><td>${esc(r.kind)}</td><td>${esc(r.interface)}</td><td>${esc(r.sources.join(', '))}</td><td>${bytes('upload', r.interface)}</td><td>${bytes('download', r.interface)}</td><td>${r.managed ? `<button data-ingress="${esc(r.interface)}" data-action="${r.up ? 'stop' : 'start'}">${r.up ? 'Остановить' : 'Запустить'}</button>${r.up ? ` <button data-ingress="${esc(r.interface)}" data-action="restart">Перезапустить</button>` : ` <button data-ingress="${esc(r.interface)}" data-action="save-profile">Сохранить профиль</button>`}` : '—'}</td></tr>`).join('')}</table></div>
-    <div class="sec">Клиенты политик</div><div class="card">${clients.length ? `<table><tr><th>Клиент</th><th>IP</th><th>Вход</th><th>Профиль</th></tr>${clients.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.ip)}</td><td>${esc(c.ingress || 'WireGuard')}</td><td>${esc(S.routes.profiles.find(p => p.id === c.profile)?.name || '')}</td></tr>`).join('')}</table>` : '<p>Клиенты не назначены</p>'}<p><a href="#routes">Открыть правила клиентов</a></p></div>`;
-  if (!setHtml(content, 'gateway' + JSON.stringify([view, network, usage, clients.map(c => [c.ip,c.name,c.profile,c.ingress])]))) return;
+`;
+  if (!setHtml(content)) return;
   $('network-preview').onclick = () => networkPreview(rows, network.enabled);
+  if (change?.canSettle) {
+    $('netplan-confirm').onclick = () => post('network/settle', {id: change.id, confirm: true});
+    $('netplan-cancel').onclick = () => post('network/settle', {id: change.id, confirm: false});
+  }
+}
+function pClients() {
+  const clients = S.routes.clients;
+  setHtml(blockHtml({title:'Клиенты политик', empty:'Клиенты пока не назначены.',
+    cols:['Клиент','Адрес','Вход','Профиль','Состояние'],
+    rows:clients.map(c => [c.name,c.ip,c.ingress || 'WireGuard',S.routes.profiles.find(p => p.id === c.profile)?.name,
+      c.off ? 'Отключён' : c.on ? 'На связи' : c.seen || '—'])}) +
+    '<div class="card row"><a href="#wg">Управление клиентами WireGuard</a><a href="#routes">Изменить профили и правила</a></div>');
+}
+
+const ingressKinds = {lan:'LAN Gateway',transit:'Транзитная сеть','wireguard-server':'WireGuard Server','amneziawg-server':'AmneziaWG Server'};
+function ingressTable(rows) {
+  const usage = S.networkTelemetry?.countersCurrent ? S.networkTelemetry.counters?.ingress || {} : {};
+  const bytes = (kind, iface) => usage[kind + '.' + iface]?.bytes?.toLocaleString('ru-RU') ?? '—';
+  return rows.length ? `<div class="card"><table><tr><th>Сервис</th><th>Интерфейс</th><th>Разрешённые сети</th><th>От клиентов, байт</th><th>К клиентам, байт</th><th>Служба</th></tr>
+    ${rows.map(r => `<tr><td>${esc(ingressKinds[r.kind] || r.kind)}</td><td>${esc(r.interface)}</td><td>${esc((r.sources || []).join(', '))}</td>
+      <td>${bytes('upload', r.interface)}</td><td>${bytes('download', r.interface)}</td><td>${r.managed ?
+        `<button data-ingress="${esc(r.interface)}" data-action="${r.up ? 'stop' : 'start'}">${r.up ? 'Остановить' : 'Запустить'}</button>
+        ${r.up ? `<button data-ingress="${esc(r.interface)}" data-action="restart">Перезапустить</button>` :
+          `<button data-ingress="${esc(r.interface)}" data-action="save-profile">Сохранить профиль</button>`}` : '—'}</td></tr>`).join('')}</table></div>`
+    : '<div class="card">Входы этого типа пока не настроены.</div>';
+}
+function pIngress() {
+  const rows = (S.gateway?.ingress || []).filter(r => PAGE === 'ingress' || (PAGE === 'lan' ? ['lan','transit'].includes(r.kind) : r.kind === 'amneziawg-server'));
+  const services = PAGE === 'ingress' ? S.modules.filter(m => m.role === 'ingress' && m.page && m.id !== 'wg') : [];
+  if (setHtml(ingressTable(rows) + '<div class="card row"><a href="#add-ingress">Добавить сервис</a><a href="#gateway">Сетевые интерфейсы</a>' +
+    services.map(m => `<a href="#${esc(m.id)}">${esc(m.name)}</a>`).join('') + '</div>')) bindIngress();
+}
+function bindIngress() {
   $('page').querySelectorAll('[data-ingress]').forEach(button => { button.onclick = async () => {
     const {ingress, action} = button.dataset;
     if (action === 'save-profile') {
@@ -687,11 +929,8 @@ function pGateway() {
     await post('ingress/service', {interface: ingress, action});
     if (button.isConnected) button.disabled = false;
   }; });
-  if (change?.canSettle) {
-    $('netplan-confirm').onclick = () => post('network/settle', {id: change.id, confirm: true});
-    $('netplan-cancel').onclick = () => post('network/settle', {id: change.id, confirm: false});
-  }
 }
+
 function networkPreview(rows, enabled) {
   modal(`<div class="sec">Предпросмотр Netplan</div><form id="preview-network">
     <div class="row"><label>Интерфейс <input name="interface" list="known-interface" required></label><datalist id="known-interface">${rows.map(r => `<option value="${esc(r.name)}"></option>`).join('')}</datalist>
@@ -863,16 +1102,15 @@ function editRouteRule(rule, apply) {
     if (await apply()) closeModal();
   };
 }
-function editGlobalEgress(R, profileId) {
+function editGlobalEgress(R, profileId, setDefault = true) {
   const draft = RT(R), policy = draft.global || {order:[], mode:'adaptive', ifDown:'block'};
-  const modeNames = {adaptive:'Адаптивный приоритет',priority:'Строгий приоритет',latency:'Минимальная задержка',stability:'Максимальная стабильность',manual:'Ручной',geo:'Строгая геолокация'};
   const ids = R.exits.filter(e => e.id !== 'block');
   modal(`<div class="sec">Глобальная политика</div><form id="edit-global">
     <div class="field"><label for="global-order">ID выходов в порядке приоритета</label><input id="global-order" required value="${esc(policy.order.join(', '))}"><p>${ids.map(e => `${esc(e.name)} — <code>${esc(e.id)}</code>`).join(' · ')}</p></div>
-    <div class="field"><label for="global-mode">Режим</label><select id="global-mode">${Object.entries(modeNames).map(([id,n]) => `<option value="${id}"${policy.mode === id ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
+    <div class="field"><label for="global-mode">Режим</label><select id="global-mode">${Object.entries(globalModes).map(([id,n]) => `<option value="${id}"${policy.mode === id ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
     <div class="field"><label for="global-failure">Если выбранные выходы недоступны</label><select id="global-failure"><option value="block">Блокировать</option><option value="direct"${policy.ifDown === 'direct' ? ' selected' : ''}>Напрямую</option></select></div>
     <div class="field" id="global-country-field"><label for="global-country">Код страны ISO</label><input id="global-country" value="${esc(policy.country || '')}" maxlength="2" placeholder="DE"><p>Трафик разрешён только через выходы с подтверждённой страной.</p></div>
-    <label><input type="checkbox" id="global-default" checked> Сделать выходом по умолчанию для открытого профиля</label>
+    <label><input type="checkbox" id="global-default"${setDefault ? ' checked' : ''}> Сделать выходом по умолчанию для профиля «${esc(R.profiles.find(p => p.id === profileId).name)}»</label>
     <div class="row"><button class="p" type="submit">Применить</button></div></form>`);
   const geoMode = () => {
     const strict = $('global-mode').value === 'geo';
@@ -1148,6 +1386,7 @@ async function refreshDiagnostics(run) {
   $('page').innerHTML = hero(bad.length ? 1 : 0, bad.length ? 'Найдено проблем: ' + bad.length : 'Проблем не найдено', `Проверок: ${res.length}. Модули чинят себя сами по лестнице восстановления; здесь видно, что именно не так и что делать руками.`, '<div class="row"><button type="button" class="p" id="drun">⟳ Проверить сейчас</button><button type="button" id="dreport">Скачать отчёт проверки</button></div>') +
     analysis + `<div class="card"><table><tr><th></th><th>Модуль</th><th>Проверка</th><th>Что проверено</th><th>Что делать</th><th></th></tr>${res.map(r => `<tr><td><span class="dot ${r.ok ? 'l0' : 'l2'}"></span></td><td>${esc(r.module)}</td><td>${esc(r.title)}</td><td class="muted">${esc(r.text)}</td><td>${esc(r.hint || '')}</td><td class="act">${r.fixTitle ? `<button type="button" class="sq" data-fix="${r.id}">${esc(r.fixTitle)}</button>` : ''}</td></tr>`).join('')}</table></div>` +
     (S.faults ? `<div class="sec">Имитация сбоев</div><div class="card"><div class="sub" style="margin-bottom:8px">Включите сбой и посмотрите, как агент его находит и что делает. Проверки идут раз в 10–30 секунд.</div>${S.faults.map(f => `<div class="row" style="padding:4px 0"><button type="button" class="sq${f.on ? ' bad' : ''}" data-fault="${f.id}" data-on="${f.on ? '' : '1'}">${f.on ? 'Убрать сбой' : 'Включить'}</button><span class="${f.on ? 'c2' : ''}">${esc(f.title)}</span></div>`).join('')}</div>` : '') +
+    '<div class="card row"><a href="#settings">Настройки шлюза</a><a href="#remote-api">Внешний API</a><a href="#recovery">Резервы и восстановление</a></div>' +
     S.modules.filter(m => !m.page && !m.exit && ((m.fields && m.fields.length) || (m.actions && m.actions.length))).map(moduleBlock).join('') +
     (S.routes.pending ? `<div class="card"><b>Проверяется связь после изменения маршрутов</b><p class="sub">Если отдельный запрос подтверждения не придёт, прежние настройки будут восстановлены автоматически.</p></div>` : '') +
     `<div class="sec">Изменения маршрутов</div><div class="card">${(S.routes.events || []).length ? `<table><tr><th>Время</th><th>Операция</th><th>Результат</th></tr>${S.routes.events.slice(-10).reverse().map(e => `<tr><td style="white-space:nowrap">${esc(new Date(e.at).toLocaleString('ru-RU'))}</td><td>${esc(e.reason)}</td><td>${esc(({committed:'Применено',aborted:'Возвращены прежние настройки',recovered:'Восстановлено после сбоя',recovery_failed:'Ошибка восстановления'})[e.status] || e.status)}</td></tr>`).join('')}</table>` : '<p class="sub">Операций пока нет.</p>'}</div>` +
@@ -1170,6 +1409,26 @@ function developmentHtml() {
     return `<details class="dev-stage" data-details-key="stage-${s.id}"><summary><div class="row"><b style="flex:1">${s.id}. ${esc(s.title)}</b><span class="sub">${status} · ${done.length} из ${total}</span></div><progress value="${done.length}" max="${total || 1}" aria-label="${esc(s.title)}: ${done.length} из ${total}"></progress></summary><p class="sub">${esc(s.evidence)}</p><div class="dev-lists">${done.length ? `<div><b>Выполнено</b><ul>${done.map(item => `<li>${esc(item)}</li>`).join('')}</ul></div>` : ''}${remaining.length ? `<div><b>Осталось</b><ul>${remaining.map(item => `<li>${esc(item)}</li>`).join('')}</ul></div>` : ''}</div></details>`;
   }).join('')}</div>`;
 }
+let dependencyScan, dependencyPending = false, dependencyError = '';
+function dependenciesHtml() {
+  const versions = {unknown:'Не определён',missing:'Отсутствует',detected:'Найден',compatible:'Совместим',incompatible:'Несовместим'};
+  const checks = {unconfigured:'Без эталона',unavailable:'Нет данных',match:'Совпадает',mismatch:'Расхождение'};
+  const owners = {system:'Система',provider:'Поставщик','managed-apt':'Пакет APT'};
+  const integrity = new Map((dependencyScan?.integrity || []).map(x => [x.id,x]));
+  return `<div class="card"><div class="sec">Компоненты шлюза</div><div class="row"><button id="check-dependencies" ${dependencyPending ? 'disabled' : ''}>${dependencyPending ? 'Проверка…' : 'Проверить компоненты'}</button>
+    <a href="#modules">Управление модулями</a></div>
+    ${dependencyError ? `<p class="err">${esc(dependencyError)}</p>` : ''}
+    ${dependencyScan?.integrityError ? `<p class="err">${esc(dependencyScan.integrityError)}</p>` : ''}
+    ${dependencyScan?.simulation ? '<p class="sub">В режиме имитации реальные версии пакетов недоступны.</p>' : ''}
+    ${dependencyScan ? `<table><tr><th>Компонент</th><th>Версия</th><th>Кандидат</th><th>Состояние</th><th>Версия / SHA-256 по эталону</th><th>Обновляет</th><th>Выходы</th></tr>
+      ${dependencyScan.components.map(d => {
+        const check = integrity.get(d.id);
+        const installed = [d.installed, d.version].filter(Boolean).filter((value, i, all) => all.indexOf(value) === i).join(' · ');
+        return `<tr><td>${esc(d.id)}</td><td>${esc(installed || '—')}</td><td>${esc(d.candidate || '—')}</td><td>${esc(stateLabel(versions,d.state))}</td>
+          <td>${check ? esc(stateLabel(checks,check.versionCheck) + ' / ' + stateLabel(checks,check.hashCheck)) : '—'}</td>
+          <td>${esc(stateLabel(owners,d.update))}</td><td>${esc((d.usedBy || []).map(exitLabel).join(', ') || '—')}</td></tr>`;
+      }).join('')}</table>` : ''}</div>`;
+}
 let repositoryRelease = null, repositoryBusy = false, repositoryError = '';
 function pUpdates() {
   const statuses = { prepared: 'Подготовлено', installed: 'Ожидает проверки', confirmed: 'Установлено и проверено', rolled_back: 'Выполнен откат', rollback_failed: 'Ошибка отката' };
@@ -1184,7 +1443,7 @@ function pUpdates() {
       ${repositoryRelease.available ? `<ul>${(repositoryRelease.changes || []).map(c => `<li>${esc(c)}</li>`).join('')}</ul><a href="https://github.com/Fogiku/VpnGuard_linux/blob/v${encodeURIComponent(repositoryRelease.version)}/CHANGELOG.md">Журнал доступной версии</a>` : ''}` : ''}
     ${job.status ? `<p>${esc(job.version)} · ${esc(jobStatus[job.status] || job.status)} ${esc(job.message || '')}</p>` : ''}
     ${repositoryError ? `<p class="err">${esc(repositoryError)}</p>` : ''}</div>`;
-  setHtml(`<div class="card"><div class="sec">Linux · ${esc(S.version)}</div><p class="sub">Для первого перехода со старой версии можно использовать Windows.</p><div class="row"><a href="Update-VpnGuard.ps1" download>Скачать скрипт для Windows</a><a href="https://github.com/Fogiku/VpnGuard_linux#обновление-шлюза-из-windows">Инструкция по обновлению</a></div></div>` + actions + developmentHtml() +
+  setHtml(`<div class="card"><div class="sec">Linux · ${esc(S.version)}</div><p class="sub">Для первого перехода со старой версии можно использовать Windows.</p><div class="row"><a href="Update-VpnGuard.ps1" download>Скачать скрипт для Windows</a><a href="https://github.com/Fogiku/VpnGuard_linux#обновление-шлюза-из-windows">Инструкция по обновлению</a></div></div>` + actions + dependenciesHtml() + developmentHtml() +
     (S.releases || []).map(r => `<div class="card"><div class="sec">${esc(r.version)} · ${esc(r.date)}</div><ul>${r.changes.map(c => `<li>${esc(c)}</li>`).join('')}</ul></div>`).join('') +
     `<div class="sec">История установки</div><div class="card">${(S.updates || []).length ? `<table><tr><th>Время</th><th>Версия</th><th>Результат</th><th>Описание</th></tr>${S.updates.slice().reverse().map(e => `<tr><td style="white-space:nowrap">${esc(new Date(e.at).toLocaleString('ru-RU'))}</td><td>${esc(e.version)}</td><td>${esc(statuses[e.status] || e.status)}</td><td>${esc(e.description)}</td></tr>`).join('')}</table>` : '<p class="sub">Установки с журналированием ещё не выполнялись.</p>'}</div>`);
   async function request(action) {
@@ -1202,6 +1461,15 @@ function pUpdates() {
     } catch (err) { repositoryError = err.message; }
     finally { repositoryBusy = false; if (PAGE === 'updates') pUpdates(); }
   }
+  $('check-dependencies').onclick = async () => {
+    if (dependencyPending) return;
+    dependencyPending = true;
+    dependencyError = '';
+    pUpdates();
+    try { dependencyScan = await get('dependencies/overview', AbortSignal.timeout(25000)); }
+    catch (err) { dependencyError = err.message; }
+    finally { dependencyPending = false; if (PAGE === 'updates') pUpdates(); }
+  };
   $('rcheck').onclick = () => request('check');
   if ($('rinstall')) $('rinstall').onclick = async () => {
     if (await ask('Агент перезапустится. После восстановления страницы подтвердите обновление в течение четырёх минут, иначе шлюз вернёт прежнюю версию.', 'Установить обновление')) request('install');
@@ -1221,8 +1489,15 @@ async function pLogs() {
     if (!canRefreshLogs()) return;
     let view = $('gateway-log');
     if (!view) {
-      $('page').innerHTML = '<p class="sub">Новые записи сверху. Прокрутите к началу, чтобы возобновить обновление.</p><pre id="gateway-log" class="log lgv"></pre>';
+      $('page').innerHTML = '<p class="sub">Новые записи сверху. Прокрутите к началу, чтобы возобновить обновление.</p><pre id="gateway-log" class="log lgv"></pre><div id="gateway-events"></div>';
       view = $('gateway-log');
+    }
+    const events = $('gateway-events');
+    const contents = routeEventsHtml(S.routes.events || [], 'События маршрутизации', 'Операций пока нет.') +
+      `<div class="sec">Решения агента</div><div class="card">${decisions(20)}</div>`;
+    if (contents !== events.lastEventsHtml) {
+      events.innerHTML = contents;
+      events.lastEventsHtml = contents;
     }
     const html = lines.slice().reverse().map(x => `<span class="${x.lvl === 'ERROR' ? 'le' : x.lvl === 'WARN' ? 'lw' : ''}">${esc(x.t)} [${esc(x.lvl)}] ${esc(x.text)}</span>`).join('');
     if (html !== view.lastLogHtml) {
@@ -1413,7 +1688,7 @@ pollResources();
 let pollingStrategyProgress = false;
 async function refreshStrategyProgress() {
   const box = $('zapret-progress');
-  if (document.hidden || !['ai','zapret'].includes(PAGE) || !box || pollingStrategyProgress) return;
+  if (document.hidden || PAGE !== 'strategies' || !box || pollingStrategyProgress) return;
   pollingStrategyProgress = true;
   try {
     const checks = await get('zapret-progress', AbortSignal.timeout(10000));
@@ -1448,9 +1723,13 @@ async function pAIJournal() {
         ${details('Ответ Ollama', e.Response, e.ID+'-response')}
         ${e.Finished ? `<small>Завершено · ${esc(e.Finished)}</small>` : ''}</article>`;
     });
-    const reserveNote = M('zapret')?.tables?.find(t => t.title === 'Стратегии')?.note || '';
-    setHtml('<div class="sec">Испытания стратегий zapret2</div><div class="card"><div id="zapret-progress"></div><p class="sub">'+esc(reserveNote)+'</p></div>' + blockHtml(j.setup, 0) + `<p class="sub">Сохраняются до 32 последних результатов за 30 дней. Запрос и ответ модели доступны до перезапуска агента.</p><div class="sec">Наблюдение за потоками</div><div class="card">${esc(j.activity.state)}</div>
-      <div class="sec">История действий</div><p class="sub">Последние 32 события с запуска агента. Время UTC.</p><div class="strategy-list">${entries.join('') || 'Обращений пока не было.'}</div>`);
+    const zapret = M('zapret');
+    const ai = zapret && {...zapret, fields:(zapret.fields || []).filter(f => f.key === 'zapret.passiveDraft')};
+    const controls = ai ? `<div class="card"><div class="sec">Управление локальным ИИ</div>${moduleActionsHtml(ai, aiAction)}</div>` +
+      fieldsHtml(ai, 'ai-field') + selectModuleTables(ai, table => aiTable(table) && table.title !== 'Локальный ИИ') : '';
+    const html = controls + blockHtml(j.setup, 0) + `<div class="sec">Наблюдение за потоками</div><div class="card">${esc(j.activity.state)}</div>
+      <div class="sec">История действий</div><p class="sub">До 32 записей за 30 дней. Запрос и ответ модели доступны до перезапуска агента. Время UTC.</p><div class="strategy-list">${entries.join('') || 'Обращений пока не было.'}</div>`;
+    if (setHtml(html) && ai) bindModule(ai, $('page'), 'ai-field');
   } catch (e) { if (PAGE === 'ai') setHtml(`<div class="card">${esc(e.message)}</div>`); }
   finally { loadingAIJournal = false; }
 }
