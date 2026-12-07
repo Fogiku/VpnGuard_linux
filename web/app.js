@@ -895,7 +895,7 @@ function pAddIngress() {
     <div class="field"><label for="ingress-source" id="ingress-source-label">IPv4 устройства</label>
       <input id="ingress-source" name="source" placeholder="192.168.10.50" required></div>
     <p class="sub" id="ingress-network-info" hidden>Для целой подсети нужен отдельный интерфейс или VLAN.</p>
-    <p class="sub" id="ingress-shared-info" hidden>Для общего порта используйте IPv4 VpnGuard как шлюз по умолчанию на этом устройстве.</p>
+    <p class="sub" id="ingress-shared-info" hidden>Если устройство в той же подсети, укажите на нём IPv4 VpnGuard как шлюз. Для другой подсети настройте на роутере перенаправление IPv4 устройства без SNAT и на VpnGuard — явный обратный маршрут через этот роутер.</p>
     <label id="ingress-managed" hidden><input name="managed" type="checkbox"> Управлять службой VPN через VpnGuard</label>
     <div class="row"><button id="ingress-submit" class="p" type="submit"${interfaces.length ? '' : ' disabled'}>Добавить</button></div>
   </form>
@@ -941,7 +941,7 @@ function pAddIngress() {
         output.hidden = false;
       }
     } else {
-      const entry = {type:kind, interface:select.value, source, shared:interfaces.some(row => row.name === select.value && row.shared)};
+      const entry = {type:kind, interface:select.value, source};
       if (await post('ingress/enroll', {entry})) location.hash = kind === 'device' ? 'clients' : 'lan';
     }
     if (button.isConnected) button.disabled = false;

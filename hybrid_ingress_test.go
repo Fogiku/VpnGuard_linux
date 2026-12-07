@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
@@ -124,5 +125,68 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 	} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
 		t.Fatalf("IPv6 canary did not run: %v %s", err, output)
 	}
+	t.Run("device-behind-router", func(t *testing.T) {
+		client, target := kernelNamespace(t), kernelNamespace(t)
+		routerIP := func(args ...string) {
+			kernelCommand(t, append([]string{"nsenter", "-t", upstream, "-n", "ip"}, args...)...)
+		}
+		for _, peer := range []struct {
+			port, pid, routerAddr, peerAddr, gateway string
+		}{
+			{"frompc0", client, "192.168.100.1/24", "192.168.100.199/24", "192.168.100.1"},
+			{"toinet0", target, "198.18.93.1/24", "198.18.93.2/24", "198.18.93.1"},
+		} {
+			routerIP("link", "add", peer.port, "type", "veth", "peer", "name", "peer0")
+			routerIP("link", "set", "peer0", "netns", peer.pid)
+			routerIP("addr", "add", peer.routerAddr, "dev", peer.port)
+			routerIP("link", "set", peer.port, "up")
+			kernelCommand(t, "nsenter", "-t", peer.pid, "-n", "ip", "addr", "add", peer.peerAddr, "dev", "peer0")
+			kernelCommand(t, "nsenter", "-t", peer.pid, "-n", "ip", "link", "set", "peer0", "up")
+			kernelCommand(t, "nsenter", "-t", peer.pid, "-n", "ip", "route", "add", "default", "via", peer.gateway)
+		}
+		kernelCommand(t, "nsenter", "-t", upstream, "-n", "sysctl", "-w", "net.ipv4.ip_forward=1")
+		routerIP("route", "add", "198.18.93.2/32", "via", "192.168.90.2", "dev", "node0", "table", "101")
+		routerIP("rule", "add", "from", "192.168.100.199/32", "lookup", "101", "priority", "100")
+		row := gatewayInterface{Name: "shared0", Addresses: []string{"192.168.90.2/24"}}
+		addr := netip.MustParseAddr("192.168.100.199")
+		if sharedPortRoutesDevice(row, addr) {
+			t.Fatal("default route accepted as a routed device path")
+		}
+		kernelCommand(t, "ip", "route", "add", addr.String()+"/32", "via", "192.168.90.1", "dev", "shared0")
+		if !sharedPortRoutesDevice(row, addr) {
+			path, _ := run("ip", "-4", "-j", "route", "get", "fibmatch", addr.String())
+			t.Fatalf("explicit host route rejected: %s", path)
+		}
+
+		cfgMap[ingressConfigKey] = `[{"interface":"shared0","role":"lan","sources":["192.168.90.50/32","192.168.100.199/32"],"shared":true}]`
+		zones, err := configuredIngress()
+		if err != nil {
+			t.Fatal(err)
+		}
+		load(ingressGuardRules(zones, wgMod.iface()), "nft", "-f", "-")
+		model.Profiles[0].Rules[0].Exit = "direct"
+		load(compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
+		if err := markIngressGuardReady(); err != nil {
+			t.Fatal(err)
+		}
+		load(`table inet routed_target {
+ chain check {
+  type filter hook input priority filter; policy accept;
+  ip protocol icmp ip saddr != 192.168.90.2 counter drop
+ }
+}
+`, "nsenter", "-t", target, "-n", "nft", "-f", "-")
+		kernelCommand(t, "nsenter", "-t", client, "-n", "ping", "-4", "-c", "1", "-W", "2", "198.18.93.2")
+		model.Clients = map[string]string{addr.String(): "blocked"}
+		model.Profiles = append(model.Profiles, Profile{ID: "blocked", Rules: []Rule{{ID: "default", Exit: "block", Last: true}}})
+		load(compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
+		cmd := exec.Command("nsenter", "-t", client, "-n", "ping", "-4", "-c", "1", "-W", "1", "198.18.93.2")
+		if output, err := cmd.CombinedOutput(); err == nil {
+			t.Fatalf("routed device bypassed its block policy: %s", output)
+		} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+			t.Fatalf("routed device canary did not run: %v %s", err, output)
+		}
+		ping("192.168.90.50", true)
+	})
 	t.Log("same-port IPv4 forwarding, SNAT, counters and VPN fail-closed verified")
 }

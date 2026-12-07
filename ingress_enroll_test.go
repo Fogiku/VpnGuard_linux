@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -87,7 +88,7 @@ func TestEnrollSharedWANDevice(t *testing.T) {
 			t.Fatalf("invalid shared registration: %+v", req)
 		}
 	}
-	device := ingressEnrollment{Type: "device", Interface: "eth0", Source: "192.168.1.55", Shared: true}
+	device := ingressEnrollment{Type: "device", Interface: "eth0", Source: "192.168.1.55"}
 	if err := registerLocalIngress(device, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -111,5 +112,56 @@ func TestEnrollSharedWANDevice(t *testing.T) {
 	recoverSimRouteTimeout(DataDir, pending.ID)
 	if cfg(ingressConfigKey, "") != "" || rt.Clients[device.Source] != "" {
 		t.Fatal("rollback failed to remove shared ingress")
+	}
+}
+
+type routedDeviceTestSys struct {
+	Sys
+	reply string
+}
+
+func (s *routedDeviceTestSys) Run(timeout time.Duration, stdin, command string, args ...string) (string, int) {
+	if command == "ip" && slices.Equal(args, []string{"-4", "-j", "route", "get", "fibmatch", "192.168.100.199"}) {
+		return s.reply, 0
+	}
+	return s.Sys.Run(timeout, stdin, command, args...)
+}
+
+func TestEnrollRoutedSharedWANDevice(t *testing.T) {
+	sim := setup(t)
+	cfgMap["net.wan"] = "eth0"
+	fixture := &routedDeviceTestSys{Sys: sim}
+	S = fixture
+	req := ingressEnrollment{Type: "device", Interface: "eth0", Source: "192.168.100.199"}
+	for _, invalid := range []string{
+		`[{"dst":"default","gateway":"192.168.1.1","dev":"eth0"}]`,
+		`[{"dst":"192.168.100.0/24","gateway":"192.168.1.1","dev":"eth1"}]`,
+		`[{"dst":"192.168.100.0/24","gateway":"192.168.1.1","dev":"eth0","table":"custom"}]`,
+		`[{"dst":"192.168.100.0/24","gateway":"192.168.1.1","dev":"eth0","type":"unreachable"}]`,
+		`[{"dst":"192.168.100.0/24","gateway":"192.168.2.1","dev":"eth0"}]`,
+		`[{"dst":"192.168.100.0/24","dev":"eth0"}]`,
+	} {
+		fixture.reply = invalid
+		err := registerLocalIngress(req, "")
+		if err == nil || !strings.Contains(err.Error(), "обратный IPv4-маршрут к 192.168.100.199") || pendingRouteView() != nil {
+			t.Fatalf("unexpected result for %s: %v", invalid, err)
+		}
+	}
+	fixture.reply = `[{"dst":"192.168.100.0/24","gateway":"192.168.1.1","dev":"eth0"}]`
+	if err := registerLocalIngress(req, ""); err != nil {
+		t.Fatal(err)
+	}
+	zones, err := configuredIngress()
+	if err != nil || len(zones) != 1 || !zones[0].Shared || !slices.Equal(zones[0].Sources, []string{"192.168.100.199/32"}) {
+		t.Fatalf("registration widened trust beyond one IPv4: %v %v", zones, err)
+	}
+	if rt.Clients[req.Source] != rt.Profiles[0].ID {
+		t.Fatal("routed device did not receive a profile")
+	}
+
+	row := gatewayInterface{Name: "eth0", Addresses: []string{"192.168.1.50/24"}}
+	fixture.reply = `[{"dst":"192.168.100.199","gateway":"192.168.1.1","dev":"eth0","table":"main"}]`
+	if !sharedPortRoutesDevice(row, netip.MustParseAddr(req.Source)) {
+		t.Fatal("bare IPv4 destination in iproute2 host route rejected")
 	}
 }

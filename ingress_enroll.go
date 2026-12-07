@@ -116,14 +116,24 @@ func registerLocalIngress(req ingressEnrollment, requester string) error {
 		if err != nil {
 			return err
 		}
-		index := slices.IndexFunc(interfaces, func(row gatewayInterface) bool { return row.Name == req.Interface && row.Shared == req.Shared })
+		index := slices.IndexFunc(interfaces, func(row gatewayInterface) bool { return row.Name == req.Interface })
 		if index < 0 {
-			return errors.New("выберите доступный интерфейс входа из списка")
+			return errors.New("этот интерфейс больше недоступен для входа. Обновите список интерфейсов")
 		}
-		if req.Shared && (req.Type != "device" || !sharedPortContainsDevice(interfaces[index], prefix.Addr())) {
-			return errors.New("для общего порта укажите IPv4 устройства из той же подсети, что и шлюз")
+		iface := interfaces[index]
+		if req.Shared && !iface.Shared {
+			return errors.New("выбранный интерфейс больше не является общим портом WAN/LAN. Обновите список")
 		}
-		nextZones, changed := enrollIngressPrefix(zones, req.Interface, prefix, req.Shared)
+		if iface.Shared {
+			if req.Type != "device" {
+				return errors.New("на общем порту добавьте конкретное устройство по его IPv4")
+			}
+			if !sharedPortContainsDevice(iface, prefix.Addr()) && !sharedPortRoutesDevice(iface, prefix.Addr()) {
+				return fmt.Errorf("%s: укажите IPv4 устройства в подсети порта или настройте явный обратный IPv4-маршрут к %s через роутер на этом интерфейсе",
+					iface.Name, prefix.Addr())
+			}
+		}
+		nextZones, changed := enrollIngressPrefix(zones, iface.Name, prefix, iface.Shared)
 		encoded, err := json.Marshal(nextZones)
 		if err != nil {
 			return err
@@ -221,4 +231,36 @@ func sharedPortContainsDevice(iface gatewayInterface, addr netip.Addr) bool {
 		}
 	}
 	return connected
+}
+
+// A routed device uses the same port for its replies, through a router on
+// the connected private subnet. A default route is not proof of this path.
+func sharedPortRoutesDevice(iface gatewayInterface, addr netip.Addr) bool {
+	for _, raw := range iface.Addresses {
+		if prefix, err := netip.ParsePrefix(raw); err == nil && prefix.Contains(addr) {
+			return false
+		}
+	}
+	out, _, code := runJSONCommand(2*time.Second, "", "ip", "-4", "-j", "route", "get", "fibmatch", addr.String())
+	var routes []struct {
+		Destination string `json:"dst"`
+		Gateway     string `json:"gateway"`
+		Interface   string `json:"dev"`
+		Table       string `json:"table"`
+		Type        string `json:"type"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &routes) != nil || len(routes) != 1 {
+		return false
+	}
+	route := routes[0]
+	if route.Interface != iface.Name || (route.Table != "" && route.Table != "main") || (route.Type != "" && route.Type != "unicast") {
+		return false
+	}
+	dest, err := netip.ParsePrefix(route.Destination)
+	if address, hostErr := netip.ParseAddr(route.Destination); err != nil && hostErr == nil {
+		dest = netip.PrefixFrom(address, address.BitLen())
+	}
+	router, err := netip.ParseAddr(route.Gateway)
+	return err == nil && dest.IsValid() && privateIngressPrefix(dest) && dest.Contains(addr) &&
+		router.Is4() && sharedPortContainsDevice(iface, router)
 }
