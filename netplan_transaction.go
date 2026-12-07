@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -492,6 +493,14 @@ func (b netplanBackend) confirmLocked(j netplanChange) error {
 		out, code := S.Run(5*time.Second, "", "ip", "-4", "route", "show", "default", "dev", j.Interface)
 		if code != 0 || !strings.HasPrefix(strings.TrimSpace(out), "default ") {
 			return errors.New("на WAN ещё не появился маршрут по умолчанию")
+		}
+		target := cfg("vpn.probeUrl", "https://1.1.1.1")
+		u, err := url.Parse(target)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+			return errors.New("для подтверждения WAN нужен контрольный URL HTTPS")
+		}
+		if result := observeHTTPSPath(qualityTarget{ID: "direct", Iface: j.Interface}, target); result.HTTPStatus == 0 {
+			return errors.New("WAN ещё не проходит контрольную проверку HTTPS")
 		}
 	}
 	j.Phase = "committing"

@@ -63,7 +63,7 @@ class PathObservationTests(unittest.TestCase):
         flow = dict(source="192.0.2.2", destination="198.51.100.1", zone=0,
                     sourcePort=50004, destinationPort=50005, conntrackId=10)
         before = session_path.nft("list", "tables")
-        with mock.patch.object(session_path.time, "sleep"):
+        with mock.patch.object(session_path, "time"):
             for protocol in ("udp", "tcp"):
                 report = session_path.run(dict(flow, protocol=protocol))
                 self.assertEqual(len(report["samples"]), 6)
@@ -110,8 +110,11 @@ class PathObservationTests(unittest.TestCase):
                     "s.sendto(b'x',('10.78.2.2',45000));assert s.recv(16)==b'x'")
             exchange(None)
             flow = next(r for r in snapshot()["rows"] if r["source"]=="10.78.1.2" and r["sourcePort"]==44000)
-            with mock.patch.object(session_path.time,"sleep",side_effect=exchange):
+            # Patch this observer's clock without replacing the process-wide sleep.
+            with mock.patch.object(session_path, "time") as clock:
+                clock.sleep.side_effect = exchange
                 report = session_path.run(flow)
+            self.assertEqual(clock.sleep.call_count, 6)
             for interval in report["samples"]:
                 self.assertEqual({(p["direction"],p["interface"],p["packets"]) for p in interval["paths"]},
                                  {("original","vguplink",1),("reply","vguplink",1)})
