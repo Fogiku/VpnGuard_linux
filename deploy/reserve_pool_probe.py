@@ -206,9 +206,11 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                             if (run.returncode or (not plain and (not before or not after
                                     or after[:2] != before[:2] or after[2] == before[2]))):
                                 return result(False, False, 'Прикладная проба или очередь не подтверждена')
-                            outcome = json.loads(run.stdout)
+                            sample = json.loads(run.stdout)
+                            outcome = sample['outcome']
                             measured = outcome in APPLICATION_OUTCOMES
-                            return dict(result(outcome == 'responding', measured, 'Измерение приложения'), AppOutcome=outcome)
+                            return dict(result(outcome == 'responding', measured, 'Измерение приложения'),
+                                        AppOutcome=outcome, AppSample=sample)
 
                         if matrix:
                             return qualify_matrix(matrix, sample, time.sleep)
@@ -361,23 +363,29 @@ def qualify_matrix(targets, sample, wait):
 
 
 def qualify_application(job, probe, wait):
-    direct, candidate = [], []
+    direct, candidate, direct_samples, candidate_samples = [], [], [], []
+    started = time.monotonic()
+    def paired(passed, measured, detail):
+        return dict(result(passed, measured, detail), Direct=direct, Candidate=candidate,
+                    DirectSamples=direct_samples, CandidateSamples=candidate_samples,
+                    ElapsedMS=int(1000 * (time.monotonic() - started)))
     for path in ('direct', 'candidate', 'candidate', 'candidate', 'direct'):
         if path == 'candidate' and direct in (['responding'], ['tls-certificate']):
             detail = 'Прямой контроль уже отвечает' if direct[0] == 'responding' else 'Прямой контроль: ошибка сертификата'
-            return dict(result(False, True, detail), Direct=direct, Candidate=candidate)
+            return paired(False, True, detail)
         if path == 'candidate' and len(candidate) in (1, 2) and candidate[-1] != 'responding':
-            return dict(result(False, True, 'Кандидат не прошёл прикладную пробу'), Direct=direct, Candidate=candidate)
+            return paired(False, True, 'Кандидат не прошёл прикладную пробу')
         if len(candidate) in (1, 2):
             wait(15)
         trial = probe(dict(job, plain=path == 'direct'))
         if not trial['Measured']:
-            return dict(result(False, False, trial['Detail']), Direct=direct, Candidate=candidate)
+            return paired(False, False, trial['Detail'])
         (direct if path == 'direct' else candidate).append(trial['AppOutcome'])
+        if trial.get('AppSample'):
+            (direct_samples if path == 'direct' else candidate_samples).append(trial['AppSample'])
     blocked = all(value in APPLICATION_FAILURES for value in direct)
     sustained = candidate == ['responding'] * 3
-    return dict(result(blocked and sustained, True, 'Две прямые пробы и три пробы профиля за 30 секунд'),
-                Direct=direct, Candidate=candidate)
+    return paired(blocked and sustained, True, 'Две прямые пробы и три пробы профиля за 30 секунд')
 
 
 def qualify(job, probe=verify):

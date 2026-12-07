@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -317,16 +318,18 @@ func (m *zapret2) maintainPool(current int) {
 }
 
 type isolatedResult struct {
-	QUICUnavailable   bool `json:",omitempty"`
-	RetryEndurance    bool `json:",omitempty"`
-	Passed, Measured  bool
-	Detail            string
-	Focus             string `json:",omitempty"`
-	Rows              [][]string
-	Outcomes          []bool
-	Reasons           []string `json:",omitempty"`
-	CDN, Player       string   `json:",omitempty"`
-	Direct, Candidate []string `json:",omitempty"`
+	QUICUnavailable                 bool `json:",omitempty"`
+	RetryEndurance                  bool `json:",omitempty"`
+	Passed, Measured                bool
+	Detail                          string
+	Focus                           string `json:",omitempty"`
+	Rows                            [][]string
+	Outcomes                        []bool
+	Reasons                         []string `json:",omitempty"`
+	CDN, Player                     string   `json:",omitempty"`
+	Direct, Candidate               []string `json:",omitempty"`
+	DirectSamples, CandidateSamples []applicationProbeSample
+	ElapsedMS                       int64
 }
 
 func isolatedProbe(args string, targets []string, video string, compare bool, baseline ...string) isolatedResult {
@@ -337,6 +340,10 @@ func isolatedProbe(args string, targets []string, video string, compare bool, ba
 	return isolatedJob(args, targets, video, compare, base, "", false, "")
 }
 func isolatedJob(args string, targets []string, video string, compare bool, base, component string, reverse bool, activeArgs string) isolatedResult {
+	return isolatedJobContext(context.Background(), args, targets, video, compare, base, component, reverse, activeArgs)
+}
+
+func isolatedJobContext(ctx context.Context, args string, targets []string, video string, compare bool, base, component string, reverse bool, activeArgs string) isolatedResult {
 	parent, err := os.Readlink("/proc/self/ns/net")
 	exe, exeErr := os.Executable()
 	if err != nil || exeErr != nil {
@@ -369,10 +376,15 @@ func isolatedJob(args string, targets []string, video string, compare bool, base
 			job["activeArgs"] = strings.Fields(activeArgs)
 		}
 	}
-	return runIsolatedReserveJob(job, 14*time.Minute)
+	return runIsolatedReserveJobContext(ctx, job, 14*time.Minute)
 }
 
 func runIsolatedReserveJob(job map[string]any, timeout time.Duration) isolatedResult {
+	return runIsolatedReserveJobContext(context.Background(), job, timeout)
+}
+
+func runIsolatedReserveJobContext(ctx context.Context, job map[string]any, timeout time.Duration) isolatedResult {
+	// A dedicated lab has shared nft tables. Let its worker finish cleanup.
 	command := "ip"
 	cmdArgs := []string{"netns", "exec", "vpnguard-reserve", "unshare", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reservePoolWorker}
 	if _, err := os.Stat("/run/netns/vpnguard-reserve"); os.IsNotExist(err) || job["application"] != nil || job["applications"] != nil {
@@ -381,9 +393,19 @@ func runIsolatedReserveJob(job map[string]any, timeout time.Duration) isolatedRe
 		job["dns"] = cfg("zapret.reserveDNS", "")
 		command = "unshare"
 		cmdArgs = []string{"--mount", "--propagation", "private", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reserveNetworkWorker}
+	} else if ctx.Err() != nil {
+		return isolatedResult{Detail: "Испытание отменено"}
+	} else {
+		ctx = context.WithoutCancel(ctx)
 	}
 	input, _ := json.Marshal(job)
-	out, code := S.Run(timeout, string(input), command, cmdArgs...)
+	var out string
+	var code int
+	if _, ok := S.(realSys); ok {
+		out, _, code = runSystemCommandContext(ctx, timeout, string(input), command, cmdArgs, true)
+	} else {
+		out, code = S.Run(timeout, string(input), command, cmdArgs...)
+	}
 	var result isolatedResult
 	if code != 0 || json.Unmarshal([]byte(out), &result) != nil {
 		return isolatedResult{Detail: "Испытательная сеть, Python или изоляция процессов недоступны"}

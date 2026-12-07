@@ -46,7 +46,7 @@ jobs:
         run: python3 deploy/replay_stage0.py > "$RUNNER_TEMP/stage0.json"
       - name: Measure HTTPS over QUIC and UDP application probes
         run: |
-          go test -count=1 -v -run '^TestApplicationRealHTTP3AndUDPProbes$' . > "$RUNNER_TEMP/application-transport.log"
+          go test -count=1 -v -run '^(TestApplicationRealHTTP3AndUDPProbes|TestRecoveryControlledTCPFailures)$' . > "$RUNNER_TEMP/application-transport.log"
           cat "$RUNNER_TEMP/application-transport.log"
       - uses: actions/upload-artifact@v4
         with:

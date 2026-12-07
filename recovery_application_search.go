@@ -23,15 +23,17 @@ type RecoveryApplicationSearchRequest struct {
 }
 
 type RecoveryApplicationSearchResult struct {
-	Family          string   `json:"family,omitempty"`
-	Strategy        string   `json:"strategy,omitempty"`
-	Outcome         string   `json:"outcome"`
-	Direct          []string `json:"direct,omitempty"`
-	Candidate       []string `json:"candidate,omitempty"`
-	Detail          string   `json:"detail"`
-	Comparable      bool     `json:"comparable,omitempty"`
-	DirectPassed    int      `json:"directPassed"`
-	CandidatePassed int      `json:"candidatePassed"`
+	Family           string                    `json:"family,omitempty"`
+	Strategy         string                    `json:"strategy,omitempty"`
+	Outcome          string                    `json:"outcome"`
+	Direct           []string                  `json:"direct,omitempty"`
+	Candidate        []string                  `json:"candidate,omitempty"`
+	Detail           string                    `json:"detail"`
+	Comparable       bool                      `json:"comparable,omitempty"`
+	DirectPassed     int                       `json:"directPassed"`
+	CandidatePassed  int                       `json:"candidatePassed"`
+	DirectQuality    *applicationSearchQuality `json:"directQuality,omitempty"`
+	CandidateQuality *applicationSearchQuality `json:"candidateQuality,omitempty"`
 }
 
 type RecoveryApplicationSearchAdapter interface {
@@ -39,10 +41,11 @@ type RecoveryApplicationSearchAdapter interface {
 }
 
 type applicationStrategyResult struct {
-	Attempts int   `json:"attempts"`
-	Passed   int   `json:"passed"`
-	Failed   int   `json:"failed,omitempty"`
-	At       int64 `json:"at"`
+	Attempts int                       `json:"attempts"`
+	Passed   int                       `json:"passed"`
+	Failed   int                       `json:"failed,omitempty"`
+	At       int64                     `json:"at"`
+	Quality  *applicationSearchQuality `json:"quality,omitempty"`
 }
 
 type applicationSearchRecord struct {
@@ -65,12 +68,13 @@ type applicationSearchJob struct {
 
 var applicationSearch struct {
 	sync.Mutex
-	history   map[string]applicationSearchRecord
-	inUse     map[string]bool
-	pending   []applicationSearchJob
-	wake      chan struct{}
-	optimizer recoveryOptimizerState
-	running   string
+	history         map[string]applicationSearchRecord
+	inUse           map[string]bool
+	pending         []applicationSearchJob
+	wake            chan struct{}
+	optimizer       recoveryOptimizerState
+	running         string
+	cancelAutomatic context.CancelFunc
 }
 
 func startRecoveryApplicationSearch(ctx context.Context) {
@@ -93,6 +97,7 @@ func startRecoveryApplicationSearch(ctx context.Context) {
 	}
 	wake := applicationSearch.wake
 	applicationSearch.Unlock()
+	go scheduleRecoveryApplicationSearch(ctx)
 	go func() {
 		for {
 			select {
@@ -108,11 +113,17 @@ func startRecoveryApplicationSearch(ctx context.Context) {
 				}
 				index := recoverySearchNext(applicationSearch.pending, time.Now())
 				job := applicationSearch.pending[index]
+				jobCtx, cancel := context.WithCancel(ctx)
+				if job.req.AllowLive {
+					applicationSearch.cancelAutomatic = cancel
+				}
 				applicationSearch.running = job.provider
 				applicationSearch.pending = append(applicationSearch.pending[:index], applicationSearch.pending[index+1:]...)
 				applicationSearch.Unlock()
-				result := executeApplicationSearch(ctx, job)
-				finishApplicationSearch(job, result)
+				result := executeApplicationSearch(jobCtx, job)
+				cancelled := jobCtx.Err() != nil && result.Outcome != "applied"
+				cancel()
+				finishApplicationSearch(job, result, cancelled)
 			}
 		}
 	}()
@@ -129,9 +140,15 @@ func recoverySearchNext(jobs []applicationSearchJob, now time.Time) int {
 	return best
 }
 
-func finishApplicationSearch(job applicationSearchJob, result RecoveryApplicationSearchResult) {
+func finishApplicationSearch(job applicationSearchJob, result RecoveryApplicationSearchResult, cancelled bool) {
 	applicationSearch.Lock()
 	defer applicationSearch.Unlock()
+	applicationSearch.running = ""
+	applicationSearch.cancelAutomatic = nil
+	delete(applicationSearch.inUse, job.key)
+	if cancelled {
+		return
+	}
 	if _, exists := applicationSearch.history[job.key]; !exists && len(applicationSearch.history) >= 192 {
 		oldest := ""
 		for key, existing := range applicationSearch.history {
@@ -145,9 +162,12 @@ func finishApplicationSearch(job applicationSearchJob, result RecoveryApplicatio
 	if err := saveJSON(applicationSearchFile, applicationSearch.history); err != nil {
 		Log("WARN", "Прикладной поиск: %v", err)
 	}
-	applicationSearch.running = ""
 	applicationSearch.optimizer.Completed++
-	delete(applicationSearch.inUse, job.key)
+	if applicationSearch.optimizer.Mode != "" {
+		if err := saveJSON(recoveryOptimizerFile, applicationSearch.optimizer); err != nil {
+			Log("WARN", "Сессия оптимизатора: %v", err)
+		}
+	}
 }
 
 func recoveryApplicationSearchView() map[string]applicationSearchRecord {
@@ -158,12 +178,21 @@ func recoveryApplicationSearchView() map[string]applicationSearchRecord {
 
 // Use only endpoints already scheduled by an enabled routing policy.
 func resolveApplicationSearchPlan(key string) (applicationProbePlan, bool) {
+	for _, plan := range currentApplicationSearchPlans() {
+		if applicationTargetKey(plan.name, plan.primary, plan.reserve, plan.target) == key {
+			return plan, true
+		}
+	}
+	return applicationProbePlan{}, false
+}
+
+func currentApplicationSearchPlans() []applicationProbePlan {
 	rtMu.Lock()
 	model := rt
 	rtMu.Unlock()
 	resources, err := currentRouteResources()
 	if err != nil {
-		return applicationProbePlan{}, false
+		return nil
 	}
 	byOwner := make(map[string]routeResource, len(resources))
 	for _, resource := range resources {
@@ -174,12 +203,7 @@ func resolveApplicationSearchPlan(key string) (applicationProbePlan, bool) {
 	if routingDNS != nil {
 		dns = routingDNS.applicationDNS(now)
 	}
-	for _, plan := range liveApplicationPlans(model, dns, liveApplicationSignals(now), byOwner) {
-		if applicationTargetKey(plan.name, plan.primary, plan.reserve, plan.target) == key {
-			return plan, true
-		}
-	}
-	return applicationProbePlan{}, false
+	return liveApplicationPlans(model, dns, liveApplicationSignals(now), byOwner)
 }
 
 func currentSearchObservation(key string, target RecoveryProbeTarget) (applicationObservation, bool) {
@@ -240,7 +264,9 @@ func enqueueApplicationSearch(provider string, plan applicationProbePlan, row ap
 	now := time.Now()
 	previous := applicationSearch.history[key]
 	retryDelay := 15 * time.Minute
-	if previous.Outcome == "deferred" {
+	if previous.Outcome == "topology-changed" {
+		retryDelay = 45 * time.Second
+	} else if previous.Outcome == "deferred" {
 		retryDelay = 2 * time.Minute
 	} else if previous.Outcome == "exhausted" {
 		retryDelay = 12 * time.Hour
@@ -290,6 +316,28 @@ func queueAutomaticRecoverySearch(plan applicationProbePlan, row applicationObse
 	}
 }
 
+func scheduleRecoveryApplicationSearch(ctx context.Context) {
+	tick := time.NewTicker(20 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			if optimizerView().Mode != "running" {
+				continue
+			}
+			rows := applicationEvidenceView()
+			for _, plan := range currentApplicationSearchPlans() {
+				row := rows[applicationTargetKey(plan.name, plan.primary, plan.reserve, plan.target)]
+				if row.Active && row.StableProbes >= 3 && row.At-row.StableSince >= 30 && recoveryDiagnosisTTL(row, now) {
+					_, _ = enqueueApplicationSearch(plan.primary, plan, row, true)
+				}
+			}
+		}
+	}
+}
+
 func executeApplicationSearch(ctx context.Context, job applicationSearchJob) RecoveryApplicationSearchResult {
 	if ctx.Err() != nil || job.req.AllowLive && !currentOptimizerGeneration(job.generation) || requireNoNetplanChange() != nil || requireNoRelease() != nil {
 		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: "Сетевые изменения или остановка агента"}
@@ -312,6 +360,9 @@ func executeApplicationSearch(ctx context.Context, job applicationSearchJob) Rec
 		return verifyRecoveryIPHypothesis(ctx, plan, observation)
 	}
 	p := findEgress(job.provider)
+	if p == nil || !p.Ready() {
+		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: "Выход сменился или остановлен"}
+	}
 	adapter, ok := recoveryImplementation(p).(RecoveryApplicationSearchAdapter)
 	var result RecoveryApplicationSearchResult
 	var err error
@@ -329,7 +380,7 @@ func executeApplicationSearch(ctx context.Context, job applicationSearchJob) Rec
 func recordApplicationSearch(old applicationSearchRecord, job applicationSearchJob, result RecoveryApplicationSearchResult, now int64) applicationSearchRecord {
 	trials := maps.Clone(old.Trials)
 	measured := result.Outcome == "qualified" || result.Outcome == "applied" ||
-		result.Outcome == "no-improvement" || result.Outcome == "matrix-failed"
+		result.Outcome == "no-improvement" || result.Outcome == "matrix-failed" || result.Outcome == "topology-changed"
 	family := result.Family
 	if family == "" {
 		family = result.Strategy
@@ -354,12 +405,15 @@ func recordApplicationSearch(old applicationSearchRecord, job applicationSearchJ
 			entry.Failed /= 2
 		}
 		entry.Attempts++
-		if result.Outcome == "qualified" || result.Outcome == "applied" {
+		if result.Outcome == "qualified" || result.Outcome == "applied" || result.Outcome == "topology-changed" {
 			entry.Passed++
 		} else {
 			entry.Failed++
 		}
 		entry.At = now
+		if result.CandidateQuality != nil && result.CandidateQuality.Passed >= 2 {
+			entry.Quality = result.CandidateQuality
+		}
 		trials[family] = entry
 	}
 	return applicationSearchRecord{RecoveryApplicationSearchResult: result, Provider: job.provider, FamilyContext: job.req.FamilyContext,

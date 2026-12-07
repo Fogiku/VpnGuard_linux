@@ -72,13 +72,15 @@ func (p ApplicationPolicy) target() (applicationTarget, error) {
 		if !reDomain.MatchString(dnsName(strings.TrimPrefix(u.Path, "/"))) || u.RawQuery != "" || u.ForceQuery {
 			return applicationTarget{}, errors.New("для DNS/UDP укажите dns://резолвер/контрольный-домен")
 		}
-	case "udp-echo", "source-a2s", "stun":
+	case "udp-echo", "source-a2s", "stun", "ntp":
 		scheme = p.Transport
 		port = 0
 		if p.Transport == "source-a2s" {
 			port = 27015
 		} else if p.Transport == "stun" {
 			port = 3478
+		} else if p.Transport == "ntp" {
+			port = 123
 		}
 		if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.ForceQuery {
 			return applicationTarget{}, errors.New("для UDP укажите только имя сервера и порт")
@@ -107,7 +109,7 @@ func safeApplicationIPv4(ip netip.Addr) bool {
 }
 
 func (p ApplicationPolicy) network() string {
-	if p.Transport == "quic" || p.Transport == "dns-udp" || p.Transport == "udp-echo" || p.Transport == "source-a2s" || p.Transport == "stun" {
+	if p.Transport == "quic" || p.Transport == "dns-udp" || p.Transport == "udp-echo" || p.Transport == "source-a2s" || p.Transport == "stun" || p.Transport == "ntp" {
 		return "udp"
 	}
 	return "tcp"
@@ -247,9 +249,13 @@ func probeApplication(ctx context.Context, target applicationTarget, binding dns
 		return probeQUICApplication(ctx, target, binding)
 	case "dns-udp":
 		return probeUDPApplication(ctx, target, binding)
-	case "udp-echo", "source-a2s", "stun":
+	case "udp-echo", "source-a2s", "stun", "ntp":
 		return probeGameUDP(ctx, target, binding)
 	}
+	return probeHTTPSApplication(ctx, target, binding, nil)
+}
+
+func probeHTTPSApplication(ctx context.Context, target applicationTarget, binding dnsEgressBinding, sample *applicationProbeSample) string {
 	dialer, err := dnsUpstreamDialer(binding)
 	if err != nil {
 		return "binding"
@@ -265,16 +271,16 @@ func probeApplication(ctx context.Context, target applicationTarget, binding dns
 		ConnectDone:      func(_, _ string, err error) { tcpConnected.Store(err == nil) },
 		TLSHandshakeDone: func(_ tls.ConnectionState, err error) { tlsConnected.Store(err == nil) },
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target.policy.URL, nil)
+	req, err := applicationProbeRequest(ctx, target, sample)
 	if err != nil {
 		return "request"
 	}
+	started := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		return applicationTCPOutcome(err, tcpConnected.Load(), tlsConnected.Load())
 	}
-	defer resp.Body.Close()
-	return applicationHTTPOutcome(resp.StatusCode)
+	return finishApplicationProbe(resp, started, sample)
 }
 
 func applicationTCPOutcome(err error, tcpConnected, tlsConnected bool) string {

@@ -29,6 +29,12 @@ func probeGameUDP(ctx context.Context, target applicationTarget, binding dnsEgre
 	switch target.policy.Transport {
 	case "source-a2s":
 		request = bytes.Clone(sourceInfoQuery)
+	case "ntp":
+		request = make([]byte, 48)
+		request[0] = 0x23
+		if _, err := rand.Read(request[40:48]); err != nil {
+			return "request"
+		}
 	case "stun":
 		request = make([]byte, 20)
 		binary.BigEndian.PutUint16(request[:2], 1)
@@ -48,6 +54,12 @@ func probeGameUDP(ctx context.Context, target applicationTarget, binding dnsEgre
 		n, err := socket.Read(reply[:])
 		if err != nil {
 			return applicationNetworkOutcome(err)
+		}
+		if target.policy.Transport == "ntp" {
+			if validNTPReply(reply[:n], request) {
+				return "responding"
+			}
+			return "unknown"
 		}
 		if target.policy.Transport == "stun" {
 			if validSTUNBindingReply(reply[:n], request) {
@@ -92,4 +104,14 @@ func validSTUNBindingReply(reply, request []byte) bool {
 		offset += 4 + ((size + 3) &^ 3)
 	}
 	return false
+}
+
+func validNTPReply(reply, request []byte) bool {
+	if len(reply) < 48 || len(request) != 48 {
+		return false
+	}
+	version := reply[0] >> 3 & 7
+	return reply[0]>>6 != 3 && reply[0]&7 == 4 && (version == 3 || version == 4) &&
+		reply[1] > 0 && reply[1] < 16 && bytes.Equal(reply[24:32], request[40:48]) &&
+		binary.BigEndian.Uint64(reply[40:48]) != 0
 }

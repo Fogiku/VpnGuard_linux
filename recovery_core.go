@@ -103,6 +103,10 @@ func recoveryIdentity(p EgressProvider) string {
 }
 
 func (p recoveryProbePath) measure(ctx context.Context, target applicationTarget, previous *RecoveryProof, now time.Time) (RecoveryProof, bool) {
+	return p.measureSample(ctx, target, previous, now, nil)
+}
+
+func (p recoveryProbePath) measureSample(ctx context.Context, target applicationTarget, previous *RecoveryProof, now time.Time, sample *applicationProbeSample) (RecoveryProof, bool) {
 	if p.adapter != nil {
 		proof, ok := p.adapter.MeasureRecovery(ctx, recoveryTarget(target), recoveryBinding(p.binding), now)
 		measuredAt := time.Now().Unix()
@@ -113,7 +117,13 @@ func (p recoveryProbePath) measure(ctx context.Context, target applicationTarget
 		return proof, true
 	}
 	strategy := recoveryIdentity(p.provider)
-	cause := probeApplication(ctx, target, p.binding)
+	var cause string
+	if sample == nil {
+		cause = probeApplication(ctx, target, p.binding)
+	} else {
+		*sample = measureApplicationQuality(ctx, target, p.binding)
+		cause = sample.Outcome
+	}
 	observed := time.Now()
 	if strategy != recoveryIdentity(p.provider) || ctx.Err() != nil {
 		return RecoveryProof{}, false
@@ -198,7 +208,7 @@ func recoveryBindingDescription(p EgressProvider) string {
 	}
 	if adapter, ok := recoveryImplementation(p).(RecoveryProbeAdapter); ok {
 		var transports []string
-		for _, kind := range []string{"https", "quic", "dns-udp", "udp-echo", "source-a2s", "stun"} {
+		for _, kind := range []string{"https", "quic", "dns-udp", "udp-echo", "source-a2s", "stun", "ntp"} {
 			if adapter.SupportsRecoveryProbe(kind) {
 				transports = append(transports, kind)
 			}
@@ -211,5 +221,5 @@ func recoveryBindingDescription(p EgressProvider) string {
 	if exit.TCPOnly {
 		return "https"
 	}
-	return "https, quic, dns-udp, udp-echo, source-a2s, stun"
+	return "https, quic, dns-udp, udp-echo, source-a2s, stun, ntp"
 }

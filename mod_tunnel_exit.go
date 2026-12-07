@@ -51,6 +51,9 @@ func (m *tunnelExit) Name() string {
 	if m.transport == "openconnect" {
 		return "OpenConnect · " + m.iface
 	}
+	if m.transport == "sstp" {
+		return "SSTP · " + m.iface
+	}
 	if m.transport == "vti" {
 		return "IPsec VTI · " + m.iface
 	}
@@ -100,6 +103,12 @@ func (m *tunnelExit) Tick() {
 		}
 		if code != 0 || json.Unmarshal([]byte(output), &links) != nil || len(links) != 1 || links[0].Info.Kind != m.transport {
 			m.setSt(2, false, "Нет интерфейса "+strings.ToUpper(m.transport), "Проверьте конфигурацию IPsec")
+			return
+		}
+	} else if m.transport == "sstp" {
+		raw, err := S.ReadFile("/sys/class/net/" + m.iface + "/type")
+		if err != nil || strings.TrimSpace(raw) != "512" { // Linux ARPHRD_PPP.
+			m.setSt(2, false, "Нет PPP-интерфейса", "Проверьте службу SSTP")
 			return
 		}
 	} else if m.olcRTC || m.externalTUN || m.transport == "openvpn" || m.transport == "openconnect" {
@@ -163,6 +172,7 @@ func extraTransportSettings() []transportList {
 	return []transportList{{"vpn.extraAmneziaWG", cfg("vpn.extraAmneziaWG", ""), "awg"}, {"vpn.externalXFRM", cfg("vpn.externalXFRM", ""), "xfrm"},
 		{"vpn.externalOpenVPN", cfg("vpn.externalOpenVPN", ""), "openvpn"},
 		{"vpn.externalOpenConnect", cfg("vpn.externalOpenConnect", ""), "openconnect"},
+		{"vpn.externalSSTP", cfg("vpn.externalSSTP", ""), "sstp"},
 		{"vpn.externalVTI", cfg("vpn.externalVTI", ""), "vti"}}
 }
 
@@ -200,6 +210,9 @@ func (m *tunnelExit) DescribeEgress() EgressDescriptor {
 	}
 	if m.transport == "openconnect" {
 		return EgressDescriptor{"openconnect", []string{"openconnect", "iproute2"}}
+	}
+	if m.transport == "sstp" {
+		return EgressDescriptor{"sstp", []string{"sstp-client", "iproute2"}}
 	}
 	if m.transport == "vti" {
 		return EgressDescriptor{"ipsec-vti", []string{"iproute2", "nftables"}}

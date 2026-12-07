@@ -47,6 +47,10 @@ func probeQUICApplication(ctx context.Context, target applicationTarget, binding
 }
 
 func probeHTTP3(ctx context.Context, target applicationTarget, binding dnsEgressBinding, tlsConfig *tls.Config) string {
+	return probeHTTP3Sample(ctx, target, binding, tlsConfig, nil)
+}
+
+func probeHTTP3Sample(ctx context.Context, target applicationTarget, binding dnsEgressBinding, tlsConfig *tls.Config, sample *applicationProbeSample) string {
 	dialer, err := dnsUpstreamDialer(binding)
 	if err != nil {
 		return "binding"
@@ -66,17 +70,17 @@ func probeHTTP3(ctx context.Context, target applicationTarget, binding dnsEgress
 			return udp.Dial(ctx, net.UDPAddrFromAddrPort(target.addr), tlsCfg, cfg)
 		}}
 	defer transport.Close()
-	request, err := http.NewRequestWithContext(ctx, http.MethodHead, target.policy.URL, nil)
+	request, err := applicationProbeRequest(ctx, target, sample)
 	if err != nil {
 		return "request"
 	}
 	// RoundTrip uses HTTP/3 only and does not follow redirects or retry via TCP.
+	started := time.Now()
 	reply, err := transport.RoundTrip(request)
 	if err != nil {
 		return applicationNetworkOutcome(err)
 	}
-	defer reply.Body.Close()
-	return applicationHTTPOutcome(reply.StatusCode)
+	return finishApplicationProbe(reply, started, sample)
 }
 
 func probeUDPApplication(ctx context.Context, target applicationTarget, binding dnsEgressBinding) string {

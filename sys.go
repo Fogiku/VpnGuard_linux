@@ -54,9 +54,14 @@ func (w *commandWarnings) Write(p []byte) (int, error) {
 }
 
 func runSystemCommand(timeout time.Duration, stdin, name string, args []string, jsonOutput bool) (string, string, int) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	return runSystemCommandContext(context.Background(), timeout, stdin, name, args, jsonOutput)
+}
+
+func runSystemCommandContext(parent context.Context, timeout time.Duration, stdin, name string, args []string, jsonOutput bool) (string, string, int) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	c := exec.CommandContext(ctx, name, args...)
+	c.WaitDelay = 2 * time.Second
 	var out bytes.Buffer
 	var warnings commandWarnings
 	c.Stdout, c.Stderr = &out, &out

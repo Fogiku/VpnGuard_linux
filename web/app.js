@@ -960,7 +960,7 @@ function egressTable(exits, title, checked = false) {
 let egressScan, egressScanPending = false, egressScanError = '';
 function instanceControlsHtml(exits) {
   if (!S.routes.configuration) return '';
-  const instances = exits.filter(e => ['wg-out-','awg-out-','olcrtc-out-','tun-out-','xfrm-out-','openvpn-out-'].some(prefix => e.id.startsWith(prefix)));
+  const instances = exits.filter(e => ['wg-out-','awg-out-','olcrtc-out-','tun-out-','xfrm-out-','openvpn-out-','openconnect-out-','vti-out-','sstp-out-'].some(prefix => e.id.startsWith(prefix)));
   if (!instances.length) return '';
   return `<div class="card"><div class="sec">Экземпляры в маршрутизации</div><table><tr><th>Выход</th><th>Политика</th><th>Действие</th></tr>
     ${instances.map(e => `<tr><td>${esc(e.name)}</td><td>${e.disabled ? 'Исключён' : 'Разрешён'}</td><td><button type="button" data-instance="${esc(e.id)}" data-disable="${!e.disabled}">${e.disabled ? 'Вернуть' : 'Исключить'}</button></td></tr>`).join('')}</table></div>`;
@@ -999,7 +999,7 @@ function pEgress() {
 function pAddEgress() {
   const choices = [
     ['wg-client','vpn.extraWireGuard'], ['awg','vpn.extraAmneziaWG'], ['','vpn.externalTUN'], ['','vpn.externalXFRM'],
-    ['openvpn','vpn.externalOpenVPN'], ['openconnect','vpn.externalOpenConnect'], ['','vpn.externalVTI'], ['olc','vpn.olcRTC']
+    ['openvpn','vpn.externalOpenVPN'], ['openconnect','vpn.externalOpenConnect'], ['sstp','vpn.externalSSTP'], ['','vpn.externalVTI'], ['olc','vpn.olcRTC']
   ];
   const links = [['awg','Профили AmneziaWG Client'],['meduza','MeduzaVPN'],['olc','olcRTC']]
     .filter(([id]) => featureVisible(id)).map(([id,title]) => moduleLink(id,title)).join('');
@@ -1034,12 +1034,20 @@ function applicationProfileHistory(profiles) {
     rows:(profiles || []).map(p => [p.host,p.address,p.transport,p.strategy.slice(0,12),displayDate(p.checked * 1000),
       displayDate(p.expires * 1000),p.failures])});
 }
+function recoveryQuality(q) {
+  if (!q) return '—';
+  const measurements = [`${q.passed}/${q.samples}`];
+  if (q.medianMs) measurements.push(`${q.medianMs} мс (разброс ${q.spreadMs || 0} мс)`);
+  if (q.medianBps) measurements.push(`${(q.medianBps / 1e6).toFixed(2)} Мбит/с`);
+  return measurements.join(' · ');
+}
 function applicationRecoveryHistory(history) {
   return blockHtml({title:'Испытания приложений', empty:'Прикладных испытаний пока нет.',
-    cols:['Выход','Транспорт','Напрямую','Кандидат','Успешные пробы','Итог','Когда'],
+    cols:['Выход','Транспорт','Напрямую','Кандидат','Замер напрямую','Замер кандидата','Итог','Когда'],
     rows:Object.values(history || {}).sort((a,b) => b.at - a.at).map(item =>
       [exitLabel(item.provider),item.transport,(item.direct || []).join(' / ') || '—',(item.candidate || []).join(' / ') || '—',
-        item.comparable ? `${item.directPassed}/2 → ${item.candidatePassed}/3` : '—',item.detail,displayDate(item.at * 1000)])});
+        item.directQuality ? recoveryQuality(item.directQuality) : (item.comparable ? `${item.directPassed}/2` : '—'),
+        item.candidateQuality ? recoveryQuality(item.candidateQuality) : (item.comparable ? `${item.candidatePassed}/3` : '—'),item.detail,displayDate(item.at * 1000)])});
 }
 
 function pProblemTraffic() {
@@ -1054,7 +1062,7 @@ function pProblemTraffic() {
     inconclusive:'Причина не определена','invalid-certificate':'Сертификат не прошёл проверку',
     'tcp-reset-on-path':'TCP-сброс','tls-timeout':'Тайм-аут TLS','udp-path-selective':'Избирательно недоступен UDP','dns-discrepancy' :'Расхождение DNS','tls-name-selective':'Различаются TLS-имена на том же IP и порту',
     'ip-path-suspected':'Подозрение на IP-фильтрацию или отказ маршрута','tcp-path-selective':'Сбой на этапе TCP',
-    'quic-path-selective':'Избирательно недоступен QUIC','tls-path-selective':'Сбой TLS','application-timeout':'Тайм-аут приложения'};
+    'quic-failed-tcp-responded':'QUIC недоступен, HTTPS на том же адресе отвечает','quic-path-selective':'Избирательно недоступен QUIC','tls-path-selective':'Сбой TLS','application-timeout':'Тайм-аут приложения'};
   const observations = Object.entries(S.applicationEvidence || {}).sort((a,b) => b[1].at - a[1].at);
   const registry = blockHtml({title:'Реестр проблемного трафика', empty:'Нет сохранённых парных проб.',
     cols:['Политика и выходы','Транспорт','Вывод','Основной','Резерв','Стабильные пробы','Когда'],
@@ -1089,7 +1097,7 @@ function pProblemTraffic() {
     const draft = RT(R);
     modal(`<form id="application-policies"><label for="application-json">Прикладные политики JSON</label>
       <textarea id="application-json" rows="12" spellcheck="false" required>${esc(JSON.stringify(draft.applications || {}, null, 2))}</textarea>
-      <p>Укажите ID и <code>url</code>. Пустое поле <code>ipv4</code> включает адреса из DNS-ответов клиентам. Поле <code>transport</code> принимает <code>https</code>, <code>quic</code>, <code>dns-udp</code>, <code>udp-echo</code>, <code>source-a2s</code> или <code>stun</code>. В правилах используйте отдельное условие <code>app:ID</code>.</p>
+      <p>Укажите ID и <code>url</code>. Пустое поле <code>ipv4</code> включает адреса из DNS-ответов клиентам. Поле <code>transport</code> принимает <code>https</code>, <code>quic</code>, <code>dns-udp</code>, <code>udp-echo</code>, <code>source-a2s</code>, <code>stun</code> или <code>ntp</code>. В правилах используйте отдельное условие <code>app:ID</code>.</p>
       <button class="p" type="submit">Сохранить</button></form>`);
     $('application-policies').onsubmit = async ev => {
       ev.preventDefault();

@@ -34,5 +34,5 @@ func runIsolatedApplicationProbe(input io.Reader, output io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	return json.NewEncoder(output).Encode(probeApplication(ctx, target, dnsEgressBinding{}))
+	return json.NewEncoder(output).Encode(measureApplicationQuality(ctx, target, dnsEgressBinding{}))
 }

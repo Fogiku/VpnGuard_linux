@@ -33,6 +33,18 @@ func diagnoseRecoveryApplication(row applicationObservation, observed map[string
 		return "dns-discrepancy"
 	}
 	endpoint, _ := netip.ParseAddrPort(row.Endpoint)
+	if endpoint.IsValid() && row.Transport == "quic" &&
+		(row.Cause == "timeout" || row.Cause == "connect" || row.Cause == "tls") && row.PrimaryProof != nil {
+		for _, other := range observed {
+			if other.Transport == "https" && other.Cause == "responding" && other.Endpoint == row.Endpoint &&
+				other.Host == row.Host && other.Primary == row.Primary && other.PrimaryPath == row.PrimaryPath &&
+				other.At >= row.At-60 && other.At <= row.At && other.PrimaryProof != nil &&
+				other.PrimaryProof.ExpiresAt > row.At && other.PrimaryProof.Epoch == row.PrimaryProof.Epoch &&
+				other.PrimaryProof.Strategy == row.PrimaryProof.Strategy {
+				return "quic-failed-tcp-responded"
+			}
+		}
+	}
 	if endpoint.IsValid() && row.Transport == "https" && (row.Cause == "tls" || row.Cause == "tls-timeout" || row.Cause == "tcp-reset" || tcpReachabilityFailure(row.Cause)) {
 		otherPortFails, sameIPResponds := false, false
 		for _, other := range observed {
@@ -69,7 +81,7 @@ func diagnoseRecoveryApplication(row applicationObservation, observed map[string
 		return "tls-timeout"
 	case row.Cause == "tcp-reset":
 		return "tcp-reset-on-path"
-	case (row.Transport == "udp-echo" || row.Transport == "source-a2s" || row.Transport == "stun") && (row.Cause == "connect" || row.Cause == "timeout"):
+	case (row.Transport == "udp-echo" || row.Transport == "source-a2s" || row.Transport == "stun" || row.Transport == "ntp") && (row.Cause == "connect" || row.Cause == "timeout"):
 		return "udp-path-selective"
 	case row.Cause == "timeout" || row.Cause == "response-timeout":
 		return "application-timeout"

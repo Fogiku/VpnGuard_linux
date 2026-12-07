@@ -39,6 +39,7 @@ func selectApplicationCandidate(req RecoveryApplicationSearchRequest, saved []zS
 	activeTokens, _ := scopedZapretTokens(req.Target, active)
 	seen := map[string]bool{}
 	var best zStrategy
+	var bestQuality *applicationSearchQuality
 	highest := -1.0
 	for _, candidate := range candidates {
 		tokens, err := scopedZapretTokens(req.Target, candidate.Args)
@@ -66,8 +67,8 @@ func selectApplicationCandidate(req RecoveryApplicationSearchRequest, saved []zS
 		// starting probability. Separate IPs influence rank only.
 		score := (2.0 + 2*float64(entry.Passed) + float64(cross.Passed)) /
 			(4.0 + 2*float64(entry.Attempts) + float64(cross.Attempts))
-		if score > highest {
-			best, highest = candidate, score
+		if score > highest || score == highest && betterApplicationQuality(entry.Quality, bestQuality) {
+			best, highest, bestQuality = candidate, score, entry.Quality
 		}
 	}
 	return best, highest >= 0
@@ -103,4 +104,16 @@ func appProfileTargets(profiles []zapretApplicationProfile) []RecoveryProbeTarge
 		targets = append(targets, p.Target)
 	}
 	return targets
+}
+
+// Availability is compared before quality. Compare measurements only within
+// the same application context and only where both variants have data.
+func betterApplicationQuality(a, b *applicationSearchQuality) bool {
+	if a == nil || b == nil || a.Passed < 2 || b.Passed < 2 || a.MedianMS == 0 || b.MedianMS == 0 {
+		return false
+	}
+	if a.MedianMS+a.SpreadMS != b.MedianMS+b.SpreadMS {
+		return a.MedianMS+a.SpreadMS < b.MedianMS+b.SpreadMS
+	}
+	return a.MedianBPS > 0 && b.MedianBPS > 0 && a.MedianBPS > b.MedianBPS
 }

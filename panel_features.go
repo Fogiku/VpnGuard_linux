@@ -29,6 +29,6 @@ func panelFeatures() map[string]panelFeature {
 		"flows":         {cfgBool("flows.enabled", false), true},
 		"remote":        {remoteOn(), true}, "remote-api": {remoteOn(), true},
 		"wg": {true, tool("wg")}, "wg-client": {true, tool("wg")},
-		"openvpn": {true, tool("openvpn")}, "openconnect": {true, tool("openconnect")},
+		"openvpn": {true, tool("openvpn")}, "openconnect": {true, tool("openconnect")}, "sstp": {true, tool("sstpc")},
 	}
 }
