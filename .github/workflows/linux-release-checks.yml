@@ -131,9 +131,8 @@ jobs:
           fi
           detail=$(tail -n 35 "$RUNNER_TEMP/recovery-nfqws2.log")
           detail=${detail//%/%25}
-          detail=${detail//$'
-'/%0A}
-          detail=${detail//$''/%0D}
+          detail=${detail//$'\n'/%0A}
+          detail=${detail//$'\r'/%0D}
           echo "::error::$detail"
           exit 1
       - name: Profile WireGuard and nDPI routing throughput on isolated paths
