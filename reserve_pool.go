@@ -119,12 +119,13 @@ func (m *zapret2) maintainPool(current int) {
 	if !fresh && now.Before(m.poolNext) {
 		return
 	}
-	if !fresh && !slices.ContainsFunc(m.strat, func(s zStrategy) bool {
+	if !m.poolAdaptive && !fresh && !slices.ContainsFunc(m.strat, func(s zStrategy) bool {
 		return s.FailureSince != 0 && s.Args != m.strat[current].Args && eligiblePoolArgs(s.Args)
 	}) && len(m.poolSlots(current, now)) == reservePoolTarget && len(m.poolSlots(current, now.Add(time.Hour))) == reservePoolTarget {
 		m.poolStatus = "Три резерва подтверждены"
 		return
 	}
+	m.poolAdaptive = false
 	m.poolNext = now.Add(10 * time.Minute)
 	activeArgs := m.strat[current].Args
 	activeName := m.strat[current].Name

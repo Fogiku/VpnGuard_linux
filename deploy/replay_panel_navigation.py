@@ -180,10 +180,11 @@ def replay(binary, executable):
 
                     visit("Проблемный трафик")
                     content.get_by_role("button", name="Изменить прикладные политики").click()
-                    initial_policy = {"office": {"url": "https://office.example/", "ipv4": "192.0.2.77"}}
+                    initial_policy = {"office": {"url": "https://office.example/", "transport": "quic"}}
                     page.locator("#mbody").get_by_label("Прикладные политики JSON").fill(json.dumps(initial_policy))
                     page.locator("#mbody").get_by_role("button", name="Сохранить").click()
                     expect(content.get_by_text("https://office.example/", exact=True)).to_be_visible()
+                    expect(content.get_by_text("По DNS клиента", exact=True)).to_be_visible()
                     expect(content.get_by_text("Реестр проблемного трафика", exact=True)).to_be_visible()
 
                     visit("Поиск стратегий")
@@ -234,6 +235,9 @@ def replay(binary, executable):
                     remote_token = json.loads((root / "config.json").read_text())["remote.token"]
                     response = context.request.get(f"{url}/v1/diagnostics/egress", headers={"X-Token": remote_token})
                     assert response.ok and response.json()["schemaVersion"] == 1
+                    summary = context.request.get(f"{url}/v1/diagnostics/applications", headers={"X-Token": remote_token})
+                    assert summary.ok and summary.json()["schemaVersion"] == 1
+                    assert "office.example" not in summary.text()
                     assert not errors, errors
                     browser.close()
             finally:

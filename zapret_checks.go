@@ -157,6 +157,11 @@ func reportTarget(target string, index int) string {
 }
 
 func (m *zapret2) checkTarget(address, target string) ([]string, string, bool) {
+	row, detail, ok, _ := m.checkTargetDetails(address, target)
+	return row, detail, ok
+}
+
+func (m *zapret2) checkTargetDetails(address, target string) ([]string, string, bool, zapretPathProof) {
 	label, url := target, target
 	speed := target == "ytspeed"
 	if speed {
@@ -172,7 +177,7 @@ func (m *zapret2) checkTarget(address, target string) ([]string, string, bool) {
 		}
 	}
 	if url == "" {
-		return []string{label, "не проверено", "Не удалось определить адрес напрямую через zapret2"}, "не проверено · не удалось определить адрес цели", false
+		return []string{label, "не проверено", "Не удалось определить адрес напрямую через zapret2"}, "не проверено · не удалось определить адрес цели", false, zapretPathProof{}
 	}
 	args := zCurlArgs(address)
 	if speed {
@@ -180,7 +185,7 @@ func (m *zapret2) checkTarget(address, target string) ([]string, string, bool) {
 	} else {
 		args = append(args, "-I")
 	}
-	args = append(args, "-o", "/dev/null", "-w", "%{http_code} %{size_download} %{time_total} %{time_connect} %{time_appconnect}", url)
+	args = append(args, "-o", "/dev/null", "-w", "%{http_code} %{size_download} %{time_total} %{time_connect} %{time_appconnect} %{remote_ip}", url)
 	out, code := S.Run(22*time.Second, "", "curl", args...)
 	r := parseZProbe(out, code, speed)
 	if target == "ytvideo" {
@@ -190,5 +195,9 @@ func (m *zapret2) checkTarget(address, target string) ([]string, string, bool) {
 	if r.OK {
 		state = "проходит"
 	}
-	return []string{label, state, r.Detail + " · " + url}, state + " · " + r.Detail, r.OK
+	proof := zapretPathProof{}
+	if !speed {
+		proof = makeZapretPathProof(url, out, code, time.Now())
+	}
+	return []string{label, state, r.Detail + " · " + url}, state + " · " + r.Detail, r.OK, proof
 }

@@ -57,6 +57,7 @@ type zapret2 struct {
 	poolSetupBusy         bool
 	poolSetupStatus       string
 	poolBusy              bool
+	poolAdaptive          bool
 	poolStatus            string
 	poolNext              time.Time
 	probeMu               sync.Mutex
@@ -144,6 +145,7 @@ func zapretWait(delay time.Duration) {
 }
 
 func (m *zapret2) apply(i int) bool {
+	clearZapretPathProofs()
 	m.running, m.startErr = "", ""
 	m.checkedAt = time.Time{}
 	if err := S.WriteFile(zArgs, m.strat[i].Args+"\n", 0o644); err != nil {
@@ -306,6 +308,7 @@ func (m *zapret2) check() (result siteCheck) {
 	rows = make([][]string, len(targets))
 	report := make([]string, len(targets))
 	passed := make([]bool, len(targets))
+	proofs := make([]zapretPathProof, len(targets))
 	var probes sync.WaitGroup
 	slots := make(chan struct{}, 3)
 	for i, target := range targets {
@@ -318,7 +321,7 @@ func (m *zapret2) check() (result siteCheck) {
 				return
 			}
 			var detail string
-			rows[i], detail, passed[i] = m.checkTarget(address, target)
+			rows[i], detail, passed[i], proofs[i] = m.checkTargetDetails(address, target)
 			report[i] = reportTarget(target, i) + " | " + detail
 			m.mu.Lock()
 			p := m.progress["sites"]
@@ -333,6 +336,9 @@ func (m *zapret2) check() (result siteCheck) {
 		return
 	}
 	result.report = report
+	if !Sim && cfgBool("zapret.enabled", true) && active(zUnit) {
+		publishZapretPathProofs(wanIface(), proofs)
+	}
 	result.results = make(map[string]bool, len(targets))
 	for i, ok := range passed {
 		result.results[targets[i]] = ok
@@ -485,6 +491,7 @@ func (m *zapret2) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
 	if cfg("zapret.enabled", "true") != "true" {
+		clearZapretPathProofs()
 		if active(zUnit) {
 			if err := stopManagedUnit(zUnit); err != nil {
 				m.setSt(2, false, "Не остановлена", err.Error())
@@ -530,8 +537,13 @@ func (m *zapret2) Tick() {
 		m.startComparison(request)
 		return
 	}
+	if zapretAdaptiveRecovery.Swap(false) && allow("zapret.adaptive.pool", 1, 5*time.Minute) {
+		m.poolNext = time.Time{}
+		m.poolAdaptive = true
+	}
 	m.maintainPool(m.index(m.running))
-	if !m.checkedAt.IsZero() && time.Since(m.checkedAt) < time.Duration(max(1, cfgInt("zapret.healthCheckMin", 10)))*time.Minute && m.Status().State != "" {
+	requested := zapretAdaptiveCheck.Swap(false) && allow("zapret.adaptive.check", 1, 90*time.Second)
+	if !requested && !m.checkedAt.IsZero() && time.Since(m.checkedAt) < time.Duration(max(1, cfgInt("zapret.healthCheckMin", 10)))*time.Minute && m.Status().State != "" {
 		return
 	}
 	check := m.check()
@@ -691,6 +703,7 @@ func (m *zapret2) setLocked(k, v string) error {
 			if err := stopManagedUnit(zUnit); err != nil {
 				return err
 			}
+			clearZapretPathProofs()
 			if err := setConfigValues(map[string]string{k: v, "zapret.compareRequest": ""}); err != nil {
 				return err
 			}

@@ -51,6 +51,11 @@ func dpiRoutingEnabled() bool {
 func configuredDPIRules() bool {
 	rtMu.Lock()
 	defer rtMu.Unlock()
+	for _, app := range rt.Applications {
+		if app.DPI != "" {
+			return true
+		}
+	}
 	for _, profile := range rt.Profiles {
 		for _, rule := range profile.Rules {
 			if _, ok, _ := dpiRuleLabel(rule); ok {

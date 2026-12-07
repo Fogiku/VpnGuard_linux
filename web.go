@@ -266,6 +266,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	if page == "problem-traffic" {
 		out["pathDiagnostics"] = recentPathDiagnostics(now.Unix())
 		out["applicationEvidence"] = applicationEvidenceView()
+		out["applicationSummary"] = summarizeApplications(now)
 	}
 	if page == "modules" {
 		out["lifecycle"] = lifecycleOverview()

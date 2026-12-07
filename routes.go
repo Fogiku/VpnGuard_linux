@@ -235,16 +235,21 @@ func validateRoutes(r *Routes) error {
 	if len(r.Applications) > 16 {
 		return errors.New("допустимо до 16 прикладных политик")
 	}
-	endpoints := make(map[netip.AddrPort]string)
+	endpoints := make(map[string]string)
 	for name, policy := range r.Applications {
 		target, err := policy.target()
 		if !egressIDPattern.MatchString(name) || err != nil {
 			return fmt.Errorf("некорректная прикладная политика %q: %v", name, err)
 		}
-		if other := endpoints[target.addr]; other != "" {
-			return fmt.Errorf("приложения %s и %s используют один IPv4 и порт", other, name)
+		host := target.host
+		if target.addr.IsValid() {
+			host = target.addr.Addr().String()
 		}
-		endpoints[target.addr] = name
+		key := fmt.Sprintf("%s/%d/%s", host, target.addr.Port(), policy.network())
+		if other := endpoints[key]; other != "" {
+			return fmt.Errorf("приложения %s и %s используют один адрес, порт и транспорт", other, name)
+		}
+		endpoints[key] = name
 	}
 	names := map[string]bool{}
 	ids := map[string]bool{}
@@ -441,6 +446,8 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	problem, problemExit, problemSample := controller.globalHTTPSReserve()
 	udpController := controller
 	dpiEnabled := dpiRoutingEnabled()
+	autoApps := globalApplicationDiscovery(model.Global)
+	hasApps := len(model.Applications) != 0 || autoApps
 	var dpiOwners map[string]string
 	if dpiEnabled {
 		dpiOwners = make(map[string]string, len(clients))
@@ -449,6 +456,8 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 				dpiOwners[c.IP] = c.Pub
 			}
 		}
+	}
+	if dpiEnabled || hasApps {
 		udpController.available = maps.Clone(available)
 		for _, exit := range exits {
 			if exit.config != nil && exit.config.TCPOnly {
@@ -461,9 +470,17 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	}
 	var evidence map[string]applicationObservation
 	var appDecisions map[string][]applicationMatch
-	if len(model.Applications) != 0 {
+	var appDNS map[applicationDNSKey]applicationDNSProof
+	var autoMatches []applicationMatch
+	if hasApps {
 		evidence = applicationEvidenceView()
 		appDecisions = make(map[string][]applicationMatch)
+		if routingDNS != nil && cfgBool("dns.enabled", true) {
+			appDNS = routingDNS.applicationDNS(controller.now)
+			if autoApps {
+				autoMatches = automaticApplicationMatches(controller, udpController, byOwner, evidence, appDNS, liveApplicationSignals(controller.now))
+			}
+		}
 	}
 	appGeo := make(map[string]map[string]geoProof)
 	var appNames, appCountries []string
@@ -483,9 +500,6 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 				appCountries = append(appCountries, policy.Country)
 			}
 		}
-	}
-	if routingDNS != nil {
-		routingDNS.watchApplications(model.Applications)
 	}
 	var sets, lines []string
 	type ruleMatch struct {
@@ -517,7 +531,24 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			return fmt.Sprintf("counter meta mark set 0x%x %sreturn comment %q", value, pin, safeRuleTag(tag))
 		}
 		mk := markRule(exitMark)
+		emitApplicationMatch := func(d applicationMatch) {
+			value := byOwner[d.exit].Mark
+			if value == 0 {
+				value = byOwner["block"].Mark
+			}
+			state := ""
+			if pinFlows {
+				state = " ct state new"
+			}
+			lines = append(lines, fmt.Sprintf("    %s%s ip saddr %s ip daddr %s %s dport %d meta time < %q %s",
+				src, state, d.client, d.addr.Addr(), d.protocol, d.addr.Port(), d.until.Local().Format(time.DateTime), markRule(int(value))))
+		}
 		if r.Last {
+			if r.Exit == globalEgressID {
+				for _, d := range autoMatches {
+					emitApplicationMatch(d)
+				}
+			}
 			if r.Exit == globalEgressID && problem.IsValid() {
 				lines = append(lines, fmt.Sprintf("    %s ct state new ip daddr %s tcp dport %d meta time < %q %s",
 					src, problem.Addr(), problem.Port(), pathDiagnosticExpiry(problemSample), markRule(int(byOwner[problemExit].Mark))))
@@ -534,17 +565,24 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 				exit := controller.chooseApplicationCountry(r.Exit, country, model.Policy[r.Exit], appGeo[country])
 				mk = markRule(int(byOwner[exit].Mark))
 			}
+			appController := controller
+			if target.policy.network() == "udp" {
+				appController = udpController
+				exit, _, _ := appController.choose(r.Exit, model.Policy[r.Exit])
+				mk = markRule(int(byOwner[exit].Mark))
+			}
 			key := name + "/" + r.Exit
 			decisions, found := appDecisions[key]
 			if !found {
-				decisions = controller.applicationMatches(name, target, r.Exit, model.Policy[r.Exit], byOwner, dpiOwners, evidence)
+				decisions = applicationRouteMatches(appController, name, target, r.Exit, model.Policy[r.Exit], byOwner, dpiOwners, evidence, appDNS)
 				appDecisions[key] = decisions
 			}
 			for _, d := range decisions {
-				lines = append(lines, fmt.Sprintf("    %s ct state new ip saddr %s ip daddr %s tcp dport %d meta time < %q %s",
-					src, d.client, target.addr.Addr(), target.addr.Port(), d.until.Local().Format(time.DateTime), markRule(int(byOwner[d.exit].Mark))))
+				emitApplicationMatch(d)
 			}
-			lines = append(lines, fmt.Sprintf("    %s ip daddr %s tcp dport %d %s", src, target.addr.Addr(), target.addr.Port(), mk))
+			if target.addr.IsValid() {
+				lines = append(lines, fmt.Sprintf("    %s ip daddr %s %s dport %d %s", src, target.addr.Addr(), target.policy.network(), target.addr.Port(), mk))
+			}
 			return
 		}
 		if label, dpi, err := dpiRuleLabel(r); dpi {
@@ -824,6 +862,12 @@ func applyRoutes(reason string, keepLast bool) error {
 func applyLocked(reason string) error {
 	if routesStarting.Load() {
 		return errors.New("ожидается начальная проверка всех модулей; действующие маршруты сохранены")
+	}
+	if routingDNS != nil {
+		rtMu.Lock()
+		applications, autoApps := rt.Applications, globalApplicationDiscovery(rt.Global)
+		rtMu.Unlock()
+		routingDNS.watchApplications(applications, autoApps)
 	}
 	reg, err := resolveRouteRegistry(false)
 	if err != nil {

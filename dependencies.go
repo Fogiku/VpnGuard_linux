@@ -82,6 +82,7 @@ var runtimeComponents = []runtimeComponent{
 	{"conntrack", "conntrack", true, "system"},
 	{"iputils-ping", "ping", true, "system"},
 	{"wireguard-tools", "wg", true, "system"},
+	{"openvpn", "openvpn", true, "system"},
 	{"amneziawg-tools", "awg", true, "system"},
 	{"meduzavpn", "meduzavpn", true, "provider"},
 	{"nfqws2", "/opt/zapret2/nfq2/nfqws2", false, "provider"},

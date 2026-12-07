@@ -27,6 +27,7 @@ type dnsEngine struct {
 	mu                sync.Mutex
 	entries           map[string]dnsEntry
 	applicationNames  map[string]bool
+	autoApplications  bool
 	tracked           map[string]time.Time
 	retry             map[string]time.Time
 	now               func() time.Time
@@ -54,6 +55,10 @@ func (e *dnsEngine) watchedLocked(name string) bool {
 		}
 	}
 	return false
+}
+
+func (e *dnsEngine) applicationNameLocked(name string) bool {
+	return e.applicationNames[name] || e.autoApplications && observableApplication(name) != ""
 }
 
 func dnsRequest(name string) ([]byte, error) {

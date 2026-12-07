@@ -77,7 +77,8 @@ func (e *dnsEngine) sentDNS(kind, ip string, tcp bool, reply []byte) {
 	}
 	q := msg.Questions[0]
 	name := dnsName(q.Name.String())
-	if q.Type != dnsmessage.TypeA || !e.watchedLocked(name) {
+	applications := len(e.applicationNames) != 0 || e.autoApplications
+	if q.Type != dnsmessage.TypeA || !(applications || e.watchedLocked(name)) {
 		return
 	}
 	ips, _ := dnsAddresses(msg, now)
@@ -85,14 +86,21 @@ func (e *dnsEngine) sentDNS(kind, ip string, tcp bool, reply []byte) {
 		ips = nil
 	}
 	answers := []dnsSentAnswer{{name, now, ips}}
-	changed := e.applicationNames[name]
+	appName := e.applicationNameLocked(name)
+	changed := appName
 	for _, old := range peer.answers {
-		if old.name == name && e.applicationNames[name] {
+		if old.name == name && appName {
 			changed = len(ips) != len(old.addresses)
 			for ip, expires := range ips {
 				before := old.addresses[ip]
 				changed = changed || !before.After(now) || expires.Before(before) || expires.Sub(before) >= 15*time.Second
 			}
+		}
+		if old.name != name && e.applicationNameLocked(old.name) {
+			for ip := range ips {
+				changed = changed || old.addresses[ip].After(now)
+			}
+			changed = changed || len(answers) >= dnsPeerNames
 		}
 		if old.name != name && len(answers) < dnsPeerNames {
 			answers = append(answers, old)

@@ -170,7 +170,9 @@ func (m *flowModule) Tick() {
 	m.resources = resources
 	stableProfile := profileArgs != "" && profileArgs == m.profileArgs
 	m.profileArgs = profileArgs
-	m.unanswered = repeatedUnanswered(m.rows, view.Rows, !m.truncated && !view.Truncated && !m.at.IsZero() && at.After(m.at) && at.Sub(m.at) <= time.Minute)
+	previousRows := m.rows
+	continuous := !m.truncated && !view.Truncated && !m.at.IsZero() && at.After(m.at) && at.Sub(m.at) <= time.Minute
+	m.unanswered = repeatedUnanswered(previousRows, view.Rows, continuous)
 	if dpi != nil && !at.IsZero() {
 		result.Zapret = zapretObservation(view.Rows, m.unanswered)
 	}
@@ -186,6 +188,21 @@ func (m *flowModule) Tick() {
 		m.dpiHistory = append(m.dpiHistory, result)
 	}
 	m.mu.Unlock()
+	if continuous && routingDNS != nil && cfgBool("net.pinFlows", false) && cfgBool("dns.enabled", true) {
+		rtMu.Lock()
+		auto := globalApplicationDiscovery(rt.Global)
+		configured := rt.Applications
+		rtMu.Unlock()
+		if auto || len(configured) != 0 {
+			hosts := make(map[string]bool, len(configured))
+			for _, policy := range configured {
+				if target, err := policy.target(); err == nil {
+					hosts[target.host] = true
+				}
+			}
+			observeApplicationSignals(previousRows, view.Rows, true, at, routingDNS.applicationDNS(at), hosts)
+		}
+	}
 	m.setSt(level, false, status, why)
 	if !stableProfile && !at.IsZero() && cfgBool("zapret.passiveDraft", false) {
 		if profileArgs == "" {

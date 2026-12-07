@@ -44,10 +44,16 @@ jobs:
           python3 deploy/replay_gateway_boundary.py "$RUNNER_TEMP/vpnguard-smoke"
       - name: Replay stage 0 regression baseline
         run: python3 deploy/replay_stage0.py > "$RUNNER_TEMP/stage0.json"
+      - name: Measure HTTPS over QUIC and UDP application probes
+        run: |
+          go test -count=1 -v -run '^TestApplicationRealHTTP3AndUDPProbes$' . > "$RUNNER_TEMP/application-transport.log"
+          cat "$RUNNER_TEMP/application-transport.log"
       - uses: actions/upload-artifact@v4
         with:
           name: stage0-report
-          path: ${{ runner.temp }}/stage0.json
+          path: |
+            ${{ runner.temp }}/stage0.json
+            ${{ runner.temp }}/application-transport.log
       - run: python3 -m unittest discover -s deploy
   root-netns:
     strategy:

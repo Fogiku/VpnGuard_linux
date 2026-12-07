@@ -46,7 +46,12 @@ func (m *inet) lifecycleControls() []lifecycleControl {
 
 func (m *flowModule) lifecycleControls() []lifecycleControl {
 	return []lifecycleControl{{m.ID(), "Снимки потоков", m.ID(), "flows.enabled", "", false, false},
+		{"flow-events", "Жизненный цикл соединений", m.ID(), "flows.eventsEnabled", "", false, false},
 		{"dpi", "nDPI", m.ID(), "flows.dpiEnabled", "", false, false}}
+}
+
+func (m *dnsModule) lifecycleControls() []lifecycleControl {
+	return []lifecycleControl{{m.ID(), m.Name(), m.ID(), "dns.enabled", "", true, false}}
 }
 
 type lifecycleView struct {
@@ -99,7 +104,7 @@ func lifecycleOverview() []lifecycleView {
 			continue
 		}
 		enabled := cfgBool(control.key, control.defaultEnabled)
-		if control.id == "dpi" {
+		if control.id == "dpi" || control.id == "flow-events" {
 			enabled = enabled && cfgBool("flows.enabled", false)
 		}
 		state := p.Status().State
@@ -171,7 +176,7 @@ func setModuleLifecycle(id string, enabled bool) error {
 	if m == nil || control.id == "" {
 		return fmt.Errorf("жизненный цикл этого модуля управляется его владельцем")
 	}
-	if id == "dpi" && enabled && !cfgBool("flows.enabled", false) {
+	if (id == "dpi" || id == "flow-events") && enabled && !cfgBool("flows.enabled", false) {
 		return fmt.Errorf("сначала включите сбор снимков потоков")
 	}
 	applyMu.Lock()

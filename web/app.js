@@ -833,7 +833,7 @@ function egressTable(exits, title, checked = false) {
 let egressScan, egressScanPending = false, egressScanError = '';
 function instanceControlsHtml(exits) {
   if (!S.routes.configuration) return '';
-  const instances = exits.filter(e => ['wg-out-','awg-out-','olcrtc-out-','tun-out-','xfrm-out-'].some(prefix => e.id.startsWith(prefix)));
+  const instances = exits.filter(e => ['wg-out-','awg-out-','olcrtc-out-','tun-out-','xfrm-out-','openvpn-out-'].some(prefix => e.id.startsWith(prefix)));
   if (!instances.length) return '';
   return `<div class="card"><div class="sec">Экземпляры в маршрутизации</div><table><tr><th>Выход</th><th>Политика</th><th>Действие</th></tr>
     ${instances.map(e => `<tr><td>${esc(e.name)}</td><td>${e.disabled ? 'Исключён' : 'Разрешён'}</td><td><button type="button" data-instance="${esc(e.id)}" data-disable="${!e.disabled}">${e.disabled ? 'Вернуть' : 'Исключить'}</button></td></tr>`).join('')}</table></div>`;
@@ -872,7 +872,7 @@ function pEgress() {
 function pAddEgress() {
   renderInetFields('<div class="card"><p>Укажите имена настроенных интерфейсов. Списки дополнительных выходов применяются после перезапуска VpnGuard.</p>' +
     '<div class="row"><a href="#awg">Профили AmneziaWG Client</a><a href="#meduza">MeduzaVPN</a><a href="#olc">olcRTC</a></div></div>',
-    ['vpn.extraWireGuard','vpn.extraAmneziaWG','vpn.externalTUN','vpn.externalXFRM','vpn.olcRTC']);
+    ['vpn.extraWireGuard','vpn.extraAmneziaWG','vpn.externalTUN','vpn.externalXFRM','vpn.externalOpenVPN','vpn.olcRTC']);
 }
 
 const globalModes = {adaptive:'Адаптивный приоритет',priority:'Строгий приоритет',latency:'Минимальная задержка',
@@ -901,13 +901,17 @@ function pProblemTraffic() {
     '<div class="card">Для контрольного HTTPS-адреса сейчас нет решения о переносе на резерв.</div>';
   const R = S.routes;
   const applications = blockHtml({title:'Прикладные политики', empty:'Приложения пока не зарегистрированы.',
-    cols:['ID','Проверка HTTPS','IPv4','nDPI','Страна'], rows:Object.entries(R.configuration?.applications || {}).map(([id, app]) =>
-      [id,app.url,app.ipv4,app.dpi || '—',app.country || '—'])});
+    cols:['ID','Цель','Транспорт','Адреса','nDPI','Страна'], rows:Object.entries(R.configuration?.applications || {}).map(([id, app]) =>
+      [id,app.url,app.transport || 'https',app.ipv4 || 'По DNS клиента',app.dpi || '—',app.country || '—'])});
   const registry = blockHtml({title:'Реестр проблемного трафика', empty:'Нет сохранённых парных проб.',
-    cols:['Политика и выходы','Результат основного','Результат резерва','Состояние','Когда'],
+    cols:['Политика и выходы','Источник','Результат основного','Результат резерва','Состояние','Ответы резерва','Когда'],
     rows:Object.entries(S.applicationEvidence || {}).sort((a,b) => b[1].at - a[1].at).map(([id,row]) =>
-      [id,row.cause,row.control,row.active && Date.now() / 1000 - row.at < 240 ? 'Резерв подтверждён' : 'Наблюдение',displayDate(row.at * 1000)])});
-  renderInetFields(applications + '<div class="card row"><button id="edit-applications">Изменить прикладные политики</button><a href="#routes">Правила маршрутизации</a></div>' + registry + detail +
+      [id,row.source || 'https',row.cause,row.control,row.active && Date.now() / 1000 - row.at < 240 ? 'Резерв подтверждён' : 'Наблюдение',
+        row.samples ? `${row.successes || 0} / ${row.samples}` : '—',displayDate(row.at * 1000)])});
+  const summary = S.applicationSummary || {};
+  renderInetFields(applications + `<div class="card row"><button id="edit-applications">Изменить прикладные политики</button><a href="#routes">Правила маршрутизации</a>
+    <a href="#global">Автовыявление ${R.configuration?.global?.autoApps ? 'включено' : 'выключено'}</a>
+    <span>Подозрительных адресов ${esc(summary.suspectedEndpoints || 0)} · подтверждённых резервов ${esc(summary.confirmedReserves || 0)}</span></div>` + registry + detail +
     blockHtml({title:'Недавние проверки HTTPS', empty:'Нет свежих результатов диагностики HTTPS.',
     cols:['Выход','Результат','Область','Код HTTP','Время'], rows:(S.pathDiagnostics || []).map(r =>
       [exitLabel(r.exit),r.cause,r.scope,r.httpStatus || '—',displayDate(r.observedAt * 1000)])}) +
@@ -917,7 +921,7 @@ function pProblemTraffic() {
     const draft = RT(R);
     modal(`<form id="application-policies"><label for="application-json">Прикладные политики JSON</label>
       <textarea id="application-json" rows="12" spellcheck="false" required>${esc(JSON.stringify(draft.applications || {}, null, 2))}</textarea>
-      <p>Укажите ID, <code>url</code> и <code>ipv4</code> для HTTPS. Поля <code>dpi</code> и <code>country</code> необязательны. В правилах используйте отдельное условие <code>app:ID</code>.</p>
+      <p>Укажите ID и <code>url</code>. Пустое поле <code>ipv4</code> включает адреса из DNS-ответов клиентам. Поле <code>transport</code> принимает <code>https</code>, <code>quic</code> или <code>dns-udp</code>. В правилах используйте отдельное условие <code>app:ID</code>.</p>
       <button class="p" type="submit">Сохранить</button></form>`);
     $('application-policies').onsubmit = async ev => {
       ev.preventDefault();
@@ -942,7 +946,7 @@ function pAdaptive() {
 function pExternalAPI() {
   const remote = M('remote'), api = S.externalAPI || {};
   const description = {snapshot:'Обезличенный снимок шлюза',explanation:'Объяснение состояния',events:'Поток событий',telemetry:'Агрегаты телеметрии',
-    flows:'Число соединений','flow-lifecycle':'Агрегаты жизненного цикла соединений','link-quality':'Потери и задержка',dpi:'Агрегаты выборок nDPI',egress:'Состояние интернет-выходов'};
+    flows:'Число соединений','flow-lifecycle':'Агрегаты жизненного цикла соединений','link-quality':'Потери и задержка',dpi:'Агрегаты выборок nDPI',egress:'Состояние интернет-выходов',applications:'Сводка проверок приложений'};
   const content = (remote ? moduleBlock(remote) : '<div class="card">Удалённая диагностика недоступна.</div>') +
     `<div class="card"><div class="sec">Диагностический API v1</div><p>Для обращения к маршрутам передайте действующий токен удалённой диагностики в заголовке <code>X-Token</code>.</p>
     <table><tr><th>Метод и путь</th><th>Данные</th></tr>${(api.paths || []).map(path => `<tr><td><code>GET ${esc(path)}</code></td><td>${esc(description[path.split('/').at(-1)] || 'Диагностика')}</td></tr>`).join('')}</table>
@@ -1211,10 +1215,12 @@ function editGlobalEgress(R, profileId, setDefault = true) {
     <div class="field"><label for="global-mode">Режим</label><select id="global-mode">${Object.entries(globalModes).map(([id,n]) => `<option value="${id}"${policy.mode === id ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
     <div class="field"><label for="global-failure">Если выбранные выходы недоступны</label><select id="global-failure"><option value="block">Блокировать</option><option value="direct"${policy.ifDown === 'direct' ? ' selected' : ''}>Напрямую</option></select></div>
     <div class="field" id="global-country-field"><label for="global-country">Код страны ISO</label><input id="global-country" value="${esc(policy.country || '')}" maxlength="2" placeholder="DE"><p>Трафик разрешён только через выходы с подтверждённой страной.</p></div>
+    <label id="global-auto-field"><input type="checkbox" id="global-auto-apps"${policy.autoApps ? ' checked' : ''}> Выявлять проблемные приложения по DNS и снимкам потоков</label>
     <label><input type="checkbox" id="global-default"${setDefault ? ' checked' : ''}> Сделать выходом по умолчанию для профиля «${esc(R.profiles.find(p => p.id === profileId).name)}»</label>
     <div class="row"><button class="p" type="submit">Применить</button></div></form>`);
   const geoMode = () => {
     const strict = $('global-mode').value === 'geo';
+    $('global-auto-field').hidden = $('global-mode').value !== 'adaptive';
     $('global-country-field').hidden = !strict;
     $('global-country').required = strict;
     $('global-failure').disabled = strict;
@@ -1226,6 +1232,7 @@ function editGlobalEgress(R, profileId, setDefault = true) {
     ev.preventDefault();
     draft.global = {order: $('global-order').value.split(',').map(x => x.trim()).filter(Boolean), mode: $('global-mode').value, ifDown: $('global-failure').value};
     if (draft.global.mode === 'geo') draft.global.country = $('global-country').value.trim().toUpperCase();
+    if (draft.global.mode === 'adaptive' && $('global-auto-apps').checked) draft.global.autoApps = true;
     if ($('global-default').checked) draft.profiles.find(p => p.id === profileId).rules.at(-1).exit = 'global';
     if (await saveRT(draft)) closeModal();
   };

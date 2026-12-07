@@ -53,13 +53,15 @@ func TestApplicationDNSAndDPIRequireSameClient(t *testing.T) {
 	key := dpiRouteKey{"10.0.0.1", "192.0.2.5", "tcp", 443}
 	dpiRoutes.hints = map[dpiRouteKey]dpiRouteHint{key: {"tls.example", "peer", now.Add(15 * time.Second), false}}
 	owners := map[string]string{"10.0.0.1": "peer", "10.0.0.2": "other"}
-	matches := applicationClients(cache, target, "reserve", now.Add(time.Minute), owners, now)
-	if len(matches) != 1 || matches[0].client != "10.0.0.1" || !matches[0].until.Equal(now.Add(15*time.Second)) {
-		t.Fatalf("expected same client and earliest expiry: %#v", matches)
+	proofs := cache.applicationDNS(now)
+	if proofs[applicationDNSKey{"10.0.0.1", target.addr.Addr()}].host != "app.example" ||
+		proofs[applicationDNSKey{"10.0.0.2", target.addr.Addr()}].host != "other.example" ||
+		!applicationDPIExpiry(target, "10.0.0.1", owners, now).Equal(now.Add(15*time.Second)) {
+		t.Fatalf("expected separate DNS proofs and a peer-bound nDPI observation: %#v", proofs)
 	}
 	owners["10.0.0.1"] = "reassigned"
-	if matches := applicationClients(cache, target, "reserve", now.Add(time.Minute), owners, now); len(matches) != 0 {
-		t.Fatalf("new peer must not inherit DPI evidence: %#v", matches)
+	if valid := applicationDPIExpiry(target, "10.0.0.1", owners, now); !valid.IsZero() {
+		t.Fatal("new peer must not inherit DPI evidence")
 	}
 }
 

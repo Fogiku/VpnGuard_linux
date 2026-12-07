@@ -49,12 +49,21 @@ func reviewDiagnostics(snapshot diagnosticSnapshotV1, endpoint string, client *h
 	defer providerRequest.Unlock()
 	result.Status = "unavailable"
 	var context any = snapshot
-	if os.Getenv("VPNGUARD_DIAGNOSTIC_PROVIDER_SCHEMA") == "2" {
+	switch os.Getenv("VPNGUARD_DIAGNOSTIC_PROVIDER_SCHEMA") {
+	case "2":
 		context = struct {
 			SchemaVersion int                  `json:"schemaVersion"`
 			Snapshot      diagnosticSnapshotV1 `json:"snapshot"`
 			Egress        diagnosticEgressV1   `json:"egress"`
 		}{2, snapshot, summarizeEgress(time.Now().Unix())}
+	case "3":
+		now := time.Now()
+		context = struct {
+			SchemaVersion int                  `json:"schemaVersion"`
+			Snapshot      diagnosticSnapshotV1 `json:"snapshot"`
+			Egress        diagnosticEgressV1   `json:"egress"`
+			Applications  applicationSummary   `json:"applications"`
+		}{3, snapshot, summarizeEgress(now.Unix()), summarizeApplications(now)}
 	}
 	payload, err := json.Marshal(context)
 	if err != nil {

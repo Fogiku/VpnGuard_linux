@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"regexp"
@@ -314,6 +315,49 @@ except TimeoutError: print('blocked')
 	if !regexp.MustCompile(`counter packets [1-9][0-9]* bytes [0-9]+ comment "ipv6_canary"`).MatchString(counts) {
 		t.Fatalf("IPv6 canary did not enter the gateway: %s", counts)
 	}
+	t.Run("dynamic_udp_failover", func(t *testing.T) {
+		const ip = "198.51.100.5"
+		_, ready := kernelPython(t, server, `import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.bind(('198.51.100.5',9003));print('ready',flush=True)
+while True:
+ data,p=s.recvfrom(1024);s.sendto(p[0].encode()+b'|'+data,p)
+`)
+		if ready() != "ready" {
+			t.Fatal("UDP peer was not ready")
+		}
+		p := ApplicationPolicy{URL: "https://office.example:9003/", Transport: "quic"}
+		rt.Applications = map[string]ApplicationPolicy{"office": p}
+		target, err := p.target()
+		if err != nil {
+			t.Fatal(err)
+		}
+		target.addr = netip.MustParseAddrPort(ip + ":9003")
+		cfgMap["net.pinFlows"] = "true"
+		routingDNS.peers[dnsPeerKey{"WG", "10.253.0.2"}].answers[0].addresses[ip] = time.Now().Add(time.Minute)
+		probeUDP := func(port, want string) {
+			t.Helper()
+			out, code := run("nsenter", "-t", client, "-n", "python3", "-c", `import socket,sys
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.bind(('10.253.0.2',int(sys.argv[1])));s.settimeout(1)
+s.sendto(b'data',('198.51.100.5',9003))
+try: print(s.recv(4096).decode())
+except TimeoutError: print('blocked')
+`, port)
+			if code != 0 || strings.TrimSpace(out) != want {
+				t.Fatalf("UDP %s: got %q with status %d, want %q", port, out, code, want)
+			}
+			t.Logf("UDP %s: %s", port, want)
+		}
+		apply()
+		probeUDP("41015", "192.0.2.1|data")
+		key := applicationTargetKey("office", "direct", "meduza", target)
+		applicationEvidence.Rows[key] = applicationObservation{At: time.Now().Unix(), Active: true, Source: "quic",
+			Revision: applicationRevision(target, "direct", "meduza", dnsEgressBinding{"out0", 0x14}, dnsEgressBinding{"out1", 0x11})}
+		apply()
+		probeUDP("41016", "192.0.3.1|data")
+		delete(routingDNS.peers[dnsPeerKey{"WG", "10.253.0.2"}].answers[0].addresses, ip)
+		apply()
+		probeUDP("41017", "blocked")
+	})
 }
 
 // Exercise existing sockets while the default for newly classified connections changes.

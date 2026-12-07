@@ -21,13 +21,13 @@ const applicationEvidenceTTL = 4 * time.Minute
 const applicationHold = time.Minute
 const applicationProbeLimit = 16
 
-// ApplicationPolicy describes an explicitly provisioned IPv4 HTTPS endpoint.
-// A probe never resolves or follows addresses supplied by a client.
+// ApplicationPolicy uses a fixed endpoint or live answers from the gateway DNS.
 type ApplicationPolicy struct {
-	URL     string `json:"url"`
-	IPv4    string `json:"ipv4"`
-	DPI     string `json:"dpi,omitempty"`
-	Country string `json:"country,omitempty"`
+	URL       string `json:"url"`
+	IPv4      string `json:"ipv4,omitempty"`
+	DPI       string `json:"dpi,omitempty"`
+	Country   string `json:"country,omitempty"`
+	Transport string `json:"transport,omitempty"`
 }
 
 type applicationTarget struct {
@@ -44,14 +44,35 @@ var excludedApplicationRanges = []netip.Prefix{
 
 func (p ApplicationPolicy) target() (applicationTarget, error) {
 	u, err := url.Parse(p.URL)
-	ip, ipErr := netip.ParseAddr(p.IPv4)
-	if err != nil || len(p.URL) > 1024 || u.Scheme != "https" || u.User != nil || u.Fragment != "" ||
-		!reDomain.MatchString(strings.ToLower(u.Hostname())) || ipErr != nil || !ip.Is4() ||
-		!ip.IsGlobalUnicast() || ip.IsPrivate() || slices.ContainsFunc(excludedApplicationRanges, func(r netip.Prefix) bool { return r.Contains(ip) }) ||
+	if err != nil || len(p.URL) > 1024 || u.User != nil || u.Fragment != "" ||
+		!reDomain.MatchString(strings.ToLower(u.Hostname())) ||
 		p.DPI != "" && (!dpiRouteLabel.MatchString(p.DPI) || p.DPI == "unknown") || p.Country != "" && !geoCountry.MatchString(p.Country) {
-		return applicationTarget{}, errors.New("нужны HTTPS URL с доменом, публичный IPv4 и допустимая метка nDPI")
+		return applicationTarget{}, errors.New("укажите URL с доменом и допустимую метку nDPI")
 	}
-	port := 443
+	var ip netip.Addr
+	if p.IPv4 != "" {
+		ip, err = netip.ParseAddr(p.IPv4)
+		if err != nil || !safeApplicationIPv4(ip) {
+			return applicationTarget{}, errors.New("нужен публичный IPv4 или пустое поле для режима DNS")
+		}
+	}
+	if p.Country != "" && (!ip.IsValid() || p.network() != "tcp") {
+		return applicationTarget{}, errors.New("строгая геополитика приложения требует фиксированные IPv4 и TCP-порт")
+	}
+	scheme, port := "https", 443
+	switch p.Transport {
+	case "", "https", "quic":
+	case "dns-udp":
+		scheme, port = "dns", 53
+		if !reDomain.MatchString(dnsName(strings.TrimPrefix(u.Path, "/"))) || u.RawQuery != "" || u.ForceQuery {
+			return applicationTarget{}, errors.New("для DNS/UDP укажите dns://резолвер/контрольный-домен")
+		}
+	default:
+		return applicationTarget{}, errors.New("неизвестный транспорт приложения")
+	}
+	if u.Scheme != scheme {
+		return applicationTarget{}, errors.New("схема URL не соответствует транспорту приложения")
+	}
 	if value := u.Port(); value != "" {
 		port, err = strconv.Atoi(value)
 		if err != nil || port < 1 || port > 65535 {
@@ -61,26 +82,59 @@ func (p ApplicationPolicy) target() (applicationTarget, error) {
 	return applicationTarget{p, dnsName(u.Hostname()), netip.AddrPortFrom(ip, uint16(port))}, nil
 }
 
+func safeApplicationIPv4(ip netip.Addr) bool {
+	return ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() &&
+		!slices.ContainsFunc(excludedApplicationRanges, func(r netip.Prefix) bool { return r.Contains(ip) })
+}
+
+func (p ApplicationPolicy) network() string {
+	if p.Transport == "quic" || p.Transport == "dns-udp" {
+		return "udp"
+	}
+	return "tcp"
+}
+
 func ruleApplication(r Rule) (string, bool) {
 	return strings.CutPrefix(strings.TrimSpace(r.Match), "app:")
 }
 
 type applicationObservation struct {
-	At         int64  `json:"at"`
-	Primary    string `json:"primary"`
-	Reserve    string `json:"reserve"`
-	Cause      string `json:"cause"`
-	Control    string `json:"control"`
-	Active     bool   `json:"active"`
-	ChangedAt  int64  `json:"changedAt,omitempty"`
-	Failures   int    `json:"failures"`
-	Recoveries int    `json:"recoveries"`
-	Revision   string `json:"revision"`
+	At          int64  `json:"at"`
+	Primary     string `json:"primary"`
+	Reserve     string `json:"reserve"`
+	Cause       string `json:"cause"`
+	Control     string `json:"control"`
+	Active      bool   `json:"active"`
+	ChangedAt   int64  `json:"changedAt,omitempty"`
+	Failures    int    `json:"failures"`
+	Recoveries  int    `json:"recoveries"`
+	Revision    string `json:"revision"`
+	Samples     int    `json:"samples,omitempty"`
+	Successes   int    `json:"successes,omitempty"`
+	Source      string `json:"source,omitempty"`
+	SourceAt    int64  `json:"sourceAt,omitempty"`
+	SourceEpoch uint64 `json:"sourceEpoch,omitempty"`
 }
 
 var applicationEvidence struct {
 	sync.Mutex
-	Rows map[string]applicationObservation
+	Rows     map[string]applicationObservation
+	dirty    bool
+	lastSave time.Time
+}
+
+func flushApplicationEvidence(now time.Time, immediate bool) {
+	applicationEvidence.Lock()
+	defer applicationEvidence.Unlock()
+	if !applicationEvidence.dirty || !immediate && now.Sub(applicationEvidence.lastSave) < 30*time.Second {
+		return
+	}
+	applicationEvidence.lastSave = now
+	if err := saveJSON(applicationEvidenceFile, applicationEvidence.Rows); err != nil {
+		Log("WARN", "Наблюдения за приложениями: %v", err)
+	} else {
+		applicationEvidence.dirty = false
+	}
 }
 
 func loadApplicationEvidence() {
@@ -108,11 +162,24 @@ func applicationEvidenceView() map[string]applicationObservation {
 func applicationRevision(target applicationTarget, primary, reserve string, main, control dnsEgressBinding) string {
 	data := fmt.Sprintf("%q %q %q %q %q %q %q %d %d", target.policy.URL, target.policy.IPv4,
 		target.policy.DPI, primary, reserve, main.iface, control.iface, main.mark, control.mark)
+	if target.policy.IPv4 == "" || target.policy.Transport != "" {
+		data += " " + target.addr.String() + " " + target.policy.Transport
+	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
 }
 
 func recordApplicationProbe(previous, row applicationObservation) applicationObservation {
-	if previous.Revision == row.Revision && row.At > previous.At && row.At-previous.At < int64(applicationEvidenceTTL/time.Second) {
+	if previous.Revision == row.Revision {
+		row.Samples, row.Successes = previous.Samples, previous.Successes
+	}
+	if row.Samples >= 512 {
+		row.Samples, row.Successes = row.Samples/2, row.Successes/2
+	}
+	row.Samples++
+	if row.Control == "responding" {
+		row.Successes++
+	}
+	if previous.Revision == row.Revision && previous.SourceEpoch == row.SourceEpoch && row.At > previous.At && row.At-previous.At < int64(applicationEvidenceTTL/time.Second) {
 		row.Failures, row.Recoveries = previous.Failures, previous.Recoveries
 		row.Active, row.ChangedAt = previous.Active, previous.ChangedAt
 	}
@@ -130,7 +197,7 @@ func recordApplicationProbe(previous, row applicationObservation) applicationObs
 	}
 	row.Recoveries = 0
 	switch row.Cause {
-	case "connect", "tls", "http-451":
+	case "connect", "tls", "http-451", "timeout", "dns-error":
 		row.Failures = min(2, row.Failures+1)
 	default:
 		row.Failures, row.Active = 0, false
@@ -142,11 +209,17 @@ func recordApplicationProbe(previous, row applicationObservation) applicationObs
 }
 
 func probeApplication(ctx context.Context, target applicationTarget, binding dnsEgressBinding) string {
+	switch target.policy.Transport {
+	case "quic":
+		return probeQUICApplication(ctx, target, binding)
+	case "dns-udp":
+		return probeUDPApplication(ctx, target, binding)
+	}
 	dialer, err := dnsUpstreamDialer(binding)
 	if err != nil {
 		return "binding"
 	}
-	transport := &http.Transport{DisableKeepAlives: true,
+	transport := &http.Transport{DisableKeepAlives: true, ForceAttemptHTTP2: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "tcp4", target.addr.String())
 		}}
@@ -158,29 +231,16 @@ func probeApplication(ctx context.Context, target applicationTarget, binding dns
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		var network *net.OpError
-		if errors.As(err, &network) {
-			return "connect"
-		}
-		if strings.Contains(err.Error(), "tls:") || strings.Contains(err.Error(), "x509:") {
-			return "tls"
-		}
-		return "timeout"
+		return applicationNetworkOutcome(err)
 	}
 	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == 451:
-		return "http-451"
-	case resp.StatusCode >= 200 && resp.StatusCode < 400:
-		return "responding"
-	default:
-		return "http-other"
-	}
+	return applicationHTTPOutcome(resp.StatusCode)
 }
 
 type applicationProbePlan struct {
 	name, primary, reserve string
 	target                 applicationTarget
+	priority               bool
 }
 
 func applicationPlans(model Routes) []applicationProbePlan {
@@ -207,7 +267,7 @@ func applicationPlans(model Routes) []applicationProbePlan {
 				key := applicationProbeKey(name, primary, reserve)
 				if !seen[key] && len(plans) < 128 {
 					seen[key] = true
-					plans = append(plans, applicationProbePlan{name, primary, reserve, target})
+					plans = append(plans, applicationProbePlan{name: name, primary: primary, reserve: reserve, target: target})
 				}
 			}
 		}
@@ -222,6 +282,77 @@ func applicationPlans(model Routes) []applicationProbePlan {
 		return strings.Compare(applicationProbeKey(a.name, a.primary, a.reserve), applicationProbeKey(b.name, b.primary, b.reserve))
 	})
 	return plans
+}
+
+func liveApplicationPlans(model Routes, dns map[applicationDNSKey]applicationDNSProof, signals []applicationSignal, resources map[string]routeResource) []applicationProbePlan {
+	var result []applicationProbePlan
+	seen := make(map[string]bool)
+	appendPlan := func(plan applicationProbePlan) {
+		for _, signal := range signals {
+			if signal.host == plan.target.host && signal.key.ip == plan.target.addr.Addr() && signal.key.protocol == plan.target.policy.network() &&
+				signal.mark == resources[plan.primary].Mark {
+				plan.priority = true
+				break
+			}
+		}
+		key := applicationTargetKey(plan.name, plan.primary, plan.reserve, plan.target)
+		if !seen[key] && len(result) < 128 {
+			result = append(result, plan)
+			seen[key] = true
+		}
+	}
+	for _, plan := range applicationPlans(model) {
+		if plan.target.addr.IsValid() {
+			appendPlan(plan)
+			continue
+		}
+		addresses := make(map[netip.Addr]bool)
+		for key, proof := range dns {
+			if proof.host == plan.target.host {
+				addresses[key.ip] = true
+			}
+		}
+		ips := make([]netip.Addr, 0, len(addresses))
+		for ip := range addresses {
+			ips = append(ips, ip)
+		}
+		slices.SortFunc(ips, netip.Addr.Compare)
+		for _, ip := range ips[:min(8, len(ips))] {
+			dynamic := plan
+			dynamic.target.addr = netip.AddrPortFrom(ip, plan.target.addr.Port())
+			appendPlan(dynamic)
+		}
+	}
+	if globalApplicationDiscovery(model.Global) {
+		primary := model.Global.Order[0]
+		for _, signal := range signals {
+			if signal.name == "registered" || resources[primary].Mark == 0 || signal.mark != resources[primary].Mark ||
+				dns[applicationDNSKey{signal.key.client, signal.key.ip}].host != signal.host {
+				continue
+			}
+			for _, reserve := range model.Global.Order[1:] {
+				appendPlan(applicationProbePlan{name: signal.name, primary: primary, reserve: reserve, target: signal.target(), priority: true})
+			}
+		}
+	}
+	return result
+}
+
+func nextApplicationPlan(plans []applicationProbePlan, previous map[string]applicationObservation, attempted map[string]int64, now int64, cursor int) applicationProbePlan {
+	var selected applicationProbePlan
+	oldest := int64(0)
+	for i := range plans {
+		plan := plans[(i+cursor)%len(plans)]
+		key := applicationTargetKey(plan.name, plan.primary, plan.reserve, plan.target)
+		at := max(previous[key].At, attempted[key])
+		if plan.priority && cursor%4 != 0 && now-at >= 12 {
+			at -= 30
+		}
+		if i == 0 || at < oldest {
+			oldest, selected = at, plan
+		}
+	}
+	return selected
 }
 
 func applicationGeoEnabled(applications map[string]ApplicationPolicy) bool {
@@ -260,15 +391,14 @@ func applicationProbeKey(name, primary, reserve string) string {
 	return name + "/" + primary + "/" + reserve
 }
 
-func collectApplicationEvidence(ctx context.Context, cursor int) {
-	if routesStarting.Load() || !cfgBool("net.pinFlows", false) || requireNoNetplanChange() != nil {
+func collectApplicationEvidence(ctx context.Context, cursor int, attempted map[string]int64) {
+	if routesStarting.Load() || !cfgBool("net.pinFlows", false) || !cfgBool("dns.enabled", true) || requireNoNetplanChange() != nil {
 		return
 	}
 	rtMu.Lock()
 	model := rt
 	rtMu.Unlock()
-	plans := applicationPlans(model)
-	if len(plans) == 0 {
+	if len(model.Applications) == 0 && !globalApplicationDiscovery(model.Global) {
 		return
 	}
 	budget := currentResourceBudget()
@@ -281,14 +411,35 @@ func collectApplicationEvidence(ctx context.Context, cursor int) {
 	if err != nil {
 		return
 	}
-	p := plans[cursor%len(plans)]
+	resourceMap := make(map[string]routeResource, len(resources))
+	for _, resource := range resources {
+		resourceMap[resource.Owner] = resource
+	}
+	now := time.Now()
+	var dns map[applicationDNSKey]applicationDNSProof
+	if routingDNS != nil && cfgBool("dns.enabled", true) {
+		dns = routingDNS.applicationDNS(now)
+	}
+	plans := liveApplicationPlans(model, dns, liveApplicationSignals(now), resourceMap)
+	if len(plans) == 0 {
+		return
+	}
+	previousRows := applicationEvidenceView()
+	p := nextApplicationPlan(plans, previousRows, attempted, now.Unix(), cursor)
+	key := applicationTargetKey(p.name, p.primary, p.reserve, p.target)
+	for k, at := range attempted {
+		if now.Unix()-at > int64(applicationEvidenceTTL/time.Second) {
+			delete(attempted, k)
+		}
+	}
+	attempted[key] = now.Unix()
 	binding := func(id string) (dnsEgressBinding, bool) {
 		provider := findEgress(id)
 		if provider == nil || !provider.Ready() || model.Policy[id].Disabled {
 			return dnsEgressBinding{}, false
 		}
 		exit := provider.Exit()
-		if exit == nil || exit.Queue || exit.Block || !extraIfaceName.MatchString(exit.Iface) {
+		if exit == nil || exit.Queue && (id != "zapret" || p.target.policy.network() != "tcp") || exit.Block || exit.TCPOnly && p.target.policy.network() == "udp" || !extraIfaceName.MatchString(exit.Iface) {
 			return dnsEgressBinding{}, false
 		}
 		for _, resource := range resources {
@@ -300,16 +451,38 @@ func collectApplicationEvidence(ctx context.Context, cursor int) {
 	}
 	main, okMain := binding(p.primary)
 	reserve, okReserve := binding(p.reserve)
-	if !okMain || !okReserve || main.iface == reserve.iface {
+	if !okMain || !okReserve || main.iface == reserve.iface && p.primary != "zapret" && p.reserve != "zapret" {
 		return
 	}
 	row := applicationObservation{Primary: p.primary, Reserve: p.reserve,
-		Cause: probeApplication(ctx, p.target, main), Control: probeApplication(ctx, p.target, reserve),
-		At: time.Now().Unix(), Revision: applicationRevision(p.target, p.primary, p.reserve, main, reserve)}
+		Revision: applicationRevision(p.target, p.primary, p.reserve, main, reserve)}
+	if p.primary == "zapret" || p.reserve == "zapret" {
+		iface := main.iface
+		if p.reserve == "zapret" {
+			iface = reserve.iface
+		}
+		proof := currentZapretPathProof(p.target, iface, now)
+		if proof.At.IsZero() || proof.At.Unix() == previousRows[key].SourceAt {
+			zapretAdaptiveCheck.Store(true)
+			return
+		}
+		row.Source, row.SourceAt, row.SourceEpoch = "zapret2", proof.At.Unix(), proof.Epoch
+		if p.primary == "zapret" {
+			row.Cause, row.Control = proof.Cause, probeApplication(ctx, p.target, reserve)
+		} else {
+			row.Cause, row.Control = probeApplication(ctx, p.target, main), proof.Cause
+		}
+	} else {
+		row.Cause, row.Control = probeApplication(ctx, p.target, main), probeApplication(ctx, p.target, reserve)
+		row.Source = p.target.policy.Transport
+		if row.Source == "" {
+			row.Source = "https"
+		}
+	}
+	row.At = time.Now().Unix()
 	if ctx.Err() != nil {
 		return
 	}
-	key := applicationProbeKey(p.name, p.primary, p.reserve)
 	applicationEvidence.Lock()
 	if applicationEvidence.Rows == nil {
 		applicationEvidence.Rows = make(map[string]applicationObservation)
@@ -326,11 +499,12 @@ func collectApplicationEvidence(ctx context.Context, cursor int) {
 	previous := applicationEvidence.Rows[key]
 	row = recordApplicationProbe(previous, row)
 	applicationEvidence.Rows[key] = row
-	err = saveJSON(applicationEvidenceFile, applicationEvidence.Rows)
+	applicationEvidence.dirty = true
 	applicationEvidence.Unlock()
-	if err != nil {
-		Log("WARN", "Наблюдения за приложениями: %v", err)
+	if row.Active && p.primary == "zapret" && !previous.Active {
+		zapretAdaptiveRecovery.Store(true)
 	}
+	flushApplicationEvidence(time.Now(), previous.Active != row.Active)
 	if previous.Active != row.Active {
 		Decide("INFO", "Приложение %s: резерв %s, активен=%t, причина %s", p.name, p.reserve, row.Active, row.Cause)
 	}
@@ -344,20 +518,23 @@ func startApplicationEvidence(ctx context.Context) {
 		return
 	}
 	go func() {
+		attempted := make(map[string]int64)
 		ticker := time.NewTicker(6 * time.Second)
 		defer ticker.Stop()
 		for cursor := 0; ; cursor++ {
 			select {
 			case <-ctx.Done():
+				flushApplicationEvidence(time.Now(), true)
 				return
 			case <-ticker.C:
-				collectApplicationEvidence(ctx, cursor)
+				collectApplicationEvidence(ctx, cursor, attempted)
+				flushApplicationEvidence(time.Now(), false)
 			}
 		}
 	}()
 }
 
-func (e *dnsEngine) watchApplications(applications map[string]ApplicationPolicy) {
+func (e *dnsEngine) watchApplications(applications map[string]ApplicationPolicy, automatic bool) {
 	names := make(map[string]bool, len(applications))
 	for _, policy := range applications {
 		if target, err := policy.target(); err == nil {
@@ -365,33 +542,38 @@ func (e *dnsEngine) watchApplications(applications map[string]ApplicationPolicy)
 		}
 	}
 	e.mu.Lock()
-	e.applicationNames = names
+	e.applicationNames, e.autoApplications = names, automatic
 	e.mu.Unlock()
 }
 
 type applicationMatch struct {
 	client, exit string
 	until        time.Time
+	addr         netip.AddrPort
+	protocol     string
 }
 
-func (c adaptiveController) applicationMatches(name string, target applicationTarget, selected string, policy ExitPolicy,
-	resources map[string]routeResource, owners map[string]string, observations map[string]applicationObservation) []applicationMatch {
-	if !c.act || c.global.strictGeo() || target.policy.Country != "" || selected == "block" || routingDNS == nil || !cfgBool("dns.enabled", true) {
-		return nil
+func (c adaptiveController) confirmedApplicationReserve(name string, target applicationTarget, selected string, policy ExitPolicy,
+	resources map[string]routeResource, observations map[string]applicationObservation) (string, time.Time) {
+	if !c.act || c.global.strictGeo() || target.policy.Country != "" || selected == "block" {
+		return "", time.Time{}
 	}
 	primary, reserves := selected, policy.reserves()
 	if selected == globalEgressID {
 		if c.global == nil || c.global.Mode != "adaptive" || len(c.global.Order) < 2 {
-			return nil
+			return "", time.Time{}
 		}
 		primary, reserves = c.global.Order[0], c.global.Order[1:]
 	}
 	base, _, _ := c.choose(selected, policy)
 	if base != primary || c.interfaces[primary] == "" {
-		return nil
+		return "", time.Time{}
 	}
+	var best string
+	var bestEvidence applicationObservation
+	var validUntil time.Time
 	for _, reserve := range reserves {
-		row := observations[applicationProbeKey(name, primary, reserve)]
+		row := observations[applicationTargetKey(name, primary, reserve, target)]
 		expiry := time.Unix(row.At, 0).Add(applicationEvidenceTTL)
 		if !row.Active || !c.available[reserve].up || row.At > c.now.Unix() || !expiry.After(c.now) || c.interfaces[reserve] == "" {
 			continue
@@ -401,47 +583,113 @@ func (c adaptiveController) applicationMatches(name string, target applicationTa
 		if row.Revision != applicationRevision(target, primary, reserve, main, control) {
 			continue
 		}
-		return applicationClients(routingDNS, target, reserve, expiry, owners, c.now)
-	}
-	return nil
-}
-
-func applicationClients(engine *dnsEngine, target applicationTarget, reserve string, until time.Time,
-	owners map[string]string, now time.Time) []applicationMatch {
-	var matches []applicationMatch
-	engine.mu.Lock()
-	for peer, stats := range engine.peers {
-		ip, err := netip.ParseAddr(peer.IP)
-		if err != nil || !ip.Is4() {
-			continue
-		}
-		for _, answer := range stats.answers {
-			expires := answer.addresses[target.addr.Addr().String()]
-			if answer.name != target.host || !expires.After(now) {
+		if row.Source == "zapret2" {
+			iface := main.iface
+			if reserve == "zapret" {
+				iface = control.iface
+			}
+			proof := currentZapretPathProof(target, iface, c.now)
+			if proof.At.IsZero() || proof.Epoch != row.SourceEpoch || proof.At.Unix() < row.SourceAt || reserve == "zapret" && proof.Cause != "responding" {
 				continue
 			}
-			if expires.After(until) {
-				expires = until
+			if end := time.Unix(row.SourceAt, 0).Add(zapretPathProofTTL); end.Before(expiry) {
+				expiry = end
 			}
-			matches = append(matches, applicationMatch{peer.IP, reserve, expires})
-		}
-	}
-	engine.mu.Unlock()
-	if target.policy.DPI != "" {
-		dpiRoutes.Lock()
-		matches = slices.DeleteFunc(matches, func(m applicationMatch) bool {
-			hint := dpiRoutes.hints[dpiRouteKey{m.client, target.addr.Addr().String(), "tcp", int(target.addr.Port())}]
-			return hint.ambiguous || hint.owner == "" || hint.owner != owners[m.client] ||
-				hint.label != target.policy.DPI || !hint.expires.After(now)
-		})
-		for i, m := range matches {
-			expires := dpiRoutes.hints[dpiRouteKey{m.client, target.addr.Addr().String(), "tcp", int(target.addr.Port())}].expires
-			if expires.Before(m.until) {
-				matches[i].until = expires
+			if !expiry.After(c.now) {
+				continue
 			}
 		}
-		dpiRoutes.Unlock()
+		// Prefer a repeatedly reliable reserve only among currently confirmed paths.
+		if best == "" || row.Samples >= 4 &&
+			float64(row.Successes+1)/float64(row.Samples+2) > float64(bestEvidence.Successes+1)/float64(bestEvidence.Samples+2)+0.05 {
+			best, validUntil, bestEvidence = reserve, expiry, row
+		}
 	}
-	slices.SortFunc(matches, func(a, b applicationMatch) int { return strings.Compare(a.client, b.client) })
+	return best, validUntil
+}
+
+func applicationDPIExpiry(target applicationTarget, client string, owners map[string]string, now time.Time) time.Time {
+	dpiRoutes.Lock()
+	defer dpiRoutes.Unlock()
+	hint := dpiRoutes.hints[dpiRouteKey{client, target.addr.Addr().String(), target.policy.network(), int(target.addr.Port())}]
+	if hint.ambiguous || hint.owner == "" || hint.owner != owners[client] || hint.label != target.policy.DPI || !hint.expires.After(now) {
+		return time.Time{}
+	}
+	return hint.expires
+}
+
+func applicationRouteMatches(c adaptiveController, name string, target applicationTarget, choice string, policy ExitPolicy,
+	resources map[string]routeResource, owners map[string]string, observations map[string]applicationObservation,
+	dns map[applicationDNSKey]applicationDNSProof) []applicationMatch {
+	var matches []applicationMatch
+	for key, proof := range dns {
+		if proof.host != target.host || !proof.until.After(c.now) || target.addr.IsValid() && target.addr.Addr() != key.ip {
+			continue
+		}
+		endpoint := target
+		endpoint.addr = netip.AddrPortFrom(key.ip, target.addr.Port())
+		exit, expiry := c.confirmedApplicationReserve(name, endpoint, choice, policy, resources, observations)
+		if exit != "" && target.policy.DPI != "" {
+			dpiExpiry := applicationDPIExpiry(endpoint, key.client, owners, c.now)
+			if dpiExpiry.IsZero() {
+				exit = ""
+			} else if dpiExpiry.Before(expiry) {
+				expiry = dpiExpiry
+			}
+		}
+		if exit == "" {
+			if target.addr.IsValid() {
+				continue // The pre-existing fixed-address rule is emitted separately.
+			}
+			exit, _, _ = c.choose(choice, policy)
+			expiry = proof.until
+		}
+		if proof.until.Before(expiry) {
+			expiry = proof.until
+		}
+		matches = append(matches, applicationMatch{key.client, exit, expiry, endpoint.addr, endpoint.policy.network()})
+	}
+	sortApplicationMatches(matches)
 	return matches
+}
+
+func automaticApplicationMatches(tcp, udp adaptiveController, resources map[string]routeResource,
+	observations map[string]applicationObservation, dns map[applicationDNSKey]applicationDNSProof, signals []applicationSignal) []applicationMatch {
+	if !tcp.act || !globalApplicationDiscovery(tcp.global) {
+		return nil
+	}
+	var matches []applicationMatch
+	for _, signal := range signals {
+		proof := dns[applicationDNSKey{signal.key.client, signal.key.ip}]
+		if signal.name == "registered" || proof.host != signal.host || resources[tcp.global.Order[0]].Mark != signal.mark {
+			continue
+		}
+		controller := tcp
+		if signal.key.protocol == "udp" {
+			controller = udp
+		}
+		target := signal.target()
+		exit, expiry := controller.confirmedApplicationReserve(signal.name, target, globalEgressID, ExitPolicy{}, resources, observations)
+		if exit == "" {
+			continue
+		}
+		if signal.until.Before(expiry) {
+			expiry = signal.until
+		}
+		if proof.until.Before(expiry) {
+			expiry = proof.until
+		}
+		matches = append(matches, applicationMatch{signal.key.client, exit, expiry, target.addr, signal.key.protocol})
+	}
+	sortApplicationMatches(matches)
+	return matches
+}
+
+func sortApplicationMatches(matches []applicationMatch) {
+	slices.SortFunc(matches, func(a, b applicationMatch) int {
+		if result := strings.Compare(a.client, b.client); result != 0 {
+			return result
+		}
+		return a.addr.Compare(b.addr)
+	})
 }

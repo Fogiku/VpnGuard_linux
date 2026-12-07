@@ -27,7 +27,7 @@ DEPLOY = Path(__file__).resolve().parent
 RELEASES = "https://raw.githubusercontent.com/Fogiku/VpnGuard_linux/"
 CORE = ("wireguard-tools", "nftables", "iproute2", "iputils-ping", "ca-certificates",
         "curl", "python3", "procps", "util-linux", "conntrack")
-MODULES = ("amneziawg", "meduza", "zapret2", "olcrtc", "tun2socks", "telemost", "ndpi", "ipsec", "ollama")
+MODULES = ("amneziawg", "meduza", "zapret2", "olcrtc", "tun2socks", "telemost", "ndpi", "ipsec", "openvpn", "ollama")
 ARTIFACT_MODULES = {"amneziawg", "meduza", "zapret2", "tun2socks", "telemost"}
 PACKAGE_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 SYSTEMD = ("vpnguard.service", "vpnguard-nfqws2.service", "vpnguard-ingress-guard.service",
@@ -309,6 +309,9 @@ def install_module(module, artifact, args, token):
     if module == "ipsec":
         apt("strongswan")
         return "strongSwan установлен. Настройте IPsec и зарегистрируйте интерфейс XFRM в панели."
+    if module == "openvpn":
+        apt("openvpn")
+        return "OpenVPN установлен. Настройте клиент и зарегистрируйте его интерфейс TUN в панели."
     if args.ollama_model:
         panel_action(token, "zapret", "ai-setup", {"model": args.ollama_model}, timeout=30)
         return "Установка модели Ollama запущена. Ход отображается в разделе «Искусственный интеллект»."
@@ -492,7 +495,7 @@ def main():
         if args.module and any((receipt.parent / f"{operation}-pending.json").exists()
                                for operation in ("release", "routes", "wg", "netplan")):
             raise RuntimeError("Перед установкой модулей завершите незакрытое изменение шлюза")
-        apt_modules = {"amneziawg", "meduza", "ipsec"}
+        apt_modules = {"amneziawg", "meduza", "ipsec", "openvpn"}
         apt_error = ""
         if apt_modules.intersection(args.module):
             try:

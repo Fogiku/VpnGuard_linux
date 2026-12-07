@@ -11,10 +11,11 @@ import (
 const globalEgressID = "global"
 
 type GlobalEgressPolicy struct {
-	Order   []string `json:"order"`
-	Mode    string   `json:"mode"`
-	IfDown  string   `json:"ifDown"`
-	Country string   `json:"country,omitempty"`
+	Order    []string `json:"order"`
+	Mode     string   `json:"mode"`
+	IfDown   string   `json:"ifDown"`
+	Country  string   `json:"country,omitempty"`
+	AutoApps bool     `json:"autoApps,omitempty"`
 }
 
 func validateGlobalEgress(g *GlobalEgressPolicy) error {
@@ -32,6 +33,9 @@ func validateGlobalEgress(g *GlobalEgressPolicy) error {
 	}
 	if len(g.Order) == 0 || len(g.Order) > 16 {
 		return fmt.Errorf("глобальная политика требует от одного до 16 выходов")
+	}
+	if g.AutoApps && (g.Mode != "adaptive" || len(g.Order) < 2) {
+		return fmt.Errorf("автовыявление приложений требует адаптивной политики с резервом")
 	}
 	if g.IfDown != "block" && g.IfDown != "direct" {
 		return fmt.Errorf("глобальная политика требует явно выбрать Block или Direct при отказе")

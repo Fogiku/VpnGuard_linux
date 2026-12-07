@@ -52,6 +52,7 @@ func setupComponents(receipt bootstrapReceipt) []setupComponent {
 		{"telemost", "Whitelist Bypass · Телемост", "whitelist-bypass", "/usr/local/libexec/vpnguard-telemost-creator"},
 		{"ndpi", "nDPI", "flows", "ndpiReader"},
 		{"ipsec", "strongSwan / IPsec", "add-egress", "ipsec"},
+		{"openvpn", "OpenVPN", "add-egress", "openvpn"},
 		{"ollama", "Ollama", "ai", "ollama"},
 	}
 	items := make([]setupComponent, 0, len(specs))

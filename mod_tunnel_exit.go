@@ -43,6 +43,9 @@ func (m *tunnelExit) Name() string {
 	if m.transport == "xfrm" {
 		return "IPsec XFRM · " + m.iface
 	}
+	if m.transport == "openvpn" {
+		return "OpenVPN · " + m.iface
+	}
 	if m.olcRTC {
 		return "olcRTC · " + m.iface
 	}
@@ -90,7 +93,7 @@ func (m *tunnelExit) Tick() {
 			m.setSt(2, false, "Нет интерфейса XFRM", "Проверьте конфигурацию IPsec")
 			return
 		}
-	} else if m.olcRTC || m.externalTUN {
+	} else if m.olcRTC || m.externalTUN || m.transport == "openvpn" {
 		raw, err := S.ReadFile("/sys/class/net/" + m.iface + "/tun_flags")
 		flags, parseErr := strconv.ParseUint(strings.TrimSpace(raw), 0, 32)
 		if err != nil || parseErr != nil || flags&3 != 1 {
@@ -135,7 +138,8 @@ func (m *tunnelExit) interfaceConflict() bool {
 type transportList struct{ key, value, transport string }
 
 func extraTransportSettings() []transportList {
-	return []transportList{{"vpn.extraAmneziaWG", cfg("vpn.extraAmneziaWG", ""), "awg"}, {"vpn.externalXFRM", cfg("vpn.externalXFRM", ""), "xfrm"}}
+	return []transportList{{"vpn.extraAmneziaWG", cfg("vpn.extraAmneziaWG", ""), "awg"}, {"vpn.externalXFRM", cfg("vpn.externalXFRM", ""), "xfrm"},
+		{"vpn.externalOpenVPN", cfg("vpn.externalOpenVPN", ""), "openvpn"}}
 }
 
 func configuredTunnelExits(wireGuard, olcRTC, externalTUN string, extra ...transportList) ([]*tunnelExit, error) {
@@ -166,6 +170,9 @@ func (m *tunnelExit) DescribeEgress() EgressDescriptor {
 	}
 	if m.transport == "xfrm" {
 		return EgressDescriptor{"ipsec-xfrm", []string{"iproute2", "nftables"}}
+	}
+	if m.transport == "openvpn" {
+		return EgressDescriptor{"openvpn", []string{"openvpn", "iproute2"}}
 	}
 	if m.olcRTC {
 		return EgressDescriptor{"olcrtc", []string{"olcrtc", "tun2socks", "iproute2"}}
