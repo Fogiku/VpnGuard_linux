@@ -44,7 +44,14 @@ func main() {
 	playerJS := flag.String("reserve-player", "", "ранее измеренный JS плеера")
 	progressFD := flag.Int("reserve-progress-fd", -1, "дескриптор прогресса испытания")
 	phase := flag.String("reserve-phase", "Кандидат", "этап испытания")
+	appProbe := flag.Bool("reserve-application-probe", false, "измерение приложения в испытательной сети")
 	flag.Parse()
+	if *appProbe {
+		if runtime.GOOS != "linux" || runIsolatedApplicationProbe(os.Stdin, os.Stdout) != nil {
+			os.Exit(2)
+		}
+		return
+	}
 	if *reserveAddr != "" {
 		ip, err := netip.ParseAddr(*reserveAddr)
 		var targets []string
@@ -290,6 +297,8 @@ func main() {
 	routeAgentRunning = true
 	startRoutes()
 	startGeoEvidence(ctx)
+	recoverZapretApplicationProbe()
+	startRecoveryApplicationSearch(ctx)
 	startApplicationEvidence(ctx)
 	modulePollsDone := startModules(ctx)
 	startEgressStandby(ctx)

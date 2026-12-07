@@ -878,7 +878,7 @@ function pEgress() {
 function pAddEgress() {
   renderInetFields('<div class="card"><p>Укажите имена настроенных интерфейсов. Списки дополнительных выходов применяются после перезапуска VpnGuard.</p>' +
     '<div class="row"><a href="#awg">Профили AmneziaWG Client</a><a href="#meduza">MeduzaVPN</a><a href="#olc">olcRTC</a></div></div>',
-    ['vpn.extraWireGuard','vpn.extraAmneziaWG','vpn.externalTUN','vpn.externalXFRM','vpn.externalOpenVPN','vpn.olcRTC']);
+    ['vpn.extraWireGuard','vpn.extraAmneziaWG','vpn.externalTUN','vpn.externalXFRM','vpn.externalOpenVPN','vpn.externalOpenConnect','vpn.externalVTI','vpn.olcRTC']);
 }
 
 const globalModes = {adaptive:'Адаптивный приоритет',priority:'Строгий приоритет',latency:'Минимальная задержка',
@@ -909,20 +909,45 @@ function pProblemTraffic() {
   const applications = blockHtml({title:'Прикладные политики', empty:'Приложения пока не зарегистрированы.',
     cols:['ID','Цель','Транспорт','Адреса','nDPI','Страна'], rows:Object.entries(R.configuration?.applications || {}).map(([id, app]) =>
       [id,app.url,app.transport || 'https',app.ipv4 || 'По DNS клиента',app.dpi || '—',app.country || '—'])});
+  const diagnoses = {reachable:'Доступно','http-451':'Ответ HTTP 451','local-probe-error':'Локальный сбой пробы',
+    inconclusive:'Причина не определена','dns-discrepancy':'Расхождение DNS','tls-name-selective':'Различаются TLS-имена на том же IP и порту',
+    'ip-path-suspected':'Подозрение на IP-фильтрацию или отказ маршрута','tcp-path-selective':'Сбой на этапе TCP',
+    'quic-path-selective':'Избирательно недоступен QUIC','tls-path-selective':'Сбой TLS','application-timeout':'Тайм-аут приложения'};
+  const observations = Object.entries(S.applicationEvidence || {}).sort((a,b) => b[1].at - a[1].at);
   const registry = blockHtml({title:'Реестр проблемного трафика', empty:'Нет сохранённых парных проб.',
-    cols:['Политика и выходы','Источник','Результат основного','Результат резерва','Состояние','Ответы резерва','Когда'],
-    rows:Object.entries(S.applicationEvidence || {}).sort((a,b) => b[1].at - a[1].at).map(([id,row]) =>
-      [id,row.source || 'https',row.cause,row.control,row.active && Date.now() / 1000 - row.at < 240 ? 'Резерв подтверждён' : 'Наблюдение',
-        row.samples ? `${row.successes || 0} / ${row.samples}` : '—',displayDate(row.at * 1000)])});
+    cols:['Политика и выходы','Транспорт','Вывод','Основной','Резерв','Стабильные пробы','Когда'],
+    rows:observations.map(([id,row]) => [id,row.transport || row.source || 'https',diagnoses[row.diagnosis] || '—',row.cause,row.control,
+      row.stableProbes ? `${row.stableProbes} за ${row.at - row.stableSince} с` : '—',displayDate(row.at * 1000)])});
+  const eligible = observations.filter(([,row]) => row.active && row.diagnosis !== 'ip-path-suspected' &&
+    ['https','quic'].includes(row.transport) && row.endpoint?.endsWith(':443') && Date.now() / 1000 - row.at < 240);
+  const searchForm = eligible.length ? `<div class="card"><form id="app-recovery-search">
+    <label for="app-recovery-observation">Подтверждённая проблема</label>
+    <select id="app-recovery-observation" name="observation">${eligible.map(([id]) => `<option value="${esc(id)}">${esc(id)}</option>`).join('')}</select>
+    <label for="app-recovery-provider">Испытательный выход</label>
+    <select id="app-recovery-provider" name="provider">${R.exits.filter(e => e.id !== 'direct' && e.id !== 'block' && e.up && !e.disabled).map(e => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('')}</select>
+    <button type="submit">Испытать решение</button></form></div>` : '';
+  const searchHistory = blockHtml({title:'Испытания приложений', empty:'Прикладных испытаний пока нет.',
+    cols:['Выход','Транспорт','Напрямую','Кандидат','Итог','Когда'],
+    rows:Object.values(S.applicationRecovery || {}).sort((a,b) => b.at - a.at).map(item =>
+      [exitLabel(item.provider),item.transport,(item.direct || []).join(' / ') || '—',(item.candidate || []).join(' / ') || '—',item.detail,displayDate(item.at * 1000)])});
   const summary = S.applicationSummary || {};
   renderInetFields(applications + `<div class="card row"><button id="edit-applications">Изменить прикладные политики</button><a href="#routes">Правила маршрутизации</a>
     <a href="#global">Автовыявление ${R.configuration?.global?.autoApps ? 'включено' : 'выключено'}</a>
-    <span>Подозрительных адресов ${esc(summary.suspectedEndpoints || 0)} · подтверждённых резервов ${esc(summary.confirmedReserves || 0)}</span></div>` + registry + detail +
+    <span>Подозрительных адресов ${esc(summary.suspectedEndpoints || 0)} · подтверждённых резервов ${esc(summary.confirmedReserves || 0)}</span></div>` + registry + searchForm + searchHistory + detail +
     blockHtml({title:'Недавние проверки HTTPS', empty:'Нет свежих результатов диагностики HTTPS.',
     cols:['Выход','Результат','Область','Код HTTP','Время'], rows:(S.pathDiagnostics || []).map(r =>
       [exitLabel(r.exit),r.cause,r.scope,r.httpStatus || '—',displayDate(r.observedAt * 1000)])}) +
     '<div class="card row"><a href="#flows">Потоки и приложения</a><a href="#diag">Диагностика</a></div>',
     ['net.diagnoseHTTPS','vpn.probeUrl']);
+  if ($('app-recovery-search')) $('app-recovery-search').onsubmit = async ev => {
+    ev.preventDefault();
+    const form = ev.currentTarget;
+    const button = form.querySelector('button');
+    button.disabled = true;
+    const result = await post('recovery/search/start', Object.fromEntries(new FormData(form)), true);
+    if (result) toast('Испытание добавлено в очередь');
+    if (button.isConnected) button.disabled = false;
+  };
   if ($('edit-applications')) $('edit-applications').onclick = () => {
     const draft = RT(R);
     modal(`<form id="application-policies"><label for="application-json">Прикладные политики JSON</label>

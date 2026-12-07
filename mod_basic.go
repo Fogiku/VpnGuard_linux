@@ -86,6 +86,8 @@ func (m *inet) Fields() []Field {
 		fb("vpn.extraAmneziaWG", "Дополнительные выходы AmneziaWG", "text", "", "Имена настроенных AmneziaWG-интерфейсов. Список применяется после перезапуска агента."),
 		fb("vpn.externalXFRM", "Интерфейсы IPsec XFRM", "text", "", "Имена XFRM-интерфейсов, уже созданных службой IPsec. Список применяется после перезапуска агента."),
 		fb("vpn.externalOpenVPN", "Интерфейсы OpenVPN", "text", "", "Имена уже настроенных TUN-интерфейсов OpenVPN. Список применяется после перезапуска агента."),
+		fb("vpn.externalOpenConnect", "Интерфейсы OpenConnect", "text", "", "Имена настроенных TUN-интерфейсов OpenConnect. Список применяется после перезапуска агента."),
+		fb("vpn.externalVTI", "Интерфейсы IPsec VTI", "text", "", "Имена настроенных интерфейсов VTI IPv4. Список применяется после перезапуска агента."),
 
 		fb("vpn.probeUrl", "Адрес для проверки туннелей", "text", "https://1.1.1.1", ""),
 		fb("net.qualityEnabled", "Измерять качество соединений", "bool", "true", "Пять ICMP-пакетов примерно раз в 30 секунд через WAN и активные VPN. Автовыбор использует две сопоставимые серии и включается отдельно для каждой политики."),
@@ -139,7 +141,8 @@ func (m *inet) Set(key, value string) error {
 		}
 		return setCfg(key, strings.Join(names, ","))
 	}
-	if key == "vpn.extraWireGuard" || key == "vpn.olcRTC" || key == "vpn.externalTUN" || key == "vpn.extraAmneziaWG" || key == "vpn.externalXFRM" || key == "vpn.externalOpenVPN" {
+	if key == "vpn.extraWireGuard" || key == "vpn.olcRTC" || key == "vpn.externalTUN" || key == "vpn.extraAmneziaWG" || key == "vpn.externalXFRM" || key == "vpn.externalOpenVPN" ||
+		key == "vpn.externalOpenConnect" || key == "vpn.externalVTI" {
 		m.tk.Lock()
 		defer m.tk.Unlock()
 		values := map[string]string{

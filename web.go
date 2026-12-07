@@ -267,6 +267,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	if page == "problem-traffic" {
 		out["pathDiagnostics"] = recentPathDiagnostics(now.Unix())
 		out["applicationEvidence"] = applicationEvidenceView()
+		out["applicationRecovery"] = recoveryApplicationSearchView()
 		out["applicationSummary"] = summarizeApplications(now)
 	}
 	if page == "modules" {
@@ -605,6 +606,21 @@ func webHandler(addr string) http.Handler {
 	api("log", false, func(map[string]json.RawMessage) (any, error) { return snapshotAgentLog(), nil })
 	api("recovery/catalog", false, func(map[string]json.RawMessage) (any, error) {
 		return map[string]any{"schemaVersion": 1, "providers": recoveryProvidersView(), "experience": recoveryExperienceView()}, nil
+	})
+	api("recovery/search", false, func(map[string]json.RawMessage) (any, error) {
+		return map[string]any{"schemaVersion": 1, "results": recoveryApplicationSearchView()}, nil
+	})
+	api("recovery/search/start", true, func(b map[string]json.RawMessage) (any, error) {
+		if err := routeProtocol(b); err != nil {
+			return nil, err
+		}
+		observation := str(b, "observation")
+		plan, ok := resolveApplicationSearchPlan(observation)
+		if !ok {
+			return nil, fmt.Errorf("приложение или маршрут отсутствуют в действующей политике")
+		}
+		key, err := enqueueApplicationSearch(str(b, "provider"), plan, applicationEvidenceView()[observation], false)
+		return map[string]string{"id": key}, err
 	})
 	apiContext("recovery/trial", true, func(ctx context.Context, b map[string]json.RawMessage) (any, error) {
 		if err := routeProtocol(b); err != nil {

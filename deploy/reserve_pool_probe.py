@@ -1,6 +1,7 @@
 """Check one profile inside the administrator's dedicated, routed test namespace."""
 from contextlib import contextmanager, nullcontext
 import json
+import ipaddress
 import os
 from pathlib import Path
 import pwd
@@ -122,7 +123,8 @@ def verify(job):
         raise ValueError('требуется отдельная сеть и PID namespace')
     if not re.fullmatch(r'[A-Za-z0-9_-]{11}', job['video']):
         raise ValueError('неверный ID контрольного ролика')
-    for host in ('www.youtube.com', 'gateway.discord.gg', 'example.com'):
+    app = job.get('application')
+    for host in (() if app else ('www.youtube.com', 'gateway.discord.gg', 'example.com')):
         try:
             socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
         except socket.gaierror:
@@ -142,6 +144,11 @@ add rule inet {table} test meta skuid @users meta nfproto ipv6 reject
 add rule inet {table} test meta skuid @users tcp dport {{ 80,443 }} ct original packets 1-9 queue num 200
 add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1-9 queue num 200
 '''
+    if app:
+        destination = ipaddress.IPv4Address(app['Address'].split(':', 1)[0])
+        transport = {'quic': 'udp', 'https': 'tcp'}[app['Transport']]
+        rules = '\n'.join(line for line in rules.splitlines() if 'queue num' not in line)
+        rules += f'\nadd rule inet {table} test meta skuid @users ip daddr {destination} {transport} dport 443 ct original packets 1-9 queue num 200\n'
     if Path('/proc/sys/net/netfilter/nf_conntrack_acct').read_text().strip() != '1':
         raise ValueError('в испытательной сети требуется nf_conntrack_acct=1')
     with tempfile.TemporaryDirectory() as home:
@@ -154,7 +161,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
         def client(cmd, data, timeout, **options):
             return subprocess.run(cmd, input=data, text=True, capture_output=True, timeout=timeout,
                                   user=user.pw_uid, group=user.pw_gid, extra_groups=[], env=env, cwd=home, **options)
-        if not job.get('compare'):
+        if not app and not job.get('compare'):
             ready = client([python, '-c', 'from playwright.sync_api import sync_playwright\n'
                             'with sync_playwright() as p: p.chromium.launch(chromium_sandbox=True).close()'], '', 35)
             if ready.returncode:
@@ -164,7 +171,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
         queues = Path('/proc/net/netfilter/nfnetlink_queue')
         if queues.exists() and any(line.split()[:1] == ['200'] for line in queues.read_text().splitlines()):
             raise ValueError('очередь 200 испытательной сети уже занята')
-        plain = job.get('plain') and job.get('component') == 'tcp'
+        plain = job.get('plain') and (app or job.get('component') == 'tcp')
         if plain:
             rules = rules.replace('queue num 200', 'counter')
         with (nullcontext(None) if plain else subprocess.Popen(['/opt/zapret2/nfq2/nfqws2', *job['args']], cwd='/opt/zapret2',
@@ -182,6 +189,16 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         raise ValueError('нет подтверждения владения испытательной очередью')
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
+                    if app:
+                        run = client([job['exe'], '--reserve-application-probe'],
+                                     json.dumps({'Target': app, 'Parent': job['parent']}), 8)
+                        after = queue(proc.pid) if proc else None
+                        if (run.returncode or (not plain and
+                                (not after or after[:2] != initial[:2] or after[2] == initial[2]))):
+                            return result(False, False, 'Прикладная проба или очередь не подтверждена')
+                        outcome = json.loads(run.stdout)
+                        measured = outcome in ('responding', 'http-451', 'timeout', 'connect-timeout', 'connect', 'tls', 'http-other')
+                        return dict(result(outcome == 'responding', measured, 'Измерение приложения'), AppOutcome=outcome)
                     if job.get('enduranceOnly'):
                         progress(job, phase + ' · 90 секунд видео, CDN и Discord')
                         return endurance_probe(job, python, client, proc, initial)
@@ -313,8 +330,25 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         proc.kill()
 
 
+def qualify_application(job, probe, wait):
+    direct, candidate = [], []
+    for path in ('direct', 'candidate', 'candidate', 'candidate', 'direct'):
+        if len(candidate) in (1, 2):
+            wait(15)
+        trial = probe(dict(job, plain=path == 'direct'))
+        if not trial['Measured']:
+            return dict(result(False, False, trial['Detail']), Direct=direct, Candidate=candidate)
+        (direct if path == 'direct' else candidate).append(trial['AppOutcome'])
+    blocked = all(value in ('http-451', 'timeout', 'connect-timeout', 'connect', 'tls') for value in direct)
+    sustained = candidate == ['responding'] * 3
+    return dict(result(blocked and sustained, True, 'Две прямые пробы и три пробы профиля за 30 секунд'),
+                Direct=direct, Candidate=candidate)
+
+
 def qualify(job, probe=verify):
     started = time.monotonic()
+    if job.get('application'):
+        return qualify_application(job, probe, time.sleep)
     if job.get('component'):
         candidate = dict(job, phase='Кандидат')
         reference = dict(job, args=job['baseline'], phase='Сравнение')

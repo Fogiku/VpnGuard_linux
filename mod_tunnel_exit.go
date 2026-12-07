@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,7 @@ type tunnelExit struct {
 	standbyActive atomic.Bool
 	prewarmedAt   atomic.Int64
 	failedProbes  atomic.Int32
+	probeIdentity atomic.Pointer[string]
 }
 
 var extraIfaceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$`)
@@ -45,6 +47,12 @@ func (m *tunnelExit) Name() string {
 	}
 	if m.transport == "openvpn" {
 		return "OpenVPN · " + m.iface
+	}
+	if m.transport == "openconnect" {
+		return "OpenConnect · " + m.iface
+	}
+	if m.transport == "vti" {
+		return "IPsec VTI · " + m.iface
 	}
 	if m.olcRTC {
 		return "olcRTC · " + m.iface
@@ -82,18 +90,19 @@ func (m *tunnelExit) Tick() {
 			return
 		}
 	}
-	if m.transport == "xfrm" {
+	var peerIdentity string
+	if m.transport == "xfrm" || m.transport == "vti" {
 		output, code := run("ip", "-d", "-j", "link", "show", "dev", m.iface)
 		var links []struct {
 			Info struct {
 				Kind string `json:"info_kind"`
 			} `json:"linkinfo"`
 		}
-		if code != 0 || json.Unmarshal([]byte(output), &links) != nil || len(links) != 1 || links[0].Info.Kind != "xfrm" {
-			m.setSt(2, false, "Нет интерфейса XFRM", "Проверьте конфигурацию IPsec")
+		if code != 0 || json.Unmarshal([]byte(output), &links) != nil || len(links) != 1 || links[0].Info.Kind != m.transport {
+			m.setSt(2, false, "Нет интерфейса "+strings.ToUpper(m.transport), "Проверьте конфигурацию IPsec")
 			return
 		}
-	} else if m.olcRTC || m.externalTUN || m.transport == "openvpn" {
+	} else if m.olcRTC || m.externalTUN || m.transport == "openvpn" || m.transport == "openconnect" {
 		raw, err := S.ReadFile("/sys/class/net/" + m.iface + "/tun_flags")
 		flags, parseErr := strconv.ParseUint(strings.TrimSpace(raw), 0, 32)
 		if err != nil || parseErr != nil || flags&3 != 1 {
@@ -106,11 +115,14 @@ func (m *tunnelExit) Tick() {
 			tool = "awg"
 		}
 		peers, code := run(tool, "show", m.iface, "peers")
-		if code != 0 || len(strings.Fields(peers)) == 0 {
+		keys := strings.Fields(peers)
+		if code != 0 || len(keys) == 0 {
 			m.countFailedStandbyProbe()
 			m.setSt(2, false, "Туннель недоступен", "Проверьте интерфейс WireGuard и наличие пира")
 			return
 		}
+		slices.Sort(keys)
+		peerIdentity = strings.Join(keys, " ")
 	}
 	if !probe(m.iface, cfg("vpn.probeUrl", "https://1.1.1.1")) {
 		m.countFailedStandbyProbe()
@@ -118,6 +130,9 @@ func (m *tunnelExit) Tick() {
 		return
 	}
 	m.failedProbes.Store(0)
+	index, _ := S.ReadFile("/sys/class/net/" + m.iface + "/ifindex")
+	identity := draftHash(m.ID() + "\x00" + strings.TrimSpace(index) + "\x00" + peerIdentity)
+	m.probeIdentity.Store(&identity)
 	var counters [][2]string
 	if m.olcRTC || m.externalTUN {
 		rx, _ := S.ReadFile("/sys/class/net/" + m.iface + "/statistics/rx_bytes")
@@ -125,6 +140,13 @@ func (m *tunnelExit) Tick() {
 		counters = append(counters, [2]string{"Принято через TUN", olcBytes(rx)}, [2]string{"Передано через TUN", olcBytes(tx)})
 	}
 	m.setSt(0, true, "Подключено", "", counters...)
+}
+
+func (m *tunnelExit) RecoveryStrategyIdentity() string {
+	if identity := m.probeIdentity.Load(); identity != nil {
+		return *identity
+	}
+	return ""
 }
 
 func (m *tunnelExit) interfaceConflict() bool {
@@ -139,7 +161,9 @@ type transportList struct{ key, value, transport string }
 
 func extraTransportSettings() []transportList {
 	return []transportList{{"vpn.extraAmneziaWG", cfg("vpn.extraAmneziaWG", ""), "awg"}, {"vpn.externalXFRM", cfg("vpn.externalXFRM", ""), "xfrm"},
-		{"vpn.externalOpenVPN", cfg("vpn.externalOpenVPN", ""), "openvpn"}}
+		{"vpn.externalOpenVPN", cfg("vpn.externalOpenVPN", ""), "openvpn"},
+		{"vpn.externalOpenConnect", cfg("vpn.externalOpenConnect", ""), "openconnect"},
+		{"vpn.externalVTI", cfg("vpn.externalVTI", ""), "vti"}}
 }
 
 func configuredTunnelExits(wireGuard, olcRTC, externalTUN string, extra ...transportList) ([]*tunnelExit, error) {
@@ -173,6 +197,12 @@ func (m *tunnelExit) DescribeEgress() EgressDescriptor {
 	}
 	if m.transport == "openvpn" {
 		return EgressDescriptor{"openvpn", []string{"openvpn", "iproute2"}}
+	}
+	if m.transport == "openconnect" {
+		return EgressDescriptor{"openconnect", []string{"openconnect", "iproute2"}}
+	}
+	if m.transport == "vti" {
+		return EgressDescriptor{"ipsec-vti", []string{"iproute2", "nftables"}}
 	}
 	if m.olcRTC {
 		return EgressDescriptor{"olcrtc", []string{"olcrtc", "tun2socks", "iproute2"}}

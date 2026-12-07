@@ -109,3 +109,9 @@ func (m *meduza) measureRecoveryProtocol(ctx context.Context, candidate, origina
 	result.Detail += ". Исходный протокол восстановлен"
 	return result, nil
 }
+
+// Application endurance checks retain the current service, endpoint and
+// protocol. The existing maintenance contract handles protocol replacement.
+func (m *meduza) SearchRecoveryApplication(ctx context.Context, req RecoveryApplicationSearchRequest) (RecoveryApplicationSearchResult, error) {
+	return measureRecoveryTunnelApplication(ctx, m.ID(), zapretRecoveryTarget(req.Target))
+}

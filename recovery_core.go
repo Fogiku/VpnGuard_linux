@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"strings"
 	"time"
@@ -104,7 +105,8 @@ func recoveryIdentity(p EgressProvider) string {
 func (p recoveryProbePath) measure(ctx context.Context, target applicationTarget, previous *RecoveryProof, now time.Time) (RecoveryProof, bool) {
 	if p.adapter != nil {
 		proof, ok := p.adapter.MeasureRecovery(ctx, recoveryTarget(target), recoveryBinding(p.binding), now)
-		if !ok || proof.Source == "" || proof.ObservedAt <= 0 || proof.ObservedAt > now.Unix() || proof.ExpiresAt <= now.Unix() ||
+		measuredAt := time.Now().Unix()
+		if !ok || proof.Source == "" || proof.ObservedAt <= 0 || proof.ObservedAt > max(measuredAt, now.Unix()) || proof.ExpiresAt <= measuredAt ||
 			sameRecoveryGeneration(previous, &proof) && proof.ObservedAt <= previous.ObservedAt {
 			return RecoveryProof{}, false
 		}
@@ -142,7 +144,9 @@ func measureRecoveryPair(ctx context.Context, target applicationTarget, primary,
 	}
 	r := applicationObservation{Primary: primary.provider.ID(), Reserve: reserve.provider.ID(),
 		Cause: proofs[0].Outcome, Control: proofs[1].Outcome, Source: proofs[0].Source,
-		At: time.Now().Unix(), PrimaryProof: &proofs[0], ReserveProof: &proofs[1]}
+		At: time.Now().Unix(), PrimaryProof: &proofs[0], ReserveProof: &proofs[1],
+		Endpoint: target.addr.String(), Host: target.host, Transport: recoveryTarget(target).Transport,
+		PrimaryPath: fmt.Sprintf("%s/%d", primary.binding.iface, primary.binding.mark)}
 	if reserve.adapter != nil {
 		r.Source = proofs[1].Source
 	}

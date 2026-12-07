@@ -39,7 +39,7 @@ def replay(binary, executable):
         token = "navigation-test-panel-token"
         (root / "config.json").write_text(json.dumps({"web.token": token, "zapret.enabled": "false", "net.wan": "eth0"}))
         (root / "bootstrap.json").write_text(json.dumps({
-            "version": "1.9.138", "ubuntu": "24.04", "arch": "amd64", "state": "ready",
+            "version": "1.9.139", "ubuntu": "24.04", "arch": "amd64", "state": "ready",
             "modules": {"ndpi": {"state": "failed", "message": "Пакет недоступен в текущих репозиториях"}},
         }))
         (root / "zapret-experience.json").write_text(json.dumps({

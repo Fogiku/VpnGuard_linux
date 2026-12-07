@@ -376,8 +376,8 @@ func zapretCounterChain(match, incoming string) string {
 	return fmt.Sprintf(`  chain zapret {
     type filter hook postrouting priority mangle; policy accept;
 %[2]s    %[1]s counter comment "zapret.out"
-    %[1]s tcp dport { 80, 443 } ct original packets 1-9 counter queue num 200 bypass comment "zapret.queue.tcp"
-    %[1]s udp dport 443 ct original packets 1-9 counter queue num 200 bypass comment "zapret.queue.udp"
+    %[1]s tcp dport { 80, 443 } ct direction original ct original packets 1-9 counter queue num 200 bypass comment "zapret.queue.tcp"
+    %[1]s udp dport 443 ct direction original ct original packets 1-9 counter queue num 200 bypass comment "zapret.queue.udp"
   }
 `, match, incoming)
 }

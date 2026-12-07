@@ -3,6 +3,8 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strconv"
@@ -78,4 +80,63 @@ func TestZapretTrialLinux(t *testing.T) {
 		t.Fatalf("failed candidate: %d %s", code, out)
 	}
 
+	t.Run("bound-UDP-queue-window", testBoundApplicationQueueWindow)
+
+}
+
+func testBoundApplicationQueueWindow(t *testing.T) {
+	for _, cmd := range [][]string{
+		{"ip", "link", "set", "lo", "up"},
+		{"ip", "addr", "add", "192.0.2.5/32", "dev", "lo"},
+		{"sysctl", "-w", "net.netfilter.nf_conntrack_acct=1"},
+	} {
+		if out, code := run(cmd[0], cmd[1:]...); code != 0 {
+			t.Fatalf("%v: %s", cmd, out)
+		}
+	}
+	target := applicationTarget{policy: ApplicationPolicy{URL: "https://app.example/", Transport: "quic"},
+		host: "app.example", addr: netip.MustParseAddrPort("192.0.2.5:443")}
+	listener, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(target.addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if out, code := S.Run(4*time.Second, zapretAppProbeRules(target, "lo"), "nft", "-f", "-"); code != 0 {
+		t.Fatalf("bound queue rules: %s", out)
+	}
+	defer run("nft", "delete", "table", "inet", zapretAppProbeTable)
+	dialer, err := dnsUpstreamDialer(dnsEgressBinding{"lo", zapretAppProbeMark})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := dialer.DialContext(t.Context(), "udp4", target.addr.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bound.Close()
+	ordinary, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(target.addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ordinary.Close()
+	_ = listener.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 1)
+	for i := 0; i < 17; i++ {
+		var path net.Conn = bound
+		if i == 16 {
+			path = ordinary
+		}
+		if _, err := path.Write([]byte{byte(i)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := listener.ReadFromUDP(buf); err != nil || buf[0] != byte(i) {
+			t.Fatalf("datagram %d: %v", i, err)
+		}
+	}
+	output, code := run("nft", "list", "chain", "inet", zapretAppProbeTable, "test")
+	queued := queuedProbePackets(output)
+	if code != 0 || queued != 9 {
+		t.Fatalf("queued %d out of 17 datagrams: %s", queued, output)
+	}
+	t.Logf("%d of 16 marked datagrams entered NFQUEUE, all reached the receiver", queued)
 }

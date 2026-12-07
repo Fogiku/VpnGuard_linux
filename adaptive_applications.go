@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -112,6 +114,13 @@ type applicationObservation struct {
 	Samples      int            `json:"samples,omitempty"`
 	Successes    int            `json:"successes,omitempty"`
 	Source       string         `json:"source,omitempty"`
+	PrimaryPath  string         `json:"primaryPath,omitempty"`
+	Endpoint     string         `json:"endpoint,omitempty"`
+	Host         string         `json:"host,omitempty"`
+	Transport    string         `json:"transport,omitempty"`
+	Diagnosis    string         `json:"diagnosis,omitempty"`
+	StableSince  int64          `json:"stableSince,omitempty"`
+	StableProbes int            `json:"stableProbes,omitempty"`
 	PrimaryProof *RecoveryProof `json:"primaryProof,omitempty"`
 	ReserveProof *RecoveryProof `json:"reserveProof,omitempty"`
 }
@@ -183,11 +192,17 @@ func recordApplicationProbe(previous, row applicationObservation) applicationObs
 		sameRecoveryGeneration(previous.ReserveProof, row.ReserveProof) && row.At > previous.At && row.At-previous.At < int64(applicationEvidenceTTL/time.Second) {
 		row.Failures, row.Recoveries = previous.Failures, previous.Recoveries
 		row.Active, row.ChangedAt = previous.Active, previous.ChangedAt
+		row.StableSince, row.StableProbes = previous.StableSince, previous.StableProbes
 	}
 	if row.Control != "responding" {
 		row.Failures, row.Recoveries, row.Active = 0, 0, false
+		row.StableSince, row.StableProbes = 0, 0
 		return row
 	}
+	if row.StableProbes == 0 {
+		row.StableSince = row.At
+	}
+	row.StableProbes = min(512, row.StableProbes+1)
 	if row.Cause == "responding" {
 		row.Failures = 0
 		row.Recoveries = min(2, row.Recoveries+1)
@@ -198,7 +213,7 @@ func recordApplicationProbe(previous, row applicationObservation) applicationObs
 	}
 	row.Recoveries = 0
 	switch row.Cause {
-	case "connect", "tls", "http-451", "timeout", "dns-error":
+	case "connect", "connect-timeout", "tls", "http-451", "timeout", "dns-error":
 		row.Failures = min(2, row.Failures+1)
 	default:
 		row.Failures, row.Active = 0, false
@@ -226,13 +241,21 @@ func probeApplication(ctx context.Context, target applicationTarget, binding dns
 		}}
 	client := http.Client{Timeout: 4 * time.Second, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var tcpConnected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		ConnectDone: func(_, _ string, err error) { tcpConnected.Store(err == nil) },
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target.policy.URL, nil)
 	if err != nil {
 		return "request"
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return applicationNetworkOutcome(err)
+		outcome := applicationNetworkOutcome(err)
+		if outcome == "timeout" && !tcpConnected.Load() {
+			return "connect-timeout"
+		}
+		return outcome
 	}
 	defer resp.Body.Close()
 	return applicationHTTPOutcome(resp.StatusCode)
@@ -346,8 +369,14 @@ func nextApplicationPlan(plans []applicationProbePlan, previous map[string]appli
 		plan := plans[(i+cursor)%len(plans)]
 		key := applicationTargetKey(plan.name, plan.primary, plan.reserve, plan.target)
 		at := max(previous[key].At, attempted[key])
-		if plan.priority && cursor%4 != 0 && now-at >= 12 {
-			at -= 30
+		row := previous[key]
+		if cursor%4 != 0 && now-at >= 12 {
+			switch {
+			case row.Active && row.At+int64(applicationEvidenceTTL/time.Second)-now <= 45:
+				at -= 45
+			case plan.priority || row.Failures == 1 || row.StableProbes > 0 && row.StableProbes < 3:
+				at -= 30
+			}
 		}
 		if i == 0 || at < oldest {
 			oldest, selected = at, plan
@@ -458,11 +487,16 @@ func collectApplicationEvidence(ctx context.Context, cursor int, attempted map[s
 	}
 	previous := applicationEvidence.Rows[key]
 	row = recordApplicationProbe(previous, row)
+	row.Diagnosis = diagnoseRecoveryApplication(row, applicationEvidence.Rows)
 	applicationEvidence.Rows[key] = row
 	applicationEvidence.dirty = true
 	applicationEvidence.Unlock()
 	if row.Active && !previous.Active {
 		requestRecoverySearch(p.primary)
+	}
+	if row.Active && row.StableProbes >= 3 && row.At-row.StableSince >= 30 &&
+		(row.Transport == "https" || row.Transport == "quic") && row.Diagnosis != "ip-path-suspected" {
+		queueAutomaticRecoverySearch(p, row)
 	}
 	flushApplicationEvidence(time.Now(), previous.Active != row.Active)
 	if previous.Active != row.Active {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,11 +15,12 @@ import (
 const zapretPathProofTTL = 150 * time.Second
 
 type zapretPathProof struct {
-	Endpoint string
-	Address  netip.Addr
-	At       time.Time
-	Cause    string
-	Epoch    uint64
+	Endpoint  string
+	Transport string
+	Address   netip.Addr
+	At        time.Time
+	Cause     string
+	Epoch     uint64
 }
 
 var zapretAdaptiveCheck, zapretAdaptiveRecovery atomic.Bool
@@ -66,7 +68,7 @@ func makeZapretPathProof(endpoint, output string, status int, now time.Time) zap
 			cause = "connect"
 		}
 	}
-	return zapretPathProof{Endpoint: key, Address: ip, At: now, Cause: cause}
+	return zapretPathProof{Endpoint: key, Transport: "https", Address: ip, At: now, Cause: cause}
 }
 
 func publishZapretPathProofs(iface string, rows []zapretPathProof) {
@@ -81,18 +83,32 @@ func publishZapretPathProofs(iface string, rows []zapretPathProof) {
 			break
 		}
 	}
-	zapretPathProofs.Lock()
-	zapretPathProofs.iface = iface
-	zapretPathProofs.rows = nil
 	if listening {
-		for _, row := range rows {
-			if row.Endpoint != "" {
-				row.Epoch = zapretPathProofs.epoch
-				zapretPathProofs.rows = append(zapretPathProofs.rows, row)
-			}
-		}
+		storeZapretProofs(iface, rows, time.Now())
 	}
-	zapretPathProofs.Unlock()
+}
+
+func storeZapretProofs(iface string, rows []zapretPathProof, now time.Time) {
+	zapretPathProofs.Lock()
+	defer zapretPathProofs.Unlock()
+	if iface != zapretPathProofs.iface {
+		zapretPathProofs.rows = nil
+		zapretPathProofs.epoch++
+	}
+	zapretPathProofs.iface = iface
+	for _, row := range rows {
+		if row.Endpoint == "" {
+			continue
+		}
+		zapretPathProofs.rows = slices.DeleteFunc(zapretPathProofs.rows, func(old zapretPathProof) bool {
+			return now.Sub(old.At) >= zapretPathProofTTL || row.Endpoint == old.Endpoint && row.Address == old.Address && row.Transport == old.Transport
+		})
+		row.Epoch = zapretPathProofs.epoch
+		zapretPathProofs.rows = append(zapretPathProofs.rows, row)
+	}
+	if len(zapretPathProofs.rows) > 128 {
+		zapretPathProofs.rows = zapretPathProofs.rows[len(zapretPathProofs.rows)-128:]
+	}
 }
 
 func clearZapretPathProofs() {
@@ -103,7 +119,7 @@ func clearZapretPathProofs() {
 }
 
 func currentZapretPathProof(target applicationTarget, iface string, now time.Time) zapretPathProof {
-	if target.policy.network() != "tcp" || target.addr.Port() != 443 || !cfgBool("zapret.enabled", true) {
+	if target.addr.Port() != 443 || !cfgBool("zapret.enabled", true) {
 		return zapretPathProof{}
 	}
 	key := zapretProofEndpoint(target.policy.URL)
@@ -113,24 +129,32 @@ func currentZapretPathProof(target applicationTarget, iface string, now time.Tim
 		return zapretPathProof{}
 	}
 	for _, row := range zapretPathProofs.rows {
-		if row.Endpoint == key && row.Address == target.addr.Addr() && !row.At.After(now) && now.Sub(row.At) < zapretPathProofTTL {
+		if row.Endpoint == key && row.Transport == recoveryTarget(target).Transport && row.Address == target.addr.Addr() && !row.At.After(now) && now.Sub(row.At) < zapretPathProofTTL {
 			return row
 		}
 	}
 	return zapretPathProof{}
 }
 
-func (m *zapret2) SupportsRecoveryProbe(transport string) bool { return transport == "https" }
+func (m *zapret2) SupportsRecoveryProbe(transport string) bool {
+	return transport == "https" || transport == "quic"
+}
 
 func zapretRecoveryTarget(target RecoveryProbeTarget) applicationTarget {
 	return applicationTarget{policy: ApplicationPolicy{URL: target.URL, Transport: target.Transport},
 		host: target.Host, addr: target.Address}
 }
 
-func (m *zapret2) MeasureRecovery(_ context.Context, target RecoveryProbeTarget, binding RecoveryProbeBinding, now time.Time) (RecoveryProof, bool) {
-	zapretAdaptiveCheck.Store(true)
-	path := currentZapretPathProof(zapretRecoveryTarget(target), binding.Interface, now)
+func (m *zapret2) MeasureRecovery(ctx context.Context, target RecoveryProbeTarget, binding RecoveryProbeBinding, now time.Time) (RecoveryProof, bool) {
+	app := zapretRecoveryTarget(target)
+	path := currentZapretPathProof(app, binding.Interface, now)
+	if path.At.IsZero() || now.Sub(path.At) >= 15*time.Second {
+		if m.probeRecoveryApplication(ctx, app, binding.Interface) {
+			path = currentZapretPathProof(app, binding.Interface, time.Now())
+		}
+	}
 	if path.At.IsZero() {
+		zapretAdaptiveCheck.Store(true)
 		return RecoveryProof{}, false
 	}
 	return RecoveryProof{Outcome: path.Cause, Source: "zapret2", Epoch: path.Epoch,

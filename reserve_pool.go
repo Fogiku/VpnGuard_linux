@@ -317,15 +317,16 @@ func (m *zapret2) maintainPool(current int) {
 }
 
 type isolatedResult struct {
-	QUICUnavailable  bool `json:",omitempty"`
-	RetryEndurance   bool `json:",omitempty"`
-	Passed, Measured bool
-	Detail           string
-	Focus            string `json:",omitempty"`
-	Rows             [][]string
-	Outcomes         []bool
-	Reasons          []string `json:",omitempty"`
-	CDN, Player      string   `json:",omitempty"`
+	QUICUnavailable   bool `json:",omitempty"`
+	RetryEndurance    bool `json:",omitempty"`
+	Passed, Measured  bool
+	Detail            string
+	Focus             string `json:",omitempty"`
+	Rows              [][]string
+	Outcomes          []bool
+	Reasons           []string `json:",omitempty"`
+	CDN, Player       string   `json:",omitempty"`
+	Direct, Candidate []string `json:",omitempty"`
 }
 
 func isolatedProbe(args string, targets []string, video string, compare bool, baseline ...string) isolatedResult {
@@ -368,9 +369,13 @@ func isolatedJob(args string, targets []string, video string, compare bool, base
 			job["activeArgs"] = strings.Fields(activeArgs)
 		}
 	}
+	return runIsolatedReserveJob(job, 14*time.Minute)
+}
+
+func runIsolatedReserveJob(job map[string]any, timeout time.Duration) isolatedResult {
 	command := "ip"
 	cmdArgs := []string{"netns", "exec", "vpnguard-reserve", "unshare", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reservePoolWorker}
-	if _, err := os.Stat("/run/netns/vpnguard-reserve"); os.IsNotExist(err) {
+	if _, err := os.Stat("/run/netns/vpnguard-reserve"); os.IsNotExist(err) || job["application"] != nil {
 		job["worker"] = reservePoolWorker
 		job["wan"] = wanIface()
 		job["dns"] = cfg("zapret.reserveDNS", "")
@@ -378,7 +383,7 @@ func isolatedJob(args string, targets []string, video string, compare bool, base
 		cmdArgs = []string{"--mount", "--propagation", "private", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reserveNetworkWorker}
 	}
 	input, _ := json.Marshal(job)
-	out, code := S.Run(14*time.Minute, string(input), command, cmdArgs...)
+	out, code := S.Run(timeout, string(input), command, cmdArgs...)
 	var result isolatedResult
 	if code != 0 || json.Unmarshal([]byte(out), &result) != nil {
 		return isolatedResult{Detail: "Испытательная сеть, Python или изоляция процессов недоступны"}

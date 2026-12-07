@@ -3,8 +3,35 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from reserve_pool_probe import endurance_probe, qualify, sample_ok
+from reserve_pool_probe import endurance_probe, qualify, qualify_application, sample_ok
 
+
+
+class ApplicationQualificationTests(unittest.TestCase):
+    def test_requires_bracketed_direct_and_three_endurance_samples(self):
+        for outcomes, passed in [
+                (['tls', 'responding', 'responding', 'responding', 'tls'], True),
+                (['tls', 'responding', 'timeout', 'responding', 'tls'], False),
+                (['tls', 'responding', 'responding', 'responding', 'responding'], False)]:
+            samples = iter(outcomes)
+            roles, waits = [], []
+
+            def probe(job):
+                roles.append(job['plain'])
+                return {'Measured': True, 'AppOutcome': next(samples)}
+
+            result = qualify_application({'application': True}, probe, waits.append)
+            self.assertEqual(passed, result['Passed'])
+            self.assertEqual(roles, [True, False, False, False, True])
+            self.assertEqual(waits, [15, 15])
+            self.assertEqual(result['Candidate'], outcomes[1:4])
+
+    def test_missing_queue_evidence_cannot_qualify(self):
+        answer = qualify_application({'application': True},
+                                     lambda job: {'Measured': False, 'Detail': 'missing queue'},
+                                     self.fail)
+        self.assertFalse(answer['Measured'])
+        self.assertFalse(answer['Passed'])
 
 class ReservePlaybackTests(unittest.TestCase):
     def test_short_trial_needs_live_control_and_never_promotes(self):
