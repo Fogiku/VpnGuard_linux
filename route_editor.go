@@ -25,7 +25,7 @@ func routeRevision(model Routes) string {
 }
 
 func validateRouteEdits(model Routes) error {
-	if model.Global.strictGeo() && !Sim {
+	if (model.Global.strictGeo() || applicationGeoEnabled(model.Applications)) && !Sim {
 		if _, err := configuredGeoEndpoint(); err != nil {
 			return err
 		}

@@ -309,7 +309,13 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 	}
 	if !Sim && cfgBool("zapret.reservePool", false) && symptom != "reserve_capacity" {
 		m := mod("zapret").(*zapret2)
-		go func() { m.tk.Lock(); defer m.tk.Unlock(); m.maintainPool(m.index(m.running)) }()
+		go func() {
+			m.tk.Lock()
+			defer m.tk.Unlock()
+			if cfgBool("zapret.enabled", true) {
+				m.maintainPool(m.index(m.running))
+			}
+		}()
 	}
 	return draft, nil
 }

@@ -5,6 +5,28 @@ import (
 	"testing"
 )
 
+func TestDisabledManagedServicesCannotRestartFromModuleActions(t *testing.T) {
+	setup(t)
+	for _, target := range []struct{ id, key, unit string }{
+		{"meduza", "meduza.enabled", "meduzavpnd"}, {"zapret", "zapret.enabled", zUnit},
+	} {
+		module := mod(target.id)
+		if _, code := run("systemctl", "start", target.unit); code != 0 {
+			t.Fatal(target.unit)
+		}
+		if err := module.Set(target.key, "false"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := module.Do("restart", nil); err == nil {
+			t.Fatalf("disabled module %s accepted restart", target.id)
+		}
+		module.Tick()
+		if active(target.unit) || module.Status().Up || moduleDesiredReady(target.id) {
+			t.Fatalf("disabled module %s stayed active", target.id)
+		}
+	}
+}
+
 func TestManagedIngressStartsOnlyDeclaredSafeService(t *testing.T) {
 	sim := setup(t)
 	cfgMap["net.wan"] = "eth0"

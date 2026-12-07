@@ -66,11 +66,12 @@ func (p ExitPolicy) reserves() []string {
 }
 
 type Routes struct {
-	Profiles  []Profile             `json:"profiles"`
-	Clients   map[string]string     `json:"clients"`   // IP клиента → профиль
-	Overrides map[string][]Rule     `json:"overrides"` // IP клиента → правила поверх профиля
-	Policy    map[string]ExitPolicy `json:"policy"`
-	Global    *GlobalEgressPolicy   `json:"global,omitempty"`
+	Profiles     []Profile                    `json:"profiles"`
+	Clients      map[string]string            `json:"clients"`   // IP клиента → профиль
+	Overrides    map[string][]Rule            `json:"overrides"` // IP клиента → правила поверх профиля
+	Policy       map[string]ExitPolicy        `json:"policy"`
+	Global       *GlobalEgressPolicy          `json:"global,omitempty"`
+	Applications map[string]ApplicationPolicy `json:"applications,omitempty"`
 }
 
 var (
@@ -231,6 +232,20 @@ func validateRoutes(r *Routes) error {
 	if err := validateGlobalEgress(r.Global); err != nil {
 		return err
 	}
+	if len(r.Applications) > 16 {
+		return errors.New("допустимо до 16 прикладных политик")
+	}
+	endpoints := make(map[netip.AddrPort]string)
+	for name, policy := range r.Applications {
+		target, err := policy.target()
+		if !egressIDPattern.MatchString(name) || err != nil {
+			return fmt.Errorf("некорректная прикладная политика %q: %v", name, err)
+		}
+		if other := endpoints[target.addr]; other != "" {
+			return fmt.Errorf("приложения %s и %s используют один IPv4 и порт", other, name)
+		}
+		endpoints[target.addr] = name
+	}
 	names := map[string]bool{}
 	ids := map[string]bool{}
 	for _, p := range r.Profiles {
@@ -254,6 +269,12 @@ func validateRoutes(r *Routes) error {
 		for _, x := range rules {
 			if m := findEgress(x.Exit); x.Exit != globalEgressID && (m == nil || m.Exit() == nil) {
 				return errors.New(where + ": у правила «" + x.Title + "» неизвестный выход")
+			}
+			if name, app := ruleApplication(x); app {
+				if _, ok := r.Applications[name]; !ok || x.Last || x.Preset != "" {
+					return fmt.Errorf("%s: %s требует зарегистрированное приложение и отдельное условие", where, x.Title)
+				}
+				continue
 			}
 			if _, dpi, err := dpiRuleLabel(x); dpi {
 				if err != nil {
@@ -281,6 +302,9 @@ func validateRoutes(r *Routes) error {
 		if err := check("клиент "+ip, rules); err != nil {
 			return err
 		}
+	}
+	if len(applicationPlans(*r)) > applicationProbeLimit {
+		return fmt.Errorf("допустимо до %d сочетаний приложение/основной выход/резерв для свежих проб", applicationProbeLimit)
 	}
 	for id, policy := range r.Policy {
 		// Old models can retain a removed reserve. It is skipped until the
@@ -435,6 +459,34 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			}
 		}
 	}
+	var evidence map[string]applicationObservation
+	var appDecisions map[string][]applicationMatch
+	if len(model.Applications) != 0 {
+		evidence = applicationEvidenceView()
+		appDecisions = make(map[string][]applicationMatch)
+	}
+	appGeo := make(map[string]map[string]geoProof)
+	var appNames, appCountries []string
+	for name := range model.Applications {
+		appNames = append(appNames, name)
+	}
+	slices.Sort(appNames)
+	if applicationGeoEnabled(model.Applications) {
+		ids := make([]string, 0, len(byOwner))
+		for id := range byOwner {
+			ids = append(ids, id)
+		}
+		for _, name := range appNames {
+			policy := model.Applications[name]
+			if _, ok := appGeo[policy.Country]; policy.Country != "" && !ok {
+				appGeo[policy.Country] = geoApproved(&GlobalEgressPolicy{Country: policy.Country, Mode: "geo", Order: ids}, controller.now)
+				appCountries = append(appCountries, policy.Country)
+			}
+		}
+	}
+	if routingDNS != nil {
+		routingDNS.watchApplications(model.Applications)
+	}
 	var sets, lines []string
 	type ruleMatch struct {
 		addresses, ports []string
@@ -471,6 +523,28 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 					src, problem.Addr(), problem.Port(), pathDiagnosticExpiry(problemSample), markRule(int(byOwner[problemExit].Mark))))
 			}
 			lines = append(lines, fmt.Sprintf("    %s %s", src, mk))
+			return
+		}
+		if name, app := ruleApplication(r); app {
+			target, err := model.Applications[name].target()
+			if err != nil {
+				return
+			}
+			if country := target.policy.Country; country != "" {
+				exit := controller.chooseApplicationCountry(r.Exit, country, model.Policy[r.Exit], appGeo[country])
+				mk = markRule(int(byOwner[exit].Mark))
+			}
+			key := name + "/" + r.Exit
+			decisions, found := appDecisions[key]
+			if !found {
+				decisions = controller.applicationMatches(name, target, r.Exit, model.Policy[r.Exit], byOwner, dpiOwners, evidence)
+				appDecisions[key] = decisions
+			}
+			for _, d := range decisions {
+				lines = append(lines, fmt.Sprintf("    %s ct state new ip saddr %s ip daddr %s tcp dport %d meta time < %q %s",
+					src, d.client, target.addr.Addr(), target.addr.Port(), d.until.Local().Format(time.DateTime), markRule(int(byOwner[d.exit].Mark))))
+			}
+			lines = append(lines, fmt.Sprintf("    %s ip daddr %s tcp dport %d %s", src, target.addr.Addr(), target.addr.Port(), mk))
 			return
 		}
 		if label, dpi, err := dpiRuleLabel(r); dpi {
@@ -606,6 +680,15 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	b.WriteString("  chain forward {\n    type filter hook forward priority filter; policy accept;\n")
 	fmt.Fprintf(&b, "    iifname %q meta nfproto ipv6 counter drop\n", wg)
 	fmt.Fprintf(&b, "    oifname %q meta nfproto ipv6 counter drop\n", wg)
+	ingress := fmt.Sprintf("%q", wg)
+	if len(zones) != 0 {
+		ingress = strings.Replace(ingressInterfaces(zones), "{ ", "{ "+ingress+", ", 1)
+	}
+	for _, name := range appNames {
+		if target, err := model.Applications[name].target(); err == nil && target.policy.Country != "" {
+			fmt.Fprintf(&b, "    iifname %s ip daddr %s tcp dport %d jump app_geo_%s\n", ingress, target.addr.Addr(), target.addr.Port(), target.policy.Country)
+		}
+	}
 	if z, ok := byOwner["zapret"]; ok && cfgBool("zapret.limitWgMSS", false) && pinFlows {
 		for _, direction := range []struct{ iface, port string }{{"iifname", "dport"}, {"oifname", "sport"}} {
 			fmt.Fprintf(&b, "    %s %q ct mark & 0x00ff0000 == 0x%x tcp %s 443 tcp flags & syn == syn tcp option maxseg size > 1200 counter tcp option maxseg size set 1200\n", direction.iface, wg, z.Mark<<16, direction.port)
@@ -615,10 +698,6 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		fmt.Fprintf(&b, "    meta mark 0x14 ip daddr { %s } return comment \"local management bypass\"\n", strings.Join(localNetworks, ", "))
 	}
 	fmt.Fprintf(&b, "    meta mark 0x%x counter drop\n", byOwner["block"].Mark)
-	ingress := fmt.Sprintf("%q", wg)
-	if len(zones) != 0 {
-		ingress = strings.Replace(ingressInterfaces(zones), "{ ", "{ "+ingress+", ", 1)
-	}
 	if model.Global.strictGeo() {
 		fmt.Fprintf(&b, "    iifname %s jump geo_gate\n", ingress)
 	}
@@ -651,6 +730,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 	}
 	b.WriteString("  }\n")
+	for _, country := range appCountries {
+		fmt.Fprintf(&b, "  chain app_geo_%s {\n", country)
+		b.WriteString(geoGateRules(appGeo[country], byOwner, available, interfaces))
+		b.WriteString("    counter drop comment \"app geo unverified\"\n  }\n")
+	}
 	if model.Global.strictGeo() {
 		b.WriteString("  chain geo_gate {\n")
 		b.WriteString(geoGateRules(controller.geo, byOwner, available, interfaces))

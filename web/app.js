@@ -375,6 +375,23 @@ async function runRefreshes(force) {
   } finally { stateRefresh = null; }
 }
 let releaseNotes, flowOffset = 0;
+const seenChanges = new Set();
+let changesReady = false;
+function notifyChanges(state) {
+  const changes = (state.routes.events || []).slice(-20).map(e => [`route:${e.id}:${e.status}`, stateLabel(routeEventStates,e.status) + ' · ' + e.reason, e.status !== 'committed']);
+  for (const entry of (state.decisions || []).slice(-30)) {
+    if (entry.text.startsWith('Приложение ') || entry.text.startsWith('Модуль ')) changes.push([
+      JSON.stringify(entry),entry.text,entry.lvl === 'ERROR']);
+  }
+  const pending = changes.filter(([id]) => !seenChanges.has(id));
+  for (const [id] of pending) seenChanges.add(id);
+  while (seenChanges.size > 200) seenChanges.delete(seenChanges.values().next().value);
+  if (changesReady && pending.length && !document.hidden) {
+    const [, message, error] = pending.at(-1);
+    toast(pending.length === 1 ? message : `${message} · ещё событий: ${pending.length - 1}`, error);
+  }
+  changesReady = true;
+}
 async function refreshState(force, signal) {
   const page = PAGE;
   try {
@@ -398,24 +415,31 @@ async function refreshState(force, signal) {
   }
   $('ver').textContent = 'Linux · ' + S.version; $('simnote').hidden = !S.sim;
   $('adot').className = 'dot l' + S.hero.level; $('agent').textContent = 'агент на связи · ' + S.time;
-  const navHtml = NAVIGATION.map(([title, items]) => (title ? `<hr><div class="n3 nav-heading">${title}</div>` : '') +
+  notifyChanges(S);
+  const knownAdapters = new Set(['direct','block','packet-queue','meduza','wireguard','amnezia-wireguard','olcrtc','external-tun']);
+  const adapters = S.routes.exits.filter(e => !NAV_NAMES.has(e.id) && !knownAdapters.has(e.provider?.adapter)).map(e => [e.id,e.name]);
+  const navHtml = NAVIGATION.map(([title, configured]) => {
+    const items = configured.some(([id]) => id === 'add-egress') ? [...configured.slice(0,-1),...adapters,configured.at(-1)] : configured;
+    return (title ? `<hr><div class="n3 nav-heading">${title}</div>` : '') +
     items.map(([id, name]) => {
-      const level = M(id)?.status.level;
-      return `<a href="#${id}"${id === PAGE ? ' class="sel" aria-current="page"' : ''}>${esc(name)}${level >= 0 ? ` <span class="dot l${level}" aria-hidden="true"></span>` : ''}</a>`;
-    }).join('')).join('');
+      const level = M(id)?.status.level ?? S.routes.exits.find(e => e.id === id)?.level;
+      return `<a href="#${esc(id)}"${id === PAGE ? ' class="sel" aria-current="page"' : ''}>${esc(name)}${level >= 0 ? ` <span class="dot l${level}" aria-hidden="true"></span>` : ''}</a>`;
+    }).join('');
+  }).join('');
   if ($('navitems').dataset.html !== navHtml && (force || !busyUI())) { $('navitems').innerHTML = navHtml; $('navitems').dataset.html = navHtml; }
   if (force || !busyUI()) render();
 }
 window.addEventListener('hashchange', () => { PAGE = location.hash.slice(1) || 'home'; LASTKEY = ''; LASTPAGE = ''; DIAGNEW = true; $('nav').classList.remove('open'); if (S) refresh(true); });
 function render() {
   if (!S) return;
-  $('title').textContent = NAV_NAMES.get(PAGE) || M(PAGE)?.name || 'Главная';
+  const provider = S.routes.exits.find(e => e.id === PAGE);
+  $('title').textContent = NAV_NAMES.get(PAGE) || M(PAGE)?.name || provider?.name || 'Главная';
   const fn = {home: pHome, gateway: pGateway, clients: pClients, 'local-networks': pLocalNetworks,
     ingress: pIngress, lan: pIngress, 'awg-server': pIngress, 'add-ingress': pAddIngress,
     egress: pEgress, direct: pEgress, 'wg-client': pEgress, olc: pEgress, 'external-tun': pEgress, 'add-egress': pAddEgress,
     global: pGlobal, routes: pRoutes, 'problem-traffic': pProblemTraffic, adaptive: pAdaptive,
     strategies: pStrategies, experience: pExperience, recovery: pRecovery, ai: pAIJournal, modules: pModuleLifecycle, mon: pMon, diag: pDiag, logs: pLogs,
-    updates: pUpdates, settings: pSettings, 'remote-api': pExternalAPI }[PAGE] || (M(PAGE) ? pModule : pHome);
+    updates: pUpdates, settings: pSettings, 'remote-api': pExternalAPI }[PAGE] || (M(PAGE) ? pModule : provider ? () => setHtml(egressTable([provider], 'Состояние выхода')) : pHome);
   fn();
 }
 const hero = (lvl, title, text, extra) => `<div class="card hero st${lvl}"><div class="hero"><div><div class="big st${lvl}"><span class="dot ${lvl >= 0 ? 'l' + lvl : ''}"></span>${esc(title)}</div><div class="sub" style="margin-top:6px">${esc(text || '')}</div></div>${extra || ''}</div></div>`;
@@ -624,14 +648,22 @@ function pModule() {
   const flowPage = m.id === 'flows' && tb[0]?.[0].page;
   const pagination = flowPage && flowPage.total > flowPage.limit ? '<div class="row"><button id="flows-prev"' + (flowPage.offset ? '' : ' disabled') + '>Назад</button><span>Потоки ' + (flowPage.offset + 1) + '–' + Math.min(flowPage.total,flowPage.offset + flowPage.limit) + ' из ' + flowPage.total + '</span><button id="flows-next"' + (flowPage.offset + flowPage.limit < flowPage.total ? '' : ' disabled') + '>Далее</button></div>' : '';
   const extraIngress = m.id === 'wg' ? (S.gateway?.ingress || []).filter(r => r.kind === 'wireguard-server' && r.id !== 'wg') : [];
-  const extra = extraIngress.length ? '<div class="sec">Дополнительные серверы WireGuard</div>' + ingressTable(extraIngress) : '';
+  const awgInstances = m.id === 'awg' ? S.routes.exits.filter(e => e.id.startsWith('awg-out-')) : [];
+  const awgSettings = m.id === 'awg' && M('inet') ? {...M('inet'), fields:(M('inet').fields || []).filter(f => f.key === 'vpn.extraAmneziaWG')} : null;
+  const extra = (extraIngress.length ? '<div class="sec">Дополнительные серверы WireGuard</div>' + ingressTable(extraIngress) : '') +
+    (awgSettings ? `<section id="awg-instances">${instanceControlsHtml(awgInstances)}${fieldsHtml(awgSettings, 'awg-extra', 'Экземпляры AmneziaWG')}</section>` : '');
   const html = m.id === 'zapret' ? zapretPageHtml(m, traffic) : hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why) +
     (st.kv.length ? `<div class="card"><table class="kv">${st.kv.map(k => `<tr><td>${esc(k[0])}</td><td>${esc(k[1])}</td></tr>`).join('')}</table></div>` : '') + traffic + install + top +
     (m.actions && m.actions.length ? `<div class="sec">Управление</div><div class="row">${m.actions.map((a, i) => `<button type="button" class="${a.danger ? 'bad' : ''}" data-ma="${i}">${esc(a.title)}</button>`).join('')}</div>` : '') +
     pagination + (m.fieldsTop ? fieldsHtml(m) + rest : rest + fieldsHtml(m)) + olcRoutes;
   if (!setHtml(html + extra, PAGE + JSON.stringify([st, m.tables, m.fields, m.actions, probeProblemsOnly, install, olcRoutes, traffic, extra]))) return;
   bindModule(m);
-  if (extra) bindIngress();
+  if (extraIngress.length) bindIngress();
+  if (awgSettings) {
+    const root = $('awg-instances');
+    bindModule(awgSettings, root, 'awg-extra');
+    bindInstanceControls(root);
+  }
   if (pagination) {
     $('flows-prev').onclick = () => {flowOffset = flowPage.offset - flowPage.limit; refresh(true);};
     $('flows-next').onclick = () => {flowOffset = flowPage.offset + flowPage.limit; refresh(true);};
@@ -769,6 +801,22 @@ function egressTable(exits, title, checked = false) {
 }
 
 let egressScan, egressScanPending = false, egressScanError = '';
+function instanceControlsHtml(exits) {
+  if (!S.routes.configuration) return '';
+  const instances = exits.filter(e => ['wg-out-','awg-out-','olcrtc-out-','tun-out-','xfrm-out-'].some(prefix => e.id.startsWith(prefix)));
+  if (!instances.length) return '';
+  return `<div class="card"><div class="sec">Экземпляры в маршрутизации</div><table><tr><th>Выход</th><th>Политика</th><th>Действие</th></tr>
+    ${instances.map(e => `<tr><td>${esc(e.name)}</td><td>${e.disabled ? 'Исключён' : 'Разрешён'}</td><td><button type="button" data-instance="${esc(e.id)}" data-disable="${!e.disabled}">${e.disabled ? 'Вернуть' : 'Исключить'}</button></td></tr>`).join('')}</table></div>`;
+}
+function bindInstanceControls(root) {
+  root.querySelectorAll('[data-instance]').forEach(button => { button.onclick = async () => {
+    const id = button.dataset.instance, disabled = button.dataset.disable === 'true';
+    if (disabled && !(await ask(`Исключить ${exitLabel(id)} из маршрутизации?`, 'Исключить'))) return;
+    const draft = RT();
+    (draft.policy[id] ||= {}).disabled = disabled;
+    await saveRT(draft);
+  }; });
+}
 function pEgress() {
   const families = {direct:'direct','wg-client':'wireguard',olc:'olcrtc','external-tun':'external-tun'};
   const exits = S.routes.exits.filter(e => PAGE === 'egress' ? e.id !== 'block' : e.provider?.adapter === families[PAGE]);
@@ -777,8 +825,9 @@ function pEgress() {
   const result = egressScan ? egressTable(egressScan.providers.filter(e => e.id !== 'block'), 'Результаты проверки совместимости', true) : '';
   const check = PAGE === 'egress' ? `<div class="card"><button type="button" id="check-egress" ${egressScanPending ? 'disabled' : ''}>${egressScanPending ? 'Проверка…' : 'Проверить совместимость'}</button>
     ${egressScanError ? `<p class="err">${esc(egressScanError)}</p>` : ''}</div>${result}` : '';
-  renderInetFields(egressTable(exits, 'Состояние выходов') +
+  renderInetFields(egressTable(exits, 'Состояние выходов') + instanceControlsHtml(exits) +
     `<div class="card row"><a href="#add-egress">Добавить выход</a><a href="#routes">Правила маршрутизации</a><a href="#updates">Проверка компонентов</a>${installation}</div>` + check, keys[PAGE] || []);
+  bindInstanceControls($('page'));
   if ($('check-egress')) $('check-egress').onclick = async () => {
     if (egressScanPending) return;
     egressScanPending = true;
@@ -793,7 +842,7 @@ function pEgress() {
 function pAddEgress() {
   renderInetFields('<div class="card"><p>Укажите имена настроенных интерфейсов. Списки дополнительных выходов применяются после перезапуска VpnGuard.</p>' +
     '<div class="row"><a href="#awg">Профили AmneziaWG Client</a><a href="#meduza">MeduzaVPN</a><a href="#olc">olcRTC</a></div></div>',
-    ['vpn.extraWireGuard','vpn.externalTUN','vpn.olcRTC']);
+    ['vpn.extraWireGuard','vpn.extraAmneziaWG','vpn.externalTUN','vpn.externalXFRM','vpn.olcRTC']);
 }
 
 const globalModes = {adaptive:'Адаптивный приоритет',priority:'Строгий приоритет',latency:'Минимальная задержка',
@@ -820,11 +869,33 @@ function pProblemTraffic() {
   const problem = S.routes.problemTraffic;
   const detail = problem ? `<div class="card"><p>HTTPS ${esc(problem.target)} · ${esc(problem.cause)} · резерв ${esc(exitLabel(problem.reserve))} · ${esc(displayDate(problem.observedAt * 1000))}</p></div>` :
     '<div class="card">Для контрольного HTTPS-адреса сейчас нет решения о переносе на резерв.</div>';
-  renderInetFields(detail + blockHtml({title:'Недавние проверки HTTPS', empty:'Нет свежих результатов диагностики HTTPS.',
+  const R = S.routes;
+  const applications = blockHtml({title:'Прикладные политики', empty:'Приложения пока не зарегистрированы.',
+    cols:['ID','Проверка HTTPS','IPv4','nDPI','Страна'], rows:Object.entries(R.configuration?.applications || {}).map(([id, app]) =>
+      [id,app.url,app.ipv4,app.dpi || '—',app.country || '—'])});
+  const registry = blockHtml({title:'Реестр проблемного трафика', empty:'Нет сохранённых парных проб.',
+    cols:['Политика и выходы','Результат основного','Результат резерва','Состояние','Когда'],
+    rows:Object.entries(S.applicationEvidence || {}).sort((a,b) => b[1].at - a[1].at).map(([id,row]) =>
+      [id,row.cause,row.control,row.active && Date.now() / 1000 - row.at < 240 ? 'Резерв подтверждён' : 'Наблюдение',displayDate(row.at * 1000)])});
+  renderInetFields(applications + '<div class="card row"><button id="edit-applications">Изменить прикладные политики</button><a href="#routes">Правила маршрутизации</a></div>' + registry + detail +
+    blockHtml({title:'Недавние проверки HTTPS', empty:'Нет свежих результатов диагностики HTTPS.',
     cols:['Выход','Результат','Область','Код HTTP','Время'], rows:(S.pathDiagnostics || []).map(r =>
       [exitLabel(r.exit),r.cause,r.scope,r.httpStatus || '—',displayDate(r.observedAt * 1000)])}) +
     '<div class="card row"><a href="#flows">Потоки и приложения</a><a href="#diag">Диагностика</a></div>',
     ['net.diagnoseHTTPS','vpn.probeUrl']);
+  if ($('edit-applications')) $('edit-applications').onclick = () => {
+    const draft = RT(R);
+    modal(`<form id="application-policies"><label for="application-json">Прикладные политики JSON</label>
+      <textarea id="application-json" rows="12" spellcheck="false" required>${esc(JSON.stringify(draft.applications || {}, null, 2))}</textarea>
+      <p>Укажите ID, <code>url</code> и <code>ipv4</code> для HTTPS. Поля <code>dpi</code> и <code>country</code> необязательны. В правилах используйте отдельное условие <code>app:ID</code>.</p>
+      <button class="p" type="submit">Сохранить</button></form>`);
+    $('application-policies').onsubmit = async ev => {
+      ev.preventDefault();
+      try { draft.applications = JSON.parse($('application-json').value); }
+      catch { toast('Неверный JSON прикладных политик', true); return; }
+      if (await saveRT(draft)) closeModal();
+    };
+  };
 }
 
 function pAdaptive() {
@@ -853,7 +924,7 @@ function pModuleLifecycle() {
   const content = `<div class="card"><table><tr><th>Модуль</th><th>Состояние</th><th>Маршрутизация</th><th>Управление</th></tr>
     ${modules.map(m => `<tr><td>${esc(m.title)}</td><td>${esc(m.state || 'Ожидание проверки')}</td>
       <td>${m.routed ? (m.excluded ? 'Исключён' : 'Разрешён политикой') : '—'}</td>
-      <td><button data-lifecycle="${esc(m.id)}" data-enable="${!m.enabled}" ${!m.available || m.enabled && m.routed && !m.excluded ? 'disabled' : ''}>${m.enabled ? 'Отключить' : 'Включить'}</button></td></tr>`).join('')}</table>
+      <td>${m.available ? `<button data-lifecycle="${esc(m.id)}" data-enable="${!m.enabled}" ${m.enabled && m.routed && !m.excluded ? 'disabled' : ''}>${m.enabled ? 'Отключить' : 'Включить'}</button>` : 'Управляется владельцем службы'}</td></tr>`).join('')}</table>
     <p>Перед отключением исходящего модуля исключите его из маршрутизации и проверьте резерв. <a href="#routes">Маршруты</a></p></div>`;
   if (!setHtml(content, 'modules' + JSON.stringify(modules))) return;
   $('page').querySelectorAll('[data-lifecycle]').forEach(button => { button.onclick = async () => {
@@ -1200,6 +1271,15 @@ function networkTelemetryHtml() {
     `<div class="card"><div class="sec">Качество за 5 минут</div>${qualityWindowLines(n.qualityWindow).map(line => '<p>' + esc(line) + '</p>').join('') || '<p class="sub">Нет серий за этот период.</p>'}</div>` +
     `<div class="sec">Счётчики правил</div><div class="card"><details class="dev-stage" data-details-key="rule-counters"><summary>Срабатывания правил · ${esc(stamp(c.at))}</summary><p class="sub">Пакеты и байты с момента применения правил. Это счётчики классификации: закреплённые соединения проходят до неё. При новом применении счётчики могут сбрасываться. Отсутствующий счётчик показан прочерком.</p>${c.applied ? `<p class="sub">Применение: ${esc(c.applied)}</p>` : ''}${c.error ? `<p class="c2">${esc(c.error)}</p>` : ''}${!fresh ? '<p class="sub">Ожидаются свежие счётчики.</p>' : ''}<table><tr><th>Правило</th><th>Пакеты</th><th>Байты</th></tr>${(c.rows || []).map(r => `<tr><td>${esc(r.title)}</td><td>${fresh ? count(r.packets) : '—'}</td><td>${fresh ? count(r.bytes) : '—'}</td></tr>`).join('')}</table>${c.truncated ? '<p class="sub">Показаны первые 256 правил.</p>' : ''}</details></div>`;
 }
+function ingressEgressRatesHtml() {
+  const rates = S.trafficWindow?.rates || {};
+  const values = key => ['rx','tx'].map(dir => typeof rates[key + '.' + dir] === 'number' ? rate(rates[key + '.' + dir]) : '—');
+  const ingress = (S.gateway?.ingress || []).map(x => ['Вход',ingressKinds[x.kind] || x.kind,x.interface,...values('ingress.' + x.id)]);
+  const egress = (S.routes.exits || []).filter(x => x.id !== 'block').map(x =>
+    ['Выход',x.name,x.interface,...values('egress.' + x.id)]);
+  return blockHtml({title:'Скорость на входах и выходах', cols:['Роль','Сервис','Интерфейс','К клиентам','От клиентов'],
+    rows:[...ingress,...egress], note:'Входы и выходы показывают общий трафик своих интерфейсов. Для zapret2 используются счётчики обработанного трафика.'});
+}
 let historyRequest = null;
 function loadHistory() {
   if (!historyRequest) {
@@ -1220,7 +1300,7 @@ async function pMon() {
   const avail = k => { const a = sr(k + '.level').filter(v => typeof v === 'number' && v >= 0); return a.length ? Math.round(100 * a.filter(v => v === 0 || v === 1).length / a.length) + '%' : '—'; };
   const mods = S.modules.filter(m => m.id !== 'block' && !m.aux), cl = S.routes.clients;
   const storage = h.storage || {}, saved = storage.savedAt ? new Date(storage.savedAt * 1000).toLocaleTimeString('ru-RU') : 'ожидается';
-  setHtml(`<div class="card"><p class="sub">История за последние ${span} мин, шаг 5 с. Полоса — состояние (зелёный норма, жёлтый предупреждение, красный сбой), линия — скорость. Пробелы означают отсутствие измерений.</p><span class="sub">Сохраняется до часа истории и 200 решений, максимум 4 МиБ. Запись каждые 30 с; последняя: ${esc(saved)}.${storage.error ? ` <b class="c2">Ошибка сохранения: ${esc(storage.error)}</b>` : ''}</span></div>` + networkTelemetryHtml() + `
+  setHtml(`<div class="card"><p class="sub">История за последние ${span} мин, шаг 5 с. Полоса — состояние (зелёный норма, жёлтый предупреждение, красный сбой), линия — скорость. Пробелы означают отсутствие измерений.</p><span class="sub">Сохраняется до часа истории и 200 решений, максимум 4 МиБ. Запись каждые 30 с; последняя: ${esc(saved)}.${storage.error ? ` <b class="c2">Ошибка сохранения: ${esc(storage.error)}</b>` : ''}</span></div>` + ingressEgressRatesHtml() + networkTelemetryHtml() + `
     <div class="sec">Узлы</div><div class="card"><div class="sub">${esc(trafficWindowLabel())}</div>${mods.map(m => `<div class="chartrow"><div><b>${esc(m.name)}</b><div class="sub">${esc(m.status.state)}</div>${nodeSpeed(m)}</div><div><div class="tl" data-tl="${m.id}"></div><canvas class="chart" data-ch="${m.id === 'zapret' ? 'zapret.in_bps' : m.id + '.rx'}" style="height:${sr(m.id === 'zapret' ? 'zapret.in_bps' : m.id + '.rx').length ? 70 : 0}px"></canvas></div><div class="kpi"><div class="v">${avail(m.id)}</div><div class="sub">доступность</div></div></div>`).join('')}</div>
     <div class="sec">Клиенты</div><div class="card">${cl.map(c => `<div class="chartrow"><div><b>${esc(c.name)}</b><div class="sub">${c.ip}</div></div><canvas class="chart" data-ch="client.${c.ip}" style="height:60px"></canvas><div class="kpi"><div class="v" style="font-size:16px">${c.tx != null ? rate(c.tx) : '—'}</div><div class="sub">сейчас ↓</div></div></div>`).join('')}</div>`);
   document.querySelectorAll('[data-tl]').forEach(el => {

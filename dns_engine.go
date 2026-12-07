@@ -26,6 +26,7 @@ type dnsEngine struct {
 	peers             map[dnsPeerKey]*dnsPeerStats
 	mu                sync.Mutex
 	entries           map[string]dnsEntry
+	applicationNames  map[string]bool
 	tracked           map[string]time.Time
 	retry             map[string]time.Time
 	now               func() time.Time
@@ -44,6 +45,9 @@ func newDNSEngine(exchange func([]byte) ([]byte, error)) *dnsEngine {
 func dnsName(name string) string        { return strings.ToLower(strings.TrimSuffix(name, ".")) }
 func dnsMatches(name, root string) bool { return name == root || strings.HasSuffix(name, "."+root) }
 func (e *dnsEngine) watchedLocked(name string) bool {
+	if e.applicationNames[name] {
+		return true
+	}
 	for root := range e.tracked {
 		if dnsMatches(name, root) {
 			return true

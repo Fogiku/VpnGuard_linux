@@ -92,8 +92,8 @@ func geoGateRules(proofs map[string]geoProof, resources map[string]routeResource
 		proof := proofs[id]
 		r, assigned := resources[id]
 		if assigned && r.Mark != 0 && available[id].up && interfaces[id] == proof.Iface {
-			fmt.Fprintf(&lines, "    meta mark 0x%x oifname %q meta time < %q return\n",
-				r.Mark, proof.Iface, proof.Until.Local().Format(time.DateTime))
+			fmt.Fprintf(&lines, "    meta mark 0x%x oifname %q meta oif %d meta time < %q return\n",
+				r.Mark, proof.Iface, proof.Index, proof.Until.Local().Format(time.DateTime))
 		}
 	}
 	return lines.String()
@@ -132,10 +132,11 @@ func queryGeoCountry(ctx context.Context, endpoint geoEndpoint, binding dnsEgres
 
 func collectGeoEvidence(ctx context.Context) {
 	rtMu.Lock()
-	policy, exitPolicy := rt.Global, rt.Policy
+	policy, exitPolicy, applications := rt.Global, rt.Policy, rt.Applications
 	rtMu.Unlock()
 	endpoint, err := configuredGeoEndpoint()
-	if !policy.strictGeo() || err != nil || routesStarting.Load() || requireNoNetplanChange() != nil {
+	appGeo := applicationGeoEnabled(applications)
+	if !policy.strictGeo() && !appGeo || err != nil || routesStarting.Load() || requireNoNetplanChange() != nil {
 		return
 	}
 	resources, err := currentRouteResources()
@@ -148,7 +149,7 @@ func collectGeoEvidence(ctx context.Context) {
 	found := make(map[string]geoProof)
 	queue := make(chan routeResource, len(resources))
 	for _, r := range resources {
-		if slices.Contains(policy.Order, r.Owner) && !exitPolicy[r.Owner].Disabled {
+		if (appGeo || slices.Contains(policy.Order, r.Owner)) && !exitPolicy[r.Owner].Disabled {
 			queue <- r
 		}
 	}

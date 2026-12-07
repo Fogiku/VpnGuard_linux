@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"regexp"
@@ -208,6 +209,110 @@ sys.stdin.readline();new.settimeout(5);print(receive(new,len(b'during-down')+10)
 	match := regexp.MustCompile(`counter packets ([0-9]+)`).FindStringSubmatch(counts)
 	if len(match) != 2 || match[1] == "0" {
 		t.Fatalf("management output did not use main: %s", counts)
+	}
+	t.Run("application_failover_and_geo", func(t *testing.T) { checkApplicationFailoverKernel(t, client, server) })
+}
+
+func checkApplicationFailoverKernel(t *testing.T, client, server string) {
+	cfgMap["net.localNetworks"] = ""
+	mod("direct").(*flowTestExit).setSt(0, true, "up", "")
+	oldDNS, oldEvidence := routingDNS, applicationEvidence.Rows
+	oldGeo := geoEvidence.rows
+	t.Cleanup(func() { routingDNS, applicationEvidence.Rows, geoEvidence.rows = oldDNS, oldEvidence, oldGeo })
+	application := ApplicationPolicy{URL: "https://office.example:9001/", IPv4: "198.51.100.5"}
+	target, err := application.target()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Applications = map[string]ApplicationPolicy{"office": application}
+	rt.Profiles[0].Rules = []Rule{{ID: "app", Title: "office", Match: "app:office", Exit: "direct"}, {ID: "all", Exit: "block", Last: true}}
+	rt.Policy["direct"] = ExitPolicy{Reserves: []string{"meduza"}}
+	now := time.Now()
+	routingDNS = newDNSEngine(nil)
+	routingDNS.peers = map[dnsPeerKey]*dnsPeerStats{
+		{"WG", "10.253.0.2"}: {answers: []dnsSentAnswer{{name: "office.example", addresses: map[string]time.Time{"198.51.100.5": now.Add(time.Minute)}}}},
+	}
+	applicationEvidence.Rows = map[string]applicationObservation{
+		"office/direct/meduza": {At: now.Unix(), Active: true,
+			Revision: applicationRevision(target, "direct", "meduza", dnsEgressBinding{"out0", 0x14}, dnsEgressBinding{"out1", 0x11})},
+	}
+	apply := func() {
+		t.Helper()
+		script, _ := Compile()
+		if out, code := S.Run(5*time.Second, script, "nft", "-f", "-"); code != 0 {
+			t.Fatalf("application rules: %s\n%s", out, script)
+		}
+	}
+	probe := `import socket,sys
+s=socket.socket();s.settimeout(1.0);s.bind(('10.253.0.2',int(sys.argv[1])))
+try:
+ s.connect(('198.51.100.5',9001));s.sendall(b'app');print(s.recv(4096).decode())
+except TimeoutError: print('blocked')
+`
+	expect := func(port, want string) {
+		t.Helper()
+		out, code := run("nsenter", "-t", client, "-n", "python3", "-c", probe, port)
+		if code != 0 || strings.TrimSpace(out) != want {
+			t.Fatalf("port %s: got %q with status %d, want %q", port, out, code, want)
+		}
+	}
+	apply()
+	expect("41010", "192.0.3.1|app")
+	for _, cmd := range [][]string{
+		{"sysctl", "-w", "net.ipv6.conf.all.forwarding=1"},
+		{"ip", "-6", "addr", "add", "2001:db8:1::1/64", "dev", "wg_server", "nodad"},
+		{"ip", "-6", "addr", "add", "2001:db8:2::1/64", "dev", "out0", "nodad"},
+		{"nsenter", "-t", server, "-n", "ip", "-6", "addr", "add", "2001:db8:2::2/64", "dev", "server0", "nodad"},
+		{"nsenter", "-t", client, "-n", "ip", "-6", "addr", "add", "2001:db8:1::2/64", "dev", "client0", "nodad"},
+		{"nsenter", "-t", client, "-n", "ip", "-6", "route", "add", "default", "via", "2001:db8:1::1"},
+		{"ip", "route", "del", "default", "table", "101"},
+	} {
+		kernelCommand(t, cmd...)
+	}
+	counters := `table inet app_leak_test {
+  chain input_probe { type filter hook prerouting priority -300; policy accept;
+    iifname "wg_server" ip6 daddr 2001:db8:2::2 udp dport 41012 counter comment "ipv6_canary"
+  }
+  chain detect { type filter hook postrouting priority 150; policy accept;
+    oifname "out0" ip daddr 198.51.100.5 tcp sport { 41011,41013 } counter comment "ipv4_leak"
+    oifname "out0" ip6 daddr 2001:db8:2::2 udp dport 41012 counter comment "ipv6_leak"
+  }
+}
+`
+	if out, code := S.Run(time.Second, counters, "nft", "-f", "-"); code != 0 {
+		t.Fatal(out)
+	}
+	expect("41011", "blocked") // The private RPDB table has vanished, while the adapter still reports ready.
+	kernelCommand(t, "nsenter", "-t", client, "-n", "python3", "-c", `import socket;s=socket.socket(socket.AF_INET6,socket.SOCK_DGRAM);s.sendto(b'canary',('2001:db8:2::2',41012))`)
+	kernelCommand(t, "ip", "route", "add", "default", "via", "192.0.3.2", "table", "101")
+	application.Country = "DE"
+	rt.Applications["office"] = application
+	apply()
+	expect("41013", "blocked")
+	t.Setenv("VPNGUARD_GEO_ENDPOINT", "https://location.example/")
+	t.Setenv("VPNGUARD_GEO_IPV4", "192.0.2.100")
+	proof, err := configuredGeoEndpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := net.InterfaceByName("out1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	geoEvidence.rows = map[string]geoProof{"meduza": {Country: "DE", Iface: "out1", Index: link.Index, Source: proof, Until: time.Now().Add(time.Minute)}}
+	apply()
+	expect("41014", "192.0.3.1|app")
+	counts, code := run("nft", "list", "table", "inet", "app_leak_test")
+	if code != 0 {
+		t.Fatal(counts)
+	}
+	for _, name := range []string{"ipv4_leak", "ipv6_leak"} {
+		if !strings.Contains(counts, "counter packets 0 bytes 0 comment "+strconv.Quote(name)) {
+			t.Fatalf("unexpected leakage: %s", counts)
+		}
+	}
+	if !regexp.MustCompile(`counter packets [1-9][0-9]* bytes [0-9]+ comment "ipv6_canary"`).MatchString(counts) {
+		t.Fatalf("IPv6 canary did not enter the gateway: %s", counts)
 	}
 }
 

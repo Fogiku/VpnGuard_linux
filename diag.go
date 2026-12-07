@@ -28,7 +28,7 @@ var (
 func runChecks() []CheckRes {
 	var out []CheckRes
 	for _, m := range Mods {
-		if !olcVisible(m) {
+		if !olcVisible(m) || !moduleDesiredReady(m.ID()) {
 			continue
 		}
 		if m.Status().Level == -1 {
@@ -53,7 +53,7 @@ func runChecks() []CheckRes {
 }
 func fixCheck(id string) (string, error) {
 	for _, m := range Mods {
-		if !olcVisible(m) {
+		if !olcVisible(m) || !moduleDesiredReady(m.ID()) {
 			continue
 		}
 		for _, c := range m.Checks() {

@@ -1,8 +1,8 @@
 package main
 
 import (
+	"cmp"
 	"slices"
-	"sort"
 	"time"
 )
 
@@ -32,33 +32,39 @@ func (r egressRanking) best() *egressRecommendation {
 
 func rankedEgress(id string, policy ExitPolicy, available egressSnapshot, interfaces map[string]string, samples []qualityResult, target string, now time.Time) egressRanking {
 	// IfDown is an emergency action and is never ranked.
-	allowed := append([]string{id}, policy.reserves()...)
-	candidates := make([]egressRecommendation, 0, len(allowed))
-	seen := map[string]bool{}
-	for _, exit := range allowed {
-		if exit == "" || exit == "block" || seen[exit] || !available[exit].up || interfaces[exit] == "" {
-			continue
-		}
-		seen[exit] = true
-		var newest *qualityResult
-		for i := range samples {
-			s := &samples[i]
-			if s.ID == exit && s.Iface == interfaces[exit] && s.Target == target && (newest == nil || newest.At < s.At) {
-				newest = s
+	reserves := policy.reserves()
+	candidates := make([]egressRecommendation, 0, 1+len(reserves))
+	stamp, oldest := now.Unix(), now.Add(-egressSampleMaxAge).Unix()
+	for i := -1; i < len(reserves); i++ {
+		exit := id
+		if i >= 0 {
+			exit = reserves[i]
+			if exit == id || slices.Contains(reserves[:i], exit) {
+				continue
 			}
 		}
-		if newest == nil || newest.Loss == nil || newest.RTT == nil || newest.Received == 0 || newest.Error != "" ||
-			newest.At > now.Unix() || newest.At < now.Add(-egressSampleMaxAge).Unix() {
+		iface := interfaces[exit]
+		if exit == "" || exit == "block" || !available[exit].up || iface == "" {
 			continue
 		}
-		candidates = append(candidates, egressRecommendation{exit, newest.At, *newest.Loss, *newest.RTT})
-	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		a, b := candidates[i], candidates[j]
-		if a.Loss != b.Loss {
-			return a.Loss < b.Loss
+		var sample *qualityResult
+		for i := range samples {
+			row := &samples[i]
+			if row.ID == exit && row.Iface == iface && row.Target == target && (sample == nil || sample.At < row.At) {
+				sample = row
+			}
 		}
-		return a.RTT < b.RTT
+		if sample == nil || sample.Loss == nil || sample.RTT == nil || sample.Received == 0 || sample.Error != "" ||
+			sample.At > stamp || sample.At < oldest {
+			continue
+		}
+		candidates = append(candidates, egressRecommendation{exit, sample.At, *sample.Loss, *sample.RTT})
+	}
+	slices.SortStableFunc(candidates, func(a, b egressRecommendation) int {
+		if a.Loss != b.Loss {
+			return cmp.Compare(a.Loss, b.Loss)
+		}
+		return cmp.Compare(a.RTT, b.RTT)
 	})
 	return candidates
 }

@@ -163,7 +163,7 @@ func main() {
 		}
 		if err == nil {
 			var exits []*tunnelExit
-			exits, err = configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""), cfg("vpn.externalTUN", ""))
+			exits, err = configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""), cfg("vpn.externalTUN", ""), extraTransportSettings()...)
 			if err == nil {
 				for _, exit := range exits {
 					Register(exit)
@@ -227,7 +227,7 @@ func main() {
 		fmt.Print(r)
 		return
 	}
-	exits, err := configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""), cfg("vpn.externalTUN", ""))
+	exits, err := configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""), cfg("vpn.externalTUN", ""), extraTransportSettings()...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -252,6 +252,7 @@ func main() {
 	}
 	loadAIHistory()
 	loadEgressExperience()
+	loadApplicationEvidence()
 	initTelemetry()
 	initDNS()
 	Log("INFO", "VpnGuard %s запущен (имитация: %v, данные: %s)", Version, Sim, DataDir)
@@ -270,6 +271,7 @@ func main() {
 	routeAgentRunning = true
 	startRoutes()
 	startGeoEvidence(ctx)
+	startApplicationEvidence(ctx)
 	modulePollsDone := startModules(ctx)
 	startEgressStandby(ctx)
 	startEgressRecovery(ctx)

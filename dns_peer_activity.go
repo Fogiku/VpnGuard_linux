@@ -85,12 +85,23 @@ func (e *dnsEngine) sentDNS(kind, ip string, tcp bool, reply []byte) {
 		ips = nil
 	}
 	answers := []dnsSentAnswer{{name, now, ips}}
+	changed := e.applicationNames[name]
 	for _, old := range peer.answers {
+		if old.name == name && e.applicationNames[name] {
+			changed = len(ips) != len(old.addresses)
+			for ip, expires := range ips {
+				before := old.addresses[ip]
+				changed = changed || !before.After(now) || expires.Before(before) || expires.Sub(before) >= 15*time.Second
+			}
+		}
 		if old.name != name && len(answers) < dnsPeerNames {
 			answers = append(answers, old)
 		}
 	}
 	peer.answers = answers
+	if changed {
+		applySoonWithHistory("обновились DNS-ответы приложения", false)
+	}
 }
 
 // Called under e.mu from the DNS page snapshot.

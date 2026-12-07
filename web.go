@@ -94,7 +94,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		var fields []Field
 		var tables []Table
 		visible := hasPage(m)
-		if m.ID() == "inet" && slices.Contains([]string{"settings", "local-networks", "add-egress", "wg-client", "olc", "external-tun", "adaptive", "problem-traffic"}, page) ||
+		if m.ID() == "inet" && slices.Contains([]string{"settings", "local-networks", "add-egress", "wg-client", "olc", "external-tun", "awg", "adaptive", "problem-traffic"}, page) ||
 			page == "settings" && m.ID() == "dns" {
 			fields = m.Fields()
 		}
@@ -241,7 +241,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		"hero":      map[string]any{"level": level, "title": title, "text": strings.Join(problems, " · ")},
 		"routes":    map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
 		"decisions": snapshotLog(&decRing)}
-	if page == "routes" || page == "global" || page == "adaptive" || page == "problem-traffic" || page == "" {
+	if slices.Contains([]string{"", "routes", "global", "adaptive", "problem-traffic", "egress", "wg-client", "olc", "external-tun", "awg"}, page) {
 		routePage := out["routes"].(map[string]any)
 		routePage["configuration"], routePage["revision"] = model, revision
 		routePage["globalDecision"] = map[string]any{"exit": globalExit, "state": globalState, "reason": globalReason}
@@ -249,7 +249,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			routePage["problemTraffic"] = map[string]any{"target": problem.String(), "reserve": reserve, "cause": evidence.Cause, "observedAt": evidence.ObservedAt}
 		}
 	}
-	if slices.Contains([]string{"gateway", "local-networks", "ingress", "lan", "wg", "awg-server"}, page) {
+	if slices.Contains([]string{"gateway", "local-networks", "ingress", "lan", "wg", "awg-server", "mon"}, page) {
 		view := map[string]any{"ingress": ingressDefinitions(zones)}
 		if page == "gateway" {
 			inventory, err := gatewayInventory(zones)
@@ -262,6 +262,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	}
 	if page == "problem-traffic" {
 		out["pathDiagnostics"] = recentPathDiagnostics(now.Unix())
+		out["applicationEvidence"] = applicationEvidenceView()
 	}
 	if page == "modules" {
 		out["lifecycle"] = lifecycleOverview()
@@ -683,7 +684,11 @@ func webHandler(addr string) http.Handler {
 		}
 		args := map[string]string{}
 		_ = json.Unmarshal(b["args"], &args)
-		msg, err := m.Do(str(b, "action"), args)
+		action := str(b, "action")
+		if m.ID() == "awg" && action == "stop" || m.ID() == "meduza" && action == "disconnect" {
+			return "Модуль остановлен", setModuleLifecycle(m.ID(), false)
+		}
+		msg, err := m.Do(action, args)
 		if err == nil && !(m.ID() == "whitelist-bypass" && str(b, "action") == "room") && !(m.ID() == "dns" && str(b, "action") == "compare-address") {
 			Log("INFO", "веб: %s → %s: %s", m.Name(), str(b, "action"), msg)
 		}
@@ -697,6 +702,17 @@ func webHandler(addr string) http.Handler {
 		key := str(b, "key")
 		for _, f := range m.Fields() { // менять можно только поля, которые модуль сам объявил
 			if f.Key == key {
+				if module, ok := m.(lifecycleProvider); ok {
+					for _, control := range module.lifecycleControls() {
+						if control.key != "" && control.key == key {
+							value := str(b, "value")
+							if value != "true" && value != "false" {
+								return nil, errors.New("нужно логическое значение")
+							}
+							return "Состояние модуля сохранено", setModuleLifecycle(control.id, value == "true")
+						}
+					}
+				}
 				if m.ID() == "inet" && (key == "net.pinFlows" || key == "net.localNetworks") {
 					if err := routeProtocol(b); err != nil {
 						return nil, err

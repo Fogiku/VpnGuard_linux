@@ -150,6 +150,14 @@ def replay(binary, executable):
                         visit(name)
                         expect(content.locator(marker).first).to_be_visible()
 
+                    visit("Проблемный трафик")
+                    content.get_by_role("button", name="Изменить прикладные политики").click()
+                    initial_policy = {"office": {"url": "https://office.example/", "ipv4": "192.0.2.77"}}
+                    page.locator("#mbody").get_by_label("Прикладные политики JSON").fill(json.dumps(initial_policy))
+                    page.locator("#mbody").get_by_role("button", name="Сохранить").click()
+                    expect(content.get_by_text("https://office.example/", exact=True)).to_be_visible()
+                    expect(content.get_by_text("Реестр проблемного трафика", exact=True)).to_be_visible()
+
                     visit("Поиск стратегий")
                     content.get_by_role("button", name="Добавить стратегию", exact=True).click()
                     expect(page.locator("#mbody").get_by_label("Название", exact=True)).to_be_visible()

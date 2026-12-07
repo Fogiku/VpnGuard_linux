@@ -106,7 +106,7 @@ func verifyColdWireGuard(conf string) error {
 }
 
 func (m *tunnelExit) standbyManaged() bool {
-	return !m.olcRTC && !m.externalTUN && coldWireGuardAllowed(m.iface)
+	return m.transport == "" && !m.olcRTC && !m.externalTUN && coldWireGuardAllowed(m.iface)
 }
 
 func (m *tunnelExit) Standby() egressStandby {

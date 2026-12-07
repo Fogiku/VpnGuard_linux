@@ -83,15 +83,48 @@ func interfaceBytes(b map[string]byteReading, name, rx, tx string, read func(str
 
 func kernelBytes() map[string]byteReading {
 	b := map[string]byteReading{}
-	wan := wanIface()
-	interfaceBytes(b, wan, "inet.rx", "inet.tx", S.ReadFile)
+	type linkCounters struct {
+		index  string
+		rx, tx byteReading
+	}
+	links := make(map[string]linkCounters)
+	read := func(iface, rx, tx string, reverse bool) string {
+		link, present := links[iface]
+		if !present {
+			data := make(map[string]byteReading, 2)
+			link = linkCounters{index: interfaceBytes(data, iface, "rx", "tx", S.ReadFile), rx: data["rx"], tx: data["tx"]}
+			links[iface] = link
+		}
+		if reverse {
+			link.rx, link.tx = link.tx, link.rx
+		}
+		if link.rx.source != "" {
+			b[rx] = link.rx
+		}
+		if link.tx.source != "" {
+			b[tx] = link.tx
+		}
+		return link.index
+	}
+	read(wanIface(), "inet.rx", "inet.tx", false)
 	wg := wgMod.iface()
-	index := interfaceBytes(b, wg, "wg.tx", "wg.rx", S.ReadFile) // WG dashboard directions are from the clients' perspective.
-	if m, ok := mod("meduza").(*meduza); ok {
-		m.mu.Lock()
-		name := m.iface
-		m.mu.Unlock()
-		interfaceBytes(b, name, "meduza.rx", "meduza.tx", S.ReadFile)
+	index := read(wg, "wg.tx", "wg.rx", false) // WG dashboard directions are from the clients' perspective.
+	read(wg, "ingress.wg.rx", "ingress.wg.tx", true)
+	if zones, err := configuredIngress(); err == nil {
+		for _, zone := range zones {
+			key := "ingress." + zone.Interface
+			read(zone.Interface, key+".rx", key+".tx", true)
+		}
+	}
+	for _, provider := range egressProviders() {
+		exit := provider.Exit()
+		if exit == nil || exit.Queue || exit.Block || exit.Iface == "" {
+			continue
+		}
+		id := provider.ID()
+		key := "egress." + id
+		read(exit.Iface, key+".rx", key+".tx", false)
+		read(exit.Iface, id+".rx", id+".tx", false)
 	}
 	if index == "" {
 		return b
@@ -134,6 +167,11 @@ func (s *zapretHistorySampler) collectWindow(values map[string]float64) {
 	if oldEpoch == s.epoch {
 		for k, v := range z {
 			rates[k] = v
+		}
+		for src, dst := range map[string]string{"zapret.in_bps": "egress.zapret.rx", "zapret.out_bps": "egress.zapret.tx"} {
+			if value, found := rates[src]; found {
+				rates[dst] = value
+			}
 		}
 	}
 	window := &trafficWindow{At: now.UnixMilli(), Rates: rates}

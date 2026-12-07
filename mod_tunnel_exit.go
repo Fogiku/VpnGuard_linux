@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -14,6 +15,7 @@ type tunnelExit struct {
 	iface         string
 	olcRTC        bool
 	externalTUN   bool
+	transport     string
 	standbyActive atomic.Bool
 	prewarmedAt   atomic.Int64
 	failedProbes  atomic.Int32
@@ -23,6 +25,9 @@ var extraIfaceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$`)
 
 func (*tunnelExit) NoPage() bool { return true }
 func (m *tunnelExit) ID() string {
+	if m.transport != "" {
+		return m.transport + "-out-" + m.iface
+	}
 	if m.olcRTC {
 		return "olcrtc-out-" + m.iface
 	}
@@ -32,6 +37,12 @@ func (m *tunnelExit) ID() string {
 	return "wg-out-" + m.iface
 }
 func (m *tunnelExit) Name() string {
+	if m.transport == "awg" {
+		return "AmneziaWG · " + m.iface
+	}
+	if m.transport == "xfrm" {
+		return "IPsec XFRM · " + m.iface
+	}
 	if m.olcRTC {
 		return "olcRTC · " + m.iface
 	}
@@ -68,7 +79,18 @@ func (m *tunnelExit) Tick() {
 			return
 		}
 	}
-	if m.olcRTC || m.externalTUN {
+	if m.transport == "xfrm" {
+		output, code := run("ip", "-d", "-j", "link", "show", "dev", m.iface)
+		var links []struct {
+			Info struct {
+				Kind string `json:"info_kind"`
+			} `json:"linkinfo"`
+		}
+		if code != 0 || json.Unmarshal([]byte(output), &links) != nil || len(links) != 1 || links[0].Info.Kind != "xfrm" {
+			m.setSt(2, false, "Нет интерфейса XFRM", "Проверьте конфигурацию IPsec")
+			return
+		}
+	} else if m.olcRTC || m.externalTUN {
 		raw, err := S.ReadFile("/sys/class/net/" + m.iface + "/tun_flags")
 		flags, parseErr := strconv.ParseUint(strings.TrimSpace(raw), 0, 32)
 		if err != nil || parseErr != nil || flags&3 != 1 {
@@ -76,7 +98,11 @@ func (m *tunnelExit) Tick() {
 			return
 		}
 	} else {
-		peers, code := run("wg", "show", m.iface, "peers")
+		tool := "wg"
+		if m.transport == "awg" {
+			tool = "awg"
+		}
+		peers, code := run(tool, "show", m.iface, "peers")
 		if code != 0 || len(strings.Fields(peers)) == 0 {
 			m.countFailedStandbyProbe()
 			m.setSt(2, false, "Туннель недоступен", "Проверьте интерфейс WireGuard и наличие пира")
@@ -106,10 +132,16 @@ func (m *tunnelExit) interfaceConflict() bool {
 	return mdz != nil && mdz.Exit() != nil && mdz.Exit().Iface == m.iface
 }
 
-func configuredTunnelExits(wireGuard, olcRTC, externalTUN string) ([]*tunnelExit, error) {
+type transportList struct{ key, value, transport string }
+
+func extraTransportSettings() []transportList {
+	return []transportList{{"vpn.extraAmneziaWG", cfg("vpn.extraAmneziaWG", ""), "awg"}, {"vpn.externalXFRM", cfg("vpn.externalXFRM", ""), "xfrm"}}
+}
+
+func configuredTunnelExits(wireGuard, olcRTC, externalTUN string, extra ...transportList) ([]*tunnelExit, error) {
 	var exits []*tunnelExit
 	used := map[string]bool{wgMod.iface(): true, cfg("awg.active", "awg0"): true, cfg("net.wan", ""): true, "lo": true}
-	for _, list := range []struct{ key, value string }{{"vpn.extraWireGuard", wireGuard}, {"vpn.olcRTC", olcRTC}, {"vpn.externalTUN", externalTUN}} {
+	for _, list := range append([]transportList{{"vpn.extraWireGuard", wireGuard, ""}, {"vpn.olcRTC", olcRTC, ""}, {"vpn.externalTUN", externalTUN, ""}}, extra...) {
 		if strings.TrimSpace(list.value) == "" {
 			continue
 		}
@@ -122,13 +154,19 @@ func configuredTunnelExits(wireGuard, olcRTC, externalTUN string) ([]*tunnelExit
 				return nil, fmt.Errorf("%s: недопустимый или занятый интерфейс %q", list.key, name)
 			}
 			used[name] = true
-			exits = append(exits, &tunnelExit{iface: name, olcRTC: list.key == "vpn.olcRTC", externalTUN: list.key == "vpn.externalTUN"})
+			exits = append(exits, &tunnelExit{iface: name, olcRTC: list.key == "vpn.olcRTC", externalTUN: list.key == "vpn.externalTUN", transport: list.transport})
 		}
 	}
 	return exits, nil
 }
 
 func (m *tunnelExit) DescribeEgress() EgressDescriptor {
+	if m.transport == "awg" {
+		return EgressDescriptor{"amnezia-wireguard", []string{"amneziawg-tools", "iproute2"}}
+	}
+	if m.transport == "xfrm" {
+		return EgressDescriptor{"ipsec-xfrm", []string{"iproute2", "nftables"}}
+	}
 	if m.olcRTC {
 		return EgressDescriptor{"olcrtc", []string{"olcrtc", "tun2socks", "iproute2"}}
 	}

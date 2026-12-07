@@ -120,6 +120,12 @@ func (m *awg) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
 	if cfg("awg.enabled", "true") != "true" {
+		if active(m.unit()) {
+			if err := awgServiceAction("stop", m.unit()); err != nil {
+				m.setSt(2, false, "Не остановлена", err.Error())
+				return
+			}
+		}
 		m.updateTransfer("", "", time.Time{})
 		m.lastHandshake.Store(0)
 		m.setSt(-1, false, "Выключен", "модуль отключён в настройках")

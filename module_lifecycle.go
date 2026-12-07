@@ -13,14 +13,40 @@ type lifecycleControl struct {
 	defaultEnabled, routed       bool
 }
 
-var moduleLifecycleControls = []lifecycleControl{
-	{"meduza", "MeduzaVPN", "meduza", "meduza.enabled", "meduzavpnd", true, true},
-	{"awg", "AmneziaWG", "awg", "awg.enabled", "", true, true},
-	{"zapret", "zapret2", "zapret", "zapret.enabled", zUnit, true, true},
-	{"olcrtc", "olcRTC", "inet", "modules.olc", "", false, false},
-	{"flows", "Снимки потоков", "flows", "flows.enabled", "", false, false},
-	{"dpi", "nDPI", "flows", "flows.dpiEnabled", "", false, false},
-	{"ai", "Локальный ИИ VpnGuard", "zapret", "", "vpnguard-ollama.service", false, false},
+type lifecycleProvider interface {
+	lifecycleControls() []lifecycleControl
+}
+
+func moduleLifecycleControls() []lifecycleControl {
+	var result []lifecycleControl
+	for _, module := range Mods {
+		if provider, ok := module.(lifecycleProvider); ok {
+			result = append(result, provider.lifecycleControls()...)
+		}
+	}
+	return result
+}
+
+func (m *meduza) lifecycleControls() []lifecycleControl {
+	return []lifecycleControl{{m.ID(), m.Name(), m.ID(), "meduza.enabled", "", true, true}}
+}
+
+func (m *awg) lifecycleControls() []lifecycleControl {
+	return []lifecycleControl{{m.ID(), m.Name(), m.ID(), "awg.enabled", "", true, true}}
+}
+
+func (m *zapret2) lifecycleControls() []lifecycleControl {
+	return []lifecycleControl{{m.ID(), m.Name(), m.ID(), "zapret.enabled", "", true, true},
+		{"ai", "Локальный ИИ VpnGuard", m.ID(), "", "vpnguard-ollama.service", false, false}}
+}
+
+func (m *inet) lifecycleControls() []lifecycleControl {
+	return []lifecycleControl{{"olcrtc", "olcRTC", m.ID(), "modules.olc", "", false, false}}
+}
+
+func (m *flowModule) lifecycleControls() []lifecycleControl {
+	return []lifecycleControl{{m.ID(), "Снимки потоков", m.ID(), "flows.enabled", "", false, false},
+		{"dpi", "nDPI", m.ID(), "flows.dpiEnabled", "", false, false}}
 }
 
 type lifecycleView struct {
@@ -38,10 +64,22 @@ func managedAILoaded(unit string) bool {
 	return code == 0 && strings.TrimSpace(out) == "loaded"
 }
 
+func stopManagedUnit(unit string) error {
+	if out, code := run("systemctl", "stop", unit); code != 0 {
+		return fmt.Errorf("ошибка остановки %s: %s", unit, strings.TrimSpace(out))
+	}
+	if active(unit) {
+		return fmt.Errorf("служба %s всё ещё работает", unit)
+	}
+	return nil
+}
+
 func moduleDesiredReady(id string) bool {
-	for _, control := range moduleLifecycleControls {
-		if control.id == id && control.routed {
-			return cfgBool(control.key, control.defaultEnabled)
+	if provider, ok := mod(id).(lifecycleProvider); ok {
+		for _, control := range provider.lifecycleControls() {
+			if control.id == id && control.routed {
+				return cfgBool(control.key, control.defaultEnabled)
+			}
 		}
 	}
 	return true
@@ -51,13 +89,19 @@ func lifecycleOverview() []lifecycleView {
 	rtMu.Lock()
 	policy := rt.Policy
 	rtMu.Unlock()
-	rows := make([]lifecycleView, 0, len(moduleLifecycleControls))
-	for _, control := range moduleLifecycleControls {
+	controls := moduleLifecycleControls()
+	rows := make([]lifecycleView, 0, len(controls)+len(Mods))
+	seen := make(map[string]bool)
+	for _, control := range controls {
+		seen[control.id] = true
 		p := mod(control.module)
 		if p == nil {
 			continue
 		}
 		enabled := cfgBool(control.key, control.defaultEnabled)
+		if control.id == "dpi" {
+			enabled = enabled && cfgBool("flows.enabled", false)
+		}
 		state := p.Status().State
 		if control.id == "ai" {
 			installed := managedAILoaded(control.unit)
@@ -81,6 +125,17 @@ func lifecycleOverview() []lifecycleView {
 			state = "Отключён"
 		}
 		rows = append(rows, lifecycleView{control.id, control.title, enabled, policy[control.id].Disabled, state, control.routed, true})
+	}
+	for _, m := range Mods {
+		if seen[m.ID()] || !olcVisible(m) {
+			continue
+		}
+		exit := m.Exit()
+		rows = append(rows, lifecycleView{ID: m.ID(), Title: m.Name(), State: m.Status().State, Enabled: true,
+			Excluded: policy[m.ID()].Disabled, Routed: exit != nil && !exit.Block})
+	}
+	for _, p := range registeredEgress {
+		rows = append(rows, lifecycleView{ID: p.ID(), Title: p.Name(), Enabled: true, Excluded: policy[p.ID()].Disabled, Routed: p.Exit() != nil})
 	}
 	return rows
 }
@@ -106,7 +161,7 @@ func validateLifecycleExclusion(model Routes, id string, controller adaptiveCont
 
 func setModuleLifecycle(id string, enabled bool) error {
 	var control lifecycleControl
-	for _, entry := range moduleLifecycleControls {
+	for _, entry := range moduleLifecycleControls() {
 		if id == entry.id {
 			control = entry
 			break

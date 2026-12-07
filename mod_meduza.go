@@ -531,8 +531,10 @@ func (m *meduza) loginQR() (string, error) {
 		Decide(map[bool]string{true: "INFO", false: "WARN"}[code == 0], "MeduzaVPN: вход по QR — %s", res)
 		if code == 0 {
 			m.tk.Lock()
-			m.readStatus()
-			m.catalog(true)
+			if cfgBool("meduza.enabled", true) {
+				m.readStatus()
+				m.catalog(true)
+			}
 			m.finishOperation()
 		}
 		m.Tick()
@@ -574,8 +576,10 @@ func (m *meduza) loginPassword(email, pass string) (string, error) {
 	go func() {
 		defer m.loginWork.Done()
 		m.tk.Lock()
-		m.readStatus()
-		m.catalog(true)
+		if cfgBool("meduza.enabled", true) {
+			m.readStatus()
+			m.catalog(true)
+		}
 		m.finishOperation()
 		m.Tick()
 	}()
@@ -638,16 +642,22 @@ func (m *meduza) restart(why string) bool {
 func (m *meduza) Tick() {
 	m.tk.Lock()
 	defer m.finishOperation()
+	if !cfgBool("meduza.enabled", true) {
+		if active("meduzavpnd") {
+			if err := stopManagedUnit("meduzavpnd"); err != nil {
+				m.setSt(2, false, "Не остановлена", err.Error())
+				return
+			}
+		}
+		m.setSt(-1, false, "Выключен", "модуль отключён в настройках")
+		return
+	}
 	if m.updating {
 		m.setSt(1, false, "Обновляется", "идёт установка новой версии MeduzaVPN")
 		return
 	}
 	m.readDaemonCfg()
 	m.checkVersion(false)
-	if cfg("meduza.enabled", "true") != "true" {
-		m.setSt(-1, false, "Выключен", "модуль отключён в настройках")
-		return
-	}
 	if !active("meduzavpnd") {
 		m.setSt(2, false, "Служба не работает", "meduzavpnd остановлена")
 		if !inetUp() {
@@ -894,7 +904,13 @@ func (m *meduza) checkVersion(force bool) {
 	if f := m.releaseFile(); f != nil {
 		m.remote = pickStr(f, "version")
 		if !routesStarting.Load() && !m.updating && cfgBool("meduza.autoUpdate", false) && m.remote != "" && m.ver != "" && verLess(m.ver, m.remote) {
-			go func() { m.tk.Lock(); defer m.finishOperation(); m.update() }()
+			go func() {
+				m.tk.Lock()
+				defer m.finishOperation()
+				if cfgBool("meduza.enabled", true) {
+					m.update()
+				}
+			}()
 		}
 	}
 }
@@ -1052,7 +1068,27 @@ func (m *meduza) Set(k, v string) error {
 	return m.setLocked(k, v)
 }
 func (m *meduza) setLocked(k, v string) error {
+	if k == "meduza.enabled" && v == "false" {
+		m.lmu.Lock()
+		loggingIn := m.lg.Running
+		m.lmu.Unlock()
+		if loggingIn || !m.pingRun.TryLock() {
+			return errors.New("дождитесь завершения активной операции MeduzaVPN")
+		}
+		defer m.pingRun.Unlock()
+		if err := stopManagedUnit("meduzavpnd"); err != nil {
+			return err
+		}
+		if err := setCfg(k, v); err != nil {
+			return err
+		}
+		m.setSt(-1, false, "Выключен", "служба остановлена")
+		return nil
+	}
 	if strings.HasPrefix(k, "meduza.cfg.") {
+		if !cfgBool("meduza.enabled", true) {
+			return errors.New("сначала включите MeduzaVPN")
+		}
 		key := strings.TrimPrefix(k, "meduza.cfg.")
 		v = strings.TrimSpace(v)
 		args := []string{"config", "unset", key}
@@ -1083,9 +1119,17 @@ func (m *meduza) setLocked(k, v string) error {
 	if err := setCfg(k, v); err != nil {
 		return err
 	}
-	if k == "meduza.protocol" || k == "meduza.serviceId" {
+	if (k == "meduza.protocol" || k == "meduza.serviceId") && cfgBool("meduza.enabled", true) {
 		m.override = ""
-		go func() { m.tk.Lock(); m.cli("disconnect"); m.connect(m.proto()); m.finishOperation(); m.Tick() }()
+		go func() {
+			m.tk.Lock()
+			if cfgBool("meduza.enabled", true) {
+				m.cli("disconnect")
+				m.connect(m.proto())
+			}
+			m.finishOperation()
+			m.Tick()
+		}()
 	}
 	return nil
 }
@@ -1123,11 +1167,18 @@ func (m *meduza) Do(id string, a map[string]string) (string, error) {
 		if !m.tk.TryLock() {
 			return "", errors.New("уже выполняется операция MeduzaVPN")
 		}
+		if !cfgBool("meduza.enabled", true) {
+			m.tk.Unlock()
+			return "", errors.New("сначала включите MeduzaVPN")
+		}
 		go m.protoTestLocked()
 		return "Тест запущен, результаты появятся в таблице", nil
 	}
 	m.tk.Lock()
 	defer m.finishOperation()
+	if !cfgBool("meduza.enabled", true) && id != "journal" {
+		return "", errors.New("сначала включите MeduzaVPN")
+	}
 	switch id {
 	case "change-location":
 		return m.changeLocation(a)
@@ -1139,14 +1190,7 @@ func (m *meduza) Do(id string, a map[string]string) (string, error) {
 		go m.Tick()
 		return "Туннель переподключён", nil
 	case "disconnect":
-		if err := setCfg("meduza.enabled", "false"); err != nil {
-			return "", err
-		}
-		if out, code := m.cli("disconnect"); code != 0 {
-			return "", fmt.Errorf("модуль выключен, ошибка отключения туннеля: %s", firstLine(out))
-		}
-		go m.Tick()
-		return "Туннель отключён, модуль выключен", nil
+		return "Туннель отключён, модуль выключен", m.setLocked("meduza.enabled", "false")
 	case "login":
 		return m.loginQR()
 	case "loginpw":

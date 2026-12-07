@@ -46,6 +46,9 @@ func trialZapretArgs(name, args, mode string) (string, error) {
 		return "", errZapretTrialBusy
 	}
 	defer zapretTrialMu.Unlock()
+	if !cfgBool("zapret.enabled", true) {
+		return "", errors.New("сначала включите zapret2")
+	}
 	parent, err := os.Readlink("/proc/self/ns/net")
 	if err != nil {
 		return "", err

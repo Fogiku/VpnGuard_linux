@@ -484,14 +484,17 @@ func (m *zapret2) want() string {
 func (m *zapret2) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
-	m.load()
 	if cfg("zapret.enabled", "true") != "true" {
 		if active(zUnit) {
-			run("systemctl", "stop", zUnit)
+			if err := stopManagedUnit(zUnit); err != nil {
+				m.setSt(2, false, "Не остановлена", err.Error())
+				return
+			}
 		}
 		m.setSt(-1, false, "Выключен", "YouTube и Discord идут по правилу резерва")
 		return
 	}
+	m.load()
 	mode := cfg("zapret.recoveryMode", "any")
 	if mode != "observe" && time.Now().Before(m.retryAt) {
 		m.setSt(2, false, "Нет рабочей стратегии", "повторный подбор в "+m.retryAt.Format("15:04"))
@@ -676,6 +679,25 @@ func (m *zapret2) Set(k, v string) error {
 }
 func (m *zapret2) setLocked(k, v string) error {
 	switch k {
+	case "zapret.enabled":
+		if v != "true" && v != "false" {
+			return errors.New("нужно логическое значение")
+		}
+		if v == "false" {
+			if m.compareBusy || m.poolBusy || !zapretTrialMu.TryLock() {
+				return errors.New("дождитесь завершения испытания zapret2")
+			}
+			defer zapretTrialMu.Unlock()
+			if err := stopManagedUnit(zUnit); err != nil {
+				return err
+			}
+			if err := setConfigValues(map[string]string{k: v, "zapret.compareRequest": ""}); err != nil {
+				return err
+			}
+			m.running = ""
+			m.setSt(-1, false, "Выключен", "служба остановлена")
+			return nil
+		}
 	case "zapret.componentNetwork":
 		v = strings.TrimSpace(v)
 		if len(v) > 96 {
@@ -736,8 +758,10 @@ func (m *zapret2) setLocked(k, v string) error {
 		if err := S.WriteFile("/etc/vpnguard/zapret-"+strings.TrimPrefix(k, "zapret.")+".txt", v+"\n", 0o644); err != nil {
 			return fmt.Errorf("настройка сохранена, запись списка доменов: %w", err)
 		}
-		if output, code := run("systemctl", "restart", zUnit); code != 0 {
-			return fmt.Errorf("список сохранён, ошибка перезапуска %s (%d): %s", zUnit, code, strings.TrimSpace(output))
+		if cfgBool("zapret.enabled", true) {
+			if output, code := run("systemctl", "restart", zUnit); code != 0 {
+				return fmt.Errorf("список сохранён, ошибка перезапуска %s (%d): %s", zUnit, code, strings.TrimSpace(output))
+			}
 		}
 		Emit("routes.changed", "zapret")
 	}
@@ -789,6 +813,9 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 	}
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	if !cfgBool("zapret.enabled", true) && id != "add" {
+		return "", errors.New("сначала включите zapret2")
+	}
 	m.load()
 	if id == "reserve-setup" {
 		return m.installReserveBrowser()
@@ -804,7 +831,15 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 			m.startComparison(cfg("zapret.compareRequest", ""))
 			return "Запрошено сравнение с сохранением действующей стратегии", nil
 		}
-		go func() { m.tk.Lock(); m.retryAt = time.Time{}; m.pick(); m.tk.Unlock(); m.Tick() }()
+		go func() {
+			m.tk.Lock()
+			if cfgBool("zapret.enabled", true) {
+				m.retryAt = time.Time{}
+				m.pick()
+			}
+			m.tk.Unlock()
+			m.Tick()
+		}()
 		return "Подбор запущен, результаты появятся в таблице", nil
 	case "check":
 		check := m.check()

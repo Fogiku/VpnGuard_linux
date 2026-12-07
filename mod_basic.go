@@ -83,6 +83,8 @@ func (m *inet) Fields() []Field {
 		fb("vpn.extraWireGuard", "Дополнительные выходы WireGuard", "text", "", "Имена настроенных исходящих интерфейсов через запятую. Список вступает в силу после перезапуска VpnGuard."),
 		fb(coldWireGuardKey, "Холодные резервы WireGuard", "text", "", "Уже настроенные дополнительные интерфейсы через запятую. Агент запрашивает запуск wg-quick при отказе маршрута. Требуется Table = off."),
 		fb("vpn.externalTUN", "Внешние TUN-выходы", "text", "", "Имена уже управляемых внешней службой TUN-интерфейсов. VpnGuard не запускает эту службу. Список применяется после перезапуска агента."),
+		fb("vpn.extraAmneziaWG", "Дополнительные выходы AmneziaWG", "text", "", "Имена настроенных AmneziaWG-интерфейсов. Список применяется после перезапуска агента."),
+		fb("vpn.externalXFRM", "Интерфейсы IPsec XFRM", "text", "", "Имена XFRM-интерфейсов, уже созданных службой IPsec. Список применяется после перезапуска агента."),
 
 		fb("vpn.probeUrl", "Адрес для проверки туннелей", "text", "https://1.1.1.1", ""),
 		fb("net.qualityEnabled", "Измерять качество соединений", "bool", "true", "Пять ICMP-пакетов примерно раз в 30 секунд через WAN и активные VPN. Автовыбор использует две сопоставимые серии и включается отдельно для каждой политики."),
@@ -136,7 +138,7 @@ func (m *inet) Set(key, value string) error {
 		}
 		return setCfg(key, strings.Join(names, ","))
 	}
-	if key == "vpn.extraWireGuard" || key == "vpn.olcRTC" || key == "vpn.externalTUN" {
+	if key == "vpn.extraWireGuard" || key == "vpn.olcRTC" || key == "vpn.externalTUN" || key == "vpn.extraAmneziaWG" || key == "vpn.externalXFRM" {
 		m.tk.Lock()
 		defer m.tk.Unlock()
 		values := map[string]string{
@@ -148,13 +150,20 @@ func (m *inet) Set(key, value string) error {
 		if _, err := parseColdWireGuard(cfg(coldWireGuardKey, ""), values["vpn.extraWireGuard"]); err != nil {
 			return err
 		}
-		exits, err := configuredTunnelExits(values["vpn.extraWireGuard"], values["vpn.olcRTC"], values["vpn.externalTUN"])
+		extra := extraTransportSettings()
+		transport := ""
+		for i := range extra {
+			if extra[i].key == key {
+				extra[i].value, transport = value, extra[i].transport
+			}
+		}
+		exits, err := configuredTunnelExits(values["vpn.extraWireGuard"], values["vpn.olcRTC"], values["vpn.externalTUN"], extra...)
 		if err != nil {
 			return err
 		}
 		names := make([]string, 0, len(exits))
 		for _, exit := range exits {
-			if exit.olcRTC == (key == "vpn.olcRTC") && exit.externalTUN == (key == "vpn.externalTUN") {
+			if exit.transport == transport && exit.olcRTC == (key == "vpn.olcRTC") && exit.externalTUN == (key == "vpn.externalTUN") {
 				names = append(names, exit.iface)
 			}
 		}
