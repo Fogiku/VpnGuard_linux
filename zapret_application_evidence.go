@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -118,3 +119,28 @@ func currentZapretPathProof(target applicationTarget, iface string, now time.Tim
 	}
 	return zapretPathProof{}
 }
+
+func (m *zapret2) SupportsRecoveryProbe(transport string) bool { return transport == "https" }
+
+func zapretRecoveryTarget(target RecoveryProbeTarget) applicationTarget {
+	return applicationTarget{policy: ApplicationPolicy{URL: target.URL, Transport: target.Transport},
+		host: target.Host, addr: target.Address}
+}
+
+func (m *zapret2) MeasureRecovery(_ context.Context, target RecoveryProbeTarget, binding RecoveryProbeBinding, now time.Time) (RecoveryProof, bool) {
+	zapretAdaptiveCheck.Store(true)
+	path := currentZapretPathProof(zapretRecoveryTarget(target), binding.Interface, now)
+	if path.At.IsZero() {
+		return RecoveryProof{}, false
+	}
+	return RecoveryProof{Outcome: path.Cause, Source: "zapret2", Epoch: path.Epoch,
+		ObservedAt: path.At.Unix(), ExpiresAt: path.At.Add(zapretPathProofTTL).Unix()}, true
+}
+
+func (m *zapret2) ValidRecoveryProof(target RecoveryProbeTarget, binding RecoveryProbeBinding, proof RecoveryProof, reserve bool, now time.Time) bool {
+	path := currentZapretPathProof(zapretRecoveryTarget(target), binding.Interface, now)
+	return !path.At.IsZero() && path.Epoch == proof.Epoch && path.At.Unix() >= proof.ObservedAt &&
+		(!reserve || path.Cause == "responding")
+}
+
+func (m *zapret2) RequestRecoverySearch() { zapretAdaptiveRecovery.Store(true) }

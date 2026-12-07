@@ -782,6 +782,9 @@ func (m *meduza) fallback() bool {
 			order, seen[p.ID] = append(order, p.ID), true
 		}
 	}
+	rankRecoveryStrategies(order, func(id string) string {
+		return recoveryExperienceKey(m.ID(), meduzaRecoveryStrategy(id, ""))
+	}, recoveryExperienceView(), time.Now())
 	if len(order) == 0 {
 		Decide("WARN", "MeduzaVPN: других протоколов нет (список не получен) — пробовать нечего")
 		return false
@@ -1294,6 +1297,12 @@ func (m *meduza) protoTestLocked() {
 		} else {
 			r.Result, r.Err = "не подключился", firstLine(out)
 		}
+		outcome := "failed"
+		if r.OK {
+			outcome = "passed"
+		}
+		recordRecoveryTrial(recoveryExperienceKey(m.ID(), meduzaRecoveryStrategy(p.ID, "")), "maintenance",
+			RecoveryTrialResult{Outcome: outcome, ElapsedMS: time.Since(t).Milliseconds()}, time.Now())
 		Log("INFO", "MeduzaVPN: тест %s: %s, подключение %.1f с, отклик %d мс %s", p.ID, r.Result, r.ConnSec, r.Ms, r.Err)
 		res = append(res, r)
 		m.tests = append([]mdzTest(nil), res...)

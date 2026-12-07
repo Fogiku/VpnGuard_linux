@@ -64,12 +64,13 @@ func TestZapretTrialLinux(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	for _, p := range builtinZapretStrategies() {
-		msg, err := trialZapretPreset(p.Name, "http")
+	for _, p := range zapretRecoveryPresets() {
+		started := time.Now()
+		msg, err := trialZapretArgs(p.Name, p.Args, "http")
 		if err != nil || !strings.Contains(msg, "оба контрольных HTTP-ответа") || !ownsQueue() {
 			t.Fatal(msg, err)
 		}
-		t.Log(msg)
+		t.Logf("%s · %v", msg, time.Since(started).Round(time.Millisecond))
 	}
 	// A candidate that fails to parse must release its namespace without touching the baseline.
 	out, code := S.Run(12*time.Second, "", "unshare", "--net", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", zapretTrialWorker, current, "startup", "--qnum=200", "--lua-init=@lua/missing-test-script.lua")

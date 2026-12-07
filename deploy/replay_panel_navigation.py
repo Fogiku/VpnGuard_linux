@@ -39,7 +39,7 @@ def replay(binary, executable):
         token = "navigation-test-panel-token"
         (root / "config.json").write_text(json.dumps({"web.token": token, "zapret.enabled": "false", "net.wan": "eth0"}))
         (root / "bootstrap.json").write_text(json.dumps({
-            "version": "1.9.137", "ubuntu": "24.04", "arch": "amd64", "state": "ready",
+            "version": "1.9.138", "ubuntu": "24.04", "arch": "amd64", "state": "ready",
             "modules": {"ndpi": {"state": "failed", "message": "Пакет недоступен в текущих репозиториях"}},
         }))
         (root / "zapret-experience.json").write_text(json.dumps({
@@ -80,6 +80,8 @@ def replay(binary, executable):
                     anonymous_setup = browser.new_context()
                     assert anonymous_setup.request.get(f"{url}/api/state?page=setup").status == 401
                     assert anonymous_setup.request.post(f"{url}/api/setup/complete", headers={"X-VG": "1"}).status == 401
+                    assert anonymous_setup.request.get(f"{url}/api/recovery/catalog").status == 401
+                    assert anonymous_setup.request.post(f"{url}/api/recovery/trial", headers={"X-VG": "1"}).status == 401
                     anonymous_setup.close()
                     initial.click()
                     expect(page.locator("#title")).to_have_text("Первичная настройка")
@@ -186,6 +188,17 @@ def replay(binary, executable):
                     expect(content.get_by_text("https://office.example/", exact=True)).to_be_visible()
                     expect(content.get_by_text("По DNS клиента", exact=True)).to_be_visible()
                     expect(content.get_by_text("Реестр проблемного трафика", exact=True)).to_be_visible()
+
+                    assert context.request.post(f"{url}/api/recovery/trial", data={"provider": "zapret", "strategy": "nfqueue:fake"}).status == 403
+                    visit("Adaptive Controller")
+                    expect(content.get_by_text("Адаптеры восстановления", exact=True)).to_be_visible()
+                    content.get_by_role("button", name="Испытать стратегию").click()
+                    trial_dialog = page.locator("#mbody")
+                    trial_dialog.get_by_label("Интернет-выход").select_option("zapret")
+                    trial_dialog.get_by_label("Стратегия", exact=True).select_option("nfqueue:fake")
+                    trial_dialog.get_by_role("button", name="Запустить", exact=True).click()
+                    expect(trial_dialog.get_by_role("status")).to_contain_text("Симулятор")
+                    page.keyboard.press("Escape")
 
                     visit("Поиск стратегий")
                     content.get_by_role("button", name="Добавить стратегию", exact=True).click()

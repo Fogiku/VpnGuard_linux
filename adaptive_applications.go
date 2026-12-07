@@ -99,21 +99,21 @@ func ruleApplication(r Rule) (string, bool) {
 }
 
 type applicationObservation struct {
-	At          int64  `json:"at"`
-	Primary     string `json:"primary"`
-	Reserve     string `json:"reserve"`
-	Cause       string `json:"cause"`
-	Control     string `json:"control"`
-	Active      bool   `json:"active"`
-	ChangedAt   int64  `json:"changedAt,omitempty"`
-	Failures    int    `json:"failures"`
-	Recoveries  int    `json:"recoveries"`
-	Revision    string `json:"revision"`
-	Samples     int    `json:"samples,omitempty"`
-	Successes   int    `json:"successes,omitempty"`
-	Source      string `json:"source,omitempty"`
-	SourceAt    int64  `json:"sourceAt,omitempty"`
-	SourceEpoch uint64 `json:"sourceEpoch,omitempty"`
+	At           int64          `json:"at"`
+	Primary      string         `json:"primary"`
+	Reserve      string         `json:"reserve"`
+	Cause        string         `json:"cause"`
+	Control      string         `json:"control"`
+	Active       bool           `json:"active"`
+	ChangedAt    int64          `json:"changedAt,omitempty"`
+	Failures     int            `json:"failures"`
+	Recoveries   int            `json:"recoveries"`
+	Revision     string         `json:"revision"`
+	Samples      int            `json:"samples,omitempty"`
+	Successes    int            `json:"successes,omitempty"`
+	Source       string         `json:"source,omitempty"`
+	PrimaryProof *RecoveryProof `json:"primaryProof,omitempty"`
+	ReserveProof *RecoveryProof `json:"reserveProof,omitempty"`
 }
 
 var applicationEvidence struct {
@@ -179,7 +179,8 @@ func recordApplicationProbe(previous, row applicationObservation) applicationObs
 	if row.Control == "responding" {
 		row.Successes++
 	}
-	if previous.Revision == row.Revision && previous.SourceEpoch == row.SourceEpoch && row.At > previous.At && row.At-previous.At < int64(applicationEvidenceTTL/time.Second) {
+	if previous.Revision == row.Revision && sameRecoveryGeneration(previous.PrimaryProof, row.PrimaryProof) &&
+		sameRecoveryGeneration(previous.ReserveProof, row.ReserveProof) && row.At > previous.At && row.At-previous.At < int64(applicationEvidenceTTL/time.Second) {
 		row.Failures, row.Recoveries = previous.Failures, previous.Recoveries
 		row.Active, row.ChangedAt = previous.Active, previous.ChangedAt
 	}
@@ -433,54 +434,13 @@ func collectApplicationEvidence(ctx context.Context, cursor int, attempted map[s
 		}
 	}
 	attempted[key] = now.Unix()
-	binding := func(id string) (dnsEgressBinding, bool) {
-		provider := findEgress(id)
-		if provider == nil || !provider.Ready() || model.Policy[id].Disabled {
-			return dnsEgressBinding{}, false
-		}
-		exit := provider.Exit()
-		if exit == nil || exit.Queue && (id != "zapret" || p.target.policy.network() != "tcp") || exit.Block || exit.TCPOnly && p.target.policy.network() == "udp" || !extraIfaceName.MatchString(exit.Iface) {
-			return dnsEgressBinding{}, false
-		}
-		for _, resource := range resources {
-			if resource.Owner == id {
-				return dnsEgressBinding{iface: exit.Iface, mark: resource.Mark}, true
-			}
-		}
-		return dnsEgressBinding{}, false
-	}
-	main, okMain := binding(p.primary)
-	reserve, okReserve := binding(p.reserve)
-	if !okMain || !okReserve || main.iface == reserve.iface && p.primary != "zapret" && p.reserve != "zapret" {
+	main, okMain := resolveRecoveryProbePath(p.primary, model, resourceMap, p.target)
+	reserve, okReserve := resolveRecoveryProbePath(p.reserve, model, resourceMap, p.target)
+	if !okMain || !okReserve {
 		return
 	}
-	row := applicationObservation{Primary: p.primary, Reserve: p.reserve,
-		Revision: applicationRevision(p.target, p.primary, p.reserve, main, reserve)}
-	if p.primary == "zapret" || p.reserve == "zapret" {
-		iface := main.iface
-		if p.reserve == "zapret" {
-			iface = reserve.iface
-		}
-		proof := currentZapretPathProof(p.target, iface, now)
-		if proof.At.IsZero() || proof.At.Unix() == previousRows[key].SourceAt {
-			zapretAdaptiveCheck.Store(true)
-			return
-		}
-		row.Source, row.SourceAt, row.SourceEpoch = "zapret2", proof.At.Unix(), proof.Epoch
-		if p.primary == "zapret" {
-			row.Cause, row.Control = proof.Cause, probeApplication(ctx, p.target, reserve)
-		} else {
-			row.Cause, row.Control = probeApplication(ctx, p.target, main), proof.Cause
-		}
-	} else {
-		row.Cause, row.Control = probeApplication(ctx, p.target, main), probeApplication(ctx, p.target, reserve)
-		row.Source = p.target.policy.Transport
-		if row.Source == "" {
-			row.Source = "https"
-		}
-	}
-	row.At = time.Now().Unix()
-	if ctx.Err() != nil {
+	row, ok := measureRecoveryPair(ctx, p.target, main, reserve, previousRows[key], now)
+	if !ok || ctx.Err() != nil {
 		return
 	}
 	applicationEvidence.Lock()
@@ -501,8 +461,8 @@ func collectApplicationEvidence(ctx context.Context, cursor int, attempted map[s
 	applicationEvidence.Rows[key] = row
 	applicationEvidence.dirty = true
 	applicationEvidence.Unlock()
-	if row.Active && p.primary == "zapret" && !previous.Active {
-		zapretAdaptiveRecovery.Store(true)
+	if row.Active && !previous.Active {
+		requestRecoverySearch(p.primary)
 	}
 	flushApplicationEvidence(time.Now(), previous.Active != row.Active)
 	if previous.Active != row.Active {
@@ -583,21 +543,16 @@ func (c adaptiveController) confirmedApplicationReserve(name string, target appl
 		if row.Revision != applicationRevision(target, primary, reserve, main, control) {
 			continue
 		}
-		if row.Source == "zapret2" {
-			iface := main.iface
-			if reserve == "zapret" {
-				iface = control.iface
-			}
-			proof := currentZapretPathProof(target, iface, c.now)
-			if proof.At.IsZero() || proof.Epoch != row.SourceEpoch || proof.At.Unix() < row.SourceAt || reserve == "zapret" && proof.Cause != "responding" {
-				continue
-			}
-			if end := time.Unix(row.SourceAt, 0).Add(zapretPathProofTTL); end.Before(expiry) {
-				expiry = end
-			}
-			if !expiry.After(c.now) {
-				continue
-			}
+		primaryUntil, mainValid := validateRecoveryProof(primary, target, main, row.PrimaryProof, false, c.now)
+		reserveUntil, reserveValid := validateRecoveryProof(reserve, target, control, row.ReserveProof, true, c.now)
+		if !mainValid || !reserveValid {
+			continue
+		}
+		if primaryUntil.Before(expiry) {
+			expiry = primaryUntil
+		}
+		if reserveUntil.Before(expiry) {
+			expiry = reserveUntil
 		}
 		// Prefer a repeatedly reliable reserve only among currently confirmed paths.
 		if best == "" || row.Samples >= 4 &&

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -282,11 +283,14 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		}
 	}
 	if page == "experience" {
-		out["experience"] = map[string]any{"exits": egressExperienceView(), "strategies": strategyExperienceView()}
+		out["experience"] = map[string]any{"exits": egressExperienceView(), "strategies": strategyExperienceView(), "trials": recoveryExperienceView()}
 	}
 	if page == "recovery" || page == "adaptive" {
 		out["recovery"] = map[string]any{"attempts": egressRecoveryAttempts.Load(), "selfHeal": cfgBool("net.selfHealEgress", false),
 			"prewarm": cfgBool("net.autoPrewarmEgress", false), "governor": currentResourceBudget()}
+	}
+	if page == "adaptive" {
+		out["recoveryProviders"] = recoveryProvidersView()
 	}
 	if page == "remote-api" {
 		var paths []string
@@ -445,7 +449,7 @@ func webHandler(addr string) http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
 	}
 	// api: get — чтение, post — изменение (нужен заголовок X-VG, защита от запросов с чужих сайтов)
-	api := func(path string, post bool, h func(body map[string]json.RawMessage) (any, error)) {
+	apiContext := func(path string, post bool, h func(context.Context, map[string]json.RawMessage) (any, error)) {
 		mux.HandleFunc("/api/"+path, func(w http.ResponseWriter, r *http.Request) {
 			if code, retry := panelAuth.panelAccess(r); code != 0 {
 				authError(w, r, code, retry, "нужен пароль")
@@ -466,12 +470,17 @@ func webHandler(addr string) http.Handler {
 			body["_page"], _ = json.Marshal(r.URL.Query().Get("page"))
 			body["_remoteIP"], _ = json.Marshal(host)
 			body["_routeProtocol"], _ = json.Marshal(r.Header.Get("X-VG-Route-Confirm"))
-			res, err := h(body)
+			res, err := h(r.Context(), body)
 			if err != nil {
 				js(w, map[string]any{"error": err.Error()})
 				return
 			}
 			js(w, map[string]any{"ok": true, "result": res})
+		})
+	}
+	api := func(path string, post bool, h func(map[string]json.RawMessage) (any, error)) {
+		apiContext(path, post, func(_ context.Context, body map[string]json.RawMessage) (any, error) {
+			return h(body)
 		})
 	}
 	str := func(b map[string]json.RawMessage, k string) string {
@@ -594,6 +603,15 @@ func webHandler(addr string) http.Handler {
 		return "Эталонные версии и SHA-256 сохранены", setCfg(dependencyIntegrityKey, string(data))
 	})
 	api("log", false, func(map[string]json.RawMessage) (any, error) { return snapshotAgentLog(), nil })
+	api("recovery/catalog", false, func(map[string]json.RawMessage) (any, error) {
+		return map[string]any{"schemaVersion": 1, "providers": recoveryProvidersView(), "experience": recoveryExperienceView()}, nil
+	})
+	apiContext("recovery/trial", true, func(ctx context.Context, b map[string]json.RawMessage) (any, error) {
+		if err := routeProtocol(b); err != nil {
+			return nil, err
+		}
+		return runRecoveryTrial(ctx, str(b, "provider"), RecoveryTrialRequest{Strategy: str(b, "strategy"), Client: str(b, "client")})
+	})
 	api("route-trial", true, func(b map[string]json.RawMessage) (any, error) {
 		return previewRoute(str(b, "client"), str(b, "exit"))
 	})

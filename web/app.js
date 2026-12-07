@@ -711,7 +711,11 @@ function pExperience() {
     note:strategy.profiles?.length && !strategy.current ? 'Эти результаты получены с прежними сетевыми параметрами.' : '',
     cols:['Стратегия','Проверка','Попыток','Прошли полностью','Последняя серия','Подробности'],
     rows:(strategy.profiles || []).map(p => [p.steps,p.test,p.runs,p.full_passes, p.last_passed + ' из ' + p.last_total, [p.failed_service,p.last_detail].filter(Boolean).join(' · ') || '—'])});
-  setHtml(history + trials);
+  const recovery = blockHtml({title:'Испытания адаптеров', empty:'Сохранённых испытаний пока нет.',
+    cols:['Выход и стратегия','Попыток','Успешных','Последнее испытание','Длительность, мс'],
+    rows:Object.entries(view.trials || {}).sort((a,b) => b[1].last - a[1].last).map(([id,row]) =>
+      [id,row.trials,row.passed,displayDate(row.last * 1000),row.lastMs])});
+  setHtml(history + trials + recovery);
 }
 
 function routeEventsHtml(events, title, empty) {
@@ -782,7 +786,9 @@ function renderInetFields(content, keys, title = 'Настройки') {
   const inet = M('inet');
   const fields = (inet?.fields || []).filter(f => keys.includes(f.key));
   const module = {...inet, fields};
-  if (setHtml(content + fieldsHtml(module, 'inet', title))) bindModule(module, $('page'), 'inet');
+  const changed = setHtml(content + fieldsHtml(module, 'inet', title));
+  if (changed) bindModule(module, $('page'), 'inet');
+  return changed;
 }
 
 function pLocalNetworks() {
@@ -938,9 +944,55 @@ function pAdaptive() {
     cols:['Основной выход','Рекомендованный выход','Потери ICMP, %','RTT, мс','Время'],
     rows:R.exits.filter(e => e.recommendation).map(e => [e.name,exitLabel(e.recommendation.exit),e.recommendation.lossPct.toFixed(1),
       e.recommendation.rttMs.toFixed(1),displayDate(e.recommendation.sampledAt * 1000)])});
-  renderInetFields(globalStatusHtml(R) + recommendations +
-    `<div class="card row"><a href="#global">Глобальная политика</a><a href="#recovery">Резервы и восстановление</a>
-    <a href="#mon">История замеров</a></div>`, ['net.qualityEnabled','net.qualityIP','net.autoPrewarmEgress','net.selfHealEgress','net.pinFlows']);
+  const providers = S.recoveryProviders || [];
+  const adapters = blockHtml({title:'Адаптеры восстановления', empty:'Доступных адаптеров пока нет.',
+    cols:['Выход','Прикладные пробы','Фоновый поиск','Стратегии'],
+    rows:providers.map(p => [p.name,p.probes || '—',p.search ? 'Поддерживается' : '—',p.strategies.map(s => s.title).join(', ')])});
+  if (!renderInetFields(globalStatusHtml(R) + recommendations + adapters +
+    `<div class="card row">${providers.length ? '<button id="open-recovery-trial">Испытать стратегию</button>' : ''}
+    <a href="#global">Глобальная политика</a><a href="#recovery">Резервы и восстановление</a>
+    <a href="#mon">История замеров</a></div>`, ['net.qualityEnabled','net.qualityIP','net.autoPrewarmEgress','net.selfHealEgress','net.pinFlows'])) return;
+  if ($('open-recovery-trial')) $('open-recovery-trial').onclick = () => recoveryTrialDialog(providers);
+}
+
+function recoveryTrialDialog(providers) {
+  const clients = S.routes.clients.filter(c => !c.off && (!c.ingress || c.ingress === 'WireGuard'));
+  modal(`<div class="sec">Испытание стратегии</div><form id="recovery-trial-form">
+    <label for="recovery-provider">Интернет-выход</label><select id="recovery-provider" name="provider">${providers.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select>
+    <label for="recovery-strategy">Стратегия</label><select id="recovery-strategy" name="strategy"></select>
+    <div id="recovery-trial-client"><label for="recovery-client">Клиент WireGuard</label><select id="recovery-client" name="client">${clients.map(c => `<option value="${esc(c.ip)}">${esc(c.name + ' · ' + c.ip)}</option>`).join('')}</select></div>
+    <p id="recovery-trial-info"></p><button class="p" type="submit">Запустить</button><p id="recovery-trial-result" role="status"></p></form>`);
+  const form = $('recovery-trial-form'), provider = form.elements.provider, strategy = form.elements.strategy;
+  const submit = form.querySelector('button'), result = $('recovery-trial-result');
+  const catalogue = () => providers.find(p => p.id === provider.value).strategies;
+  const update = () => {
+    const scope = catalogue().find(s => s.id === strategy.value).scope;
+    $('recovery-trial-client').hidden = scope !== 'route';
+    $('recovery-trial-info').textContent = {
+      route:'Изолированная проверка политики Linux для выбранного клиента.',
+      isolated:'Профиль запускается в отдельной сети с локальным испытательным сервером.',
+      maintenance:'Требуется исключить MeduzaVPN из маршрутизации и подтвердить резерв. Исходный протокол восстанавливается после проверки.'
+    }[scope];
+    submit.disabled = scope === 'route' && !clients.length;
+    result.textContent = '';
+  };
+  provider.onchange = () => {
+    strategy.innerHTML = catalogue().map(s => `<option value="${esc(s.id)}">${esc(s.title)}</option>`).join('');
+    update();
+  };
+  strategy.onchange = update;
+  provider.onchange();
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    provider.disabled = strategy.disabled = submit.disabled = true;
+    result.textContent = 'Выполняется испытание…';
+    const trial = await post('recovery/trial', data, true);
+    if (!form.isConnected) return;
+    provider.disabled = strategy.disabled = submit.disabled = false;
+    const label = {passed:'Успешно',failed:'Проверка не пройдена',simulator:'Симулятор'};
+    result.textContent = trial ? `${label[trial.outcome]} · ${trial.elapsedMs} мс · ${trial.detail}` : 'Испытание завершилось ошибкой.';
+  };
 }
 
 function pExternalAPI() {

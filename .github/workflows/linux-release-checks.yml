@@ -122,6 +122,11 @@ jobs:
             fi
           done
           exit "$failed"
+      - name: Run pinned nfqws2 against isolated control connections
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo sh deploy/replay_recovery_nfqws2.sh "$RUNNER_TEMP/vpnguard-path.test" | tee "$RUNNER_TEMP/recovery-nfqws2.log"
       - name: Profile WireGuard and nDPI routing throughput on isolated paths
         shell: bash
         run: |
@@ -132,7 +137,9 @@ jobs:
         if: always()
         with:
           name: egress-throughput-${{ matrix.os }}
-          path: ${{ runner.temp }}/egress-throughput.log
+          path: |
+            ${{ runner.temp }}/egress-throughput.log
+            ${{ runner.temp }}/recovery-nfqws2.log
   browser-live:
     runs-on: ubuntu-24.04
     steps:

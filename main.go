@@ -271,6 +271,7 @@ func main() {
 	loadAIHistory()
 	loadEgressExperience()
 	loadApplicationEvidence()
+	loadRecoveryExperience()
 	initTelemetry()
 	initDNS()
 	Log("INFO", "VpnGuard %s запущен (имитация: %v, данные: %s)", Version, Sim, DataDir)
