@@ -17,6 +17,7 @@ type IngressZone struct {
 	Interface string   `json:"interface"`
 	Role      string   `json:"role"`
 	Sources   []string `json:"sources"`
+	Shared    bool     `json:"shared,omitempty"`
 	Managed   bool     `json:"managed,omitempty"`
 }
 
@@ -25,6 +26,7 @@ type Ingress struct {
 	Kind      string   `json:"kind"`
 	Interface string   `json:"interface"`
 	Sources   []string `json:"sources,omitempty"`
+	Shared    bool     `json:"shared,omitempty"`
 	Managed   bool     `json:"managed"`
 	Up        bool     `json:"up"`
 }
@@ -56,6 +58,9 @@ func parseIngress(raw, wgInterface, wgSubnet string) ([]IngressZone, error) {
 		default:
 			return nil, fmt.Errorf("%s: неизвестный тип доверенного входа %q", zone.Interface, zone.Role)
 		}
+		if zone.Shared && zone.Role != "lan" {
+			return nil, fmt.Errorf("%s: общий порт поддерживает только LAN-устройства", zone.Interface)
+		}
 		if len(zone.Sources) == 0 || len(zone.Sources) > 16 {
 			return nil, fmt.Errorf("%s: нужно от одной до 16 разрешённых сетей", zone.Interface)
 		}
@@ -66,6 +71,9 @@ func parseIngress(raw, wgInterface, wgSubnet string) ([]IngressZone, error) {
 			prefix, err := netip.ParsePrefix(raw)
 			if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() || !privateIngressPrefix(prefix) {
 				return nil, fmt.Errorf("%s: нужен канонический IPv4-префикс частной сети", zone.Interface)
+			}
+			if zone.Shared && prefix.Bits() != 32 {
+				return nil, fmt.Errorf("%s: для общего порта укажите отдельные IPv4 устройств", zone.Interface)
 			}
 			for _, other := range networks {
 				if other.Overlaps(prefix) {
@@ -107,7 +115,7 @@ func ingressDefinitions(zones []IngressZone) []Ingress {
 	rows := []Ingress{{ID: "wg", Kind: "wireguard-server", Interface: wgMod.iface(), Sources: []string{wgMod.subnet() + ".0/24"}}}
 	for _, zone := range zones {
 		rows = append(rows, Ingress{ID: zone.Interface, Kind: zone.Role, Interface: zone.Interface, Sources: zone.Sources,
-			Managed: zone.Managed, Up: ingressServiceUp(zone)})
+			Shared: zone.Shared, Managed: zone.Managed, Up: ingressServiceUp(zone)})
 	}
 	return rows
 }
@@ -123,9 +131,13 @@ func ingressInterfaces(zones []IngressZone) string {
 const ingressUploadSet, ingressDownloadSet = "observed_lan_upload", "observed_lan_download"
 
 func ingressAccountingRules(zones []IngressZone, wgInterface string) string {
+	dedicated := make([]IngressZone, 0, len(zones))
 	names := []string{fmt.Sprintf("%q", wgInterface)}
 	for _, zone := range zones {
-		names = append(names, fmt.Sprintf("%q", zone.Interface))
+		if !zone.Shared {
+			dedicated = append(dedicated, zone)
+			names = append(names, fmt.Sprintf("%q", zone.Interface))
+		}
 	}
 	managed := "{ " + strings.Join(names, ", ") + " }"
 	var b strings.Builder
@@ -136,11 +148,18 @@ func ingressAccountingRules(zones []IngressZone, wgInterface string) string {
 	}
 	b.WriteString("  chain ingress_usage {\n    type filter hook forward priority 20; policy accept;\n")
 	for _, entry := range append([]IngressZone{{Interface: wgInterface}}, zones...) {
+		if entry.Shared {
+			fmt.Fprintf(&b, "    %s oifname != %s ct direction original counter update @%s { ip saddr counter } comment %q\n",
+				ingressSource(entry), managed, ingressUploadSet, "upload."+entry.Interface)
+			fmt.Fprintf(&b, "    oifname %q ip daddr %s iifname != %s ct direction reply counter update @%s { ip daddr counter } comment %q\n",
+				entry.Interface, ingressAddresses(entry), managed, ingressDownloadSet, "download."+entry.Interface)
+			continue
+		}
 		fmt.Fprintf(&b, "    meta nfproto ipv4 iifname %q oifname != %s counter comment %q\n", entry.Interface, managed, "upload."+entry.Interface)
 		fmt.Fprintf(&b, "    meta nfproto ipv4 oifname %q iifname != %s counter comment %q\n", entry.Interface, managed, "download."+entry.Interface)
 	}
-	if len(zones) != 0 {
-		lan := ingressInterfaces(zones)
+	if len(dedicated) != 0 {
+		lan := ingressInterfaces(dedicated)
 		fmt.Fprintf(&b, "    meta nfproto ipv4 iifname %s oifname != %s update @%s { ip saddr counter }\n", lan, managed, ingressUploadSet)
 		fmt.Fprintf(&b, "    meta nfproto ipv4 oifname %s iifname != %s update @%s { ip daddr counter }\n", lan, managed, ingressDownloadSet)
 	}
@@ -149,7 +168,11 @@ func ingressAccountingRules(zones []IngressZone, wgInterface string) string {
 }
 
 func ingressSource(zone IngressZone) string {
-	return fmt.Sprintf("iifname %q ip saddr { %s }", zone.Interface, strings.Join(zone.Sources, ", "))
+	return fmt.Sprintf("iifname %q ip saddr %s", zone.Interface, ingressAddresses(zone))
+}
+
+func ingressAddresses(zone IngressZone) string {
+	return "{ " + strings.Join(zone.Sources, ", ") + " }"
 }
 
 func ingressMarker(zones []IngressZone) string {
@@ -166,16 +189,33 @@ func ingressGuardRules(zones []IngressZone, wgInterface string) string {
 	fmt.Fprintf(&b, "add table inet %[1]s\ndelete table inet %[1]s\nadd table inet %[1]s\n", table)
 	fmt.Fprintf(&b, "add set inet %s ready { type ifname; }\nadd chain inet %s %s\n", table, table, ingressMarker(zones))
 	fmt.Fprintf(&b, "add chain inet %s forward { type filter hook forward priority 15; policy accept; }\n", table)
+	if slices.ContainsFunc(zones, func(zone IngressZone) bool { return zone.Shared }) {
+		fmt.Fprintf(&b, "add chain inet %s output { type filter hook output priority filter; policy accept; }\n", table)
+	}
 	for _, zone := range zones {
 		fmt.Fprintf(&b, "add rule inet %[1]s forward iifname %[2]q meta nfproto ipv6 counter drop\n", table, zone.Interface)
 		fmt.Fprintf(&b, "add rule inet %[1]s forward oifname %[2]q meta nfproto ipv6 counter drop\n", table, zone.Interface)
+		if zone.Shared {
+			fmt.Fprintf(&b, "add rule inet %s output oifname %q icmp type redirect counter drop\n", table, zone.Interface)
+			fmt.Fprintf(&b, "add rule inet %s forward %s oifname %q iifname @ready ct direction original ct state { new, established, related } meta mark { 0x13, 0x14 } return\n",
+				table, ingressSource(zone), zone.Interface)
+			fmt.Fprintf(&b, "add rule inet %s forward iifname %q oifname %q ip daddr %s oifname @ready ct direction reply ct status snat ct state { established, related } return\n",
+				table, zone.Interface, zone.Interface, ingressAddresses(zone))
+		}
 		fmt.Fprintf(&b, "add rule inet %[1]s forward iifname %[2]q oifname %[2]q counter drop\n", table, zone.Interface)
 	}
 	fmt.Fprintf(&b, "add chain inet %s outbound\n", table)
 	managed := ingressInterfaces(zones)
+	clientIfaces := strings.Replace(managed, "{ ", fmt.Sprintf("{ %q, ", wgInterface), 1)
+	for _, zone := range zones {
+		if zone.Shared {
+			fmt.Fprintf(&b, "add rule inet %s forward iifname %q iifname @ready oifname %s meta nfproto ipv4 ct direction reply ct status snat ct state { established, related } return\n",
+				table, zone.Interface, clientIfaces)
+		}
+	}
 	fmt.Fprintf(&b, "add rule inet %s forward iifname %s goto outbound\n", table, managed)
 	fmt.Fprintf(&b, "add rule inet %s forward iifname %q meta nfproto ipv4 meta mark != 0 return\n", table, wgInterface)
-	fmt.Fprintf(&b, "add rule inet %s forward oifname %s meta nfproto ipv4 ct direction reply ct state { established, related } return\n", table, strings.Replace(managed, "{ ", fmt.Sprintf("{ %q, ", wgInterface), 1))
+	fmt.Fprintf(&b, "add rule inet %s forward oifname %s meta nfproto ipv4 ct direction reply ct state { established, related } return\n", table, clientIfaces)
 	fmt.Fprintf(&b, "add rule inet %s forward counter drop\n", table)
 	for _, zone := range zones {
 		fmt.Fprintf(&b, "add rule inet %s outbound %s iifname @ready ct state { new, established, related } meta mark != 0 return\n", table, ingressSource(zone))
@@ -196,10 +236,16 @@ func validateIngressInterfaces(zones []IngressZone, providers []EgressProvider, 
 		return fmt.Errorf("не удалось определить WAN шлюза")
 	}
 	for _, zone := range zones {
-		if zone.Interface == wan {
+		if zone.Shared && zone.Interface != wan {
+			return fmt.Errorf("%s: общий порт должен быть действующим WAN", zone.Interface)
+		}
+		if zone.Interface == wan && !zone.Shared {
 			return fmt.Errorf("%s одновременно назначен WAN и доверенным входом", zone.Interface)
 		}
 		for _, p := range providers {
+			if zone.Shared && (p.ID() == "direct" || p.ID() == "zapret") {
+				continue
+			}
 			if e := p.Exit(); e != nil && e.Iface == zone.Interface {
 				return fmt.Errorf("%s одновременно назначен выходом %s и доверенным входом", zone.Interface, p.ID())
 			}

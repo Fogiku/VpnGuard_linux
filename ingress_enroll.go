@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ type ingressEnrollment struct {
 	Type      string `json:"type"`
 	Interface string `json:"interface"`
 	Source    string `json:"source"`
+	Shared    bool   `json:"shared,omitempty"`
 }
 
 func enrollmentInterfaces(zones []IngressZone) ([]gatewayInterface, error) {
@@ -23,12 +25,20 @@ func enrollmentInterfaces(zones []IngressZone) ([]gatewayInterface, error) {
 		return nil, err
 	}
 	if Sim {
-		interfaces = []gatewayInterface{{Name: "lan0", Up: true}, {Name: "lan1", Up: true}}
+		interfaces = []gatewayInterface{{Name: "lan0", Up: true}, {Name: "lan1", Up: true},
+			{Name: wanIface(), Up: true, Addresses: []string{"192.168.1.50/24"}}}
 	}
 	providers := egressProviders()
 	wan := wanIface()
 	if !extraIfaceName.MatchString(wan) || wan == "lo" {
 		return nil, errors.New("не удалось определить WAN шлюза")
+	}
+	for i := range interfaces {
+		row := &interfaces[i]
+		row.Shared = row.Name == wan && slices.ContainsFunc(row.Addresses, func(raw string) bool {
+			prefix, err := netip.ParsePrefix(raw)
+			return err == nil && prefix.Addr().Is4() && prefix.Bits() < 32 && privateIngressPrefix(prefix)
+		})
 	}
 	return slices.DeleteFunc(interfaces, func(row gatewayInterface) bool {
 		if row.Name == wgMod.iface() {
@@ -39,7 +49,7 @@ func enrollmentInterfaces(zones []IngressZone) ([]gatewayInterface, error) {
 				return true
 			}
 		}
-		return validateIngressInterfaces([]IngressZone{{Interface: row.Name}}, providers, wan) != nil
+		return validateIngressInterfaces([]IngressZone{{Interface: row.Name, Shared: row.Shared}}, providers, wan) != nil
 	}), nil
 }
 
@@ -66,7 +76,7 @@ func (r ingressEnrollment) prefix() (netip.Prefix, error) {
 	}
 }
 
-func enrollIngressPrefix(zones []IngressZone, iface string, prefix netip.Prefix) ([]IngressZone, bool) {
+func enrollIngressPrefix(zones []IngressZone, iface string, prefix netip.Prefix, shared bool) ([]IngressZone, bool) {
 	for i, zone := range zones {
 		if zone.Interface != iface {
 			continue
@@ -86,7 +96,7 @@ func enrollIngressPrefix(zones []IngressZone, iface string, prefix netip.Prefix)
 		zones[i].Sources = append(list, prefix.String())
 		return zones, true
 	}
-	return append(zones, IngressZone{Interface: iface, Role: "lan", Sources: []string{prefix.String()}}), true
+	return append(zones, IngressZone{Interface: iface, Role: "lan", Shared: shared, Sources: []string{prefix.String()}}), true
 }
 
 func registerLocalIngress(req ingressEnrollment, requester string) error {
@@ -106,10 +116,14 @@ func registerLocalIngress(req ingressEnrollment, requester string) error {
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(interfaces, func(row gatewayInterface) bool { return row.Name == req.Interface }) {
+		index := slices.IndexFunc(interfaces, func(row gatewayInterface) bool { return row.Name == req.Interface && row.Shared == req.Shared })
+		if index < 0 {
 			return errors.New("выберите доступный интерфейс входа из списка")
 		}
-		nextZones, changed := enrollIngressPrefix(zones, req.Interface, prefix)
+		if req.Shared && (req.Type != "device" || !sharedPortContainsDevice(interfaces[index], prefix.Addr())) {
+			return errors.New("для общего порта укажите IPv4 устройства из той же подсети, что и шлюз")
+		}
+		nextZones, changed := enrollIngressPrefix(zones, req.Interface, prefix, req.Shared)
 		encoded, err := json.Marshal(nextZones)
 		if err != nil {
 			return err
@@ -183,4 +197,28 @@ func registerLocalIngress(req ingressEnrollment, requester string) error {
 		}
 		return nil
 	})
+}
+
+func sharedPortContainsDevice(iface gatewayInterface, addr netip.Addr) bool {
+	var connected bool
+	for _, raw := range iface.Addresses {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil {
+			continue
+		}
+		if prefix.Addr() == addr {
+			return false
+		}
+		if prefix.Addr().Is4() && prefix.Bits() < 32 && privateIngressPrefix(prefix) && prefix.Contains(addr) {
+			network := prefix.Masked().Addr().As4()
+			value := addr.As4()
+			hostBits := uint(32 - prefix.Bits())
+			mask := uint32(1)<<hostBits - 1
+			host := binary.BigEndian.Uint32(value[:]) & mask
+			if prefix.Bits() == 31 || value != network && host != mask {
+				connected = true
+			}
+		}
+	}
+	return connected
 }

@@ -40,7 +40,7 @@ def replay(binary, executable):
         (root / "config.json").write_text(json.dumps({"web.token": token, "zapret.enabled": "true", "net.wan": "eth0",
                                                                 "flows.enabled": "true", "modules.olc": "true"}))
         (root / "bootstrap.json").write_text(json.dumps({
-            "version": "1.9.141", "ubuntu": "24.04", "arch": "amd64", "state": "ready",
+            "version": "1.9.142", "ubuntu": "24.04", "arch": "amd64", "state": "ready",
             "modules": {"ndpi": {"state": "failed", "message": "Пакет недоступен в текущих репозиториях"}},
         }))
         with socket.socket() as sock:
@@ -139,7 +139,7 @@ def replay(binary, executable):
                     assert kind.locator("option").all_text_contents() == [
                         "Устройство", "Локальная сеть", "WireGuard Server", "AmneziaWG Server",
                     ]
-                    assert iface.locator("option[value=eth0]").count() == 0
+                    expect(iface.locator("option[value=eth0]")).to_contain_text("общий порт WAN/LAN")
                     iface.select_option("lan0")
                     content.get_by_label("IPv4 устройства", exact=True).fill("192.168.201.50")
                     content.get_by_role("button", name="Добавить", exact=True).click()
@@ -154,6 +154,7 @@ def replay(binary, executable):
 
                     visit("Добавить сервис")
                     kind.select_option("network")
+                    assert iface.locator("option[value=eth0]").count() == 0
                     iface.select_option("lan0")
                     content.get_by_label("IPv4-подсеть", exact=True).fill("192.168.201.0/24")
                     content.get_by_role("button", name="Добавить", exact=True).click()
@@ -163,6 +164,16 @@ def replay(binary, executable):
                     assert json.loads(settings["net.trustedIngress"]) == [
                         {"interface": "lan0", "role": "lan", "sources": ["192.168.201.0/24"]},
                     ]
+
+                    visit("Добавить сервис")
+                    iface.select_option("eth0")
+                    expect(content.locator("#ingress-shared-info")).to_be_visible()
+                    content.get_by_label("IPv4 устройства", exact=True).fill("192.168.1.55")
+                    content.get_by_role("button", name="Добавить", exact=True).click()
+                    expect(page.locator("#title")).to_have_text("Клиенты")
+                    expect(content.get_by_role("row").filter(has_text="192.168.1.55")).to_contain_text("eth0")
+                    zones = json.loads(json.loads((root / "config.json").read_text())["net.trustedIngress"])
+                    assert any(zone.get("shared") and zone["interface"] == "eth0" for zone in zones)
 
                     visit("Обзор интернет-выходов")
                     content.get_by_role("button", name="Проверить совместимость").click()

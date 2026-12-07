@@ -878,7 +878,8 @@ function pLocalNetworks() {
 function pAddIngress() {
   const view = S.gateway || {};
   const interfaces = view.ingressChoices || [];
-  const options = interfaces.map(row => `<option value="${esc(row.name)}">${esc(row.name)}
+  const localOptions = omitShared => interfaces.filter(row => !omitShared || !row.shared).map(row =>
+    `<option value="${esc(row.name)}">${esc(row.name)}${row.shared ? ' · общий порт WAN/LAN' : ''}
     ${row.addresses?.length ? ' · ' + esc(row.addresses.join(', ')) : ''}${row.up ? '' : ' · выключен'}</option>`).join('');
   if (!setHtml(`<div class="card"><form id="add-ingress-form">
     <div class="field"><label for="ingress-kind">Тип входа</label><select id="ingress-kind" name="kind">
@@ -887,12 +888,14 @@ function pAddIngress() {
       ${featureVisible('awg-server') ? '<option value="amneziawg-server">AmneziaWG Server</option>' : ''}
     </select></div>
     <div class="field" id="ingress-local-interface"><label for="ingress-iface">Интерфейс</label>
-      <select id="ingress-iface" name="localInterface" required><option value="">Выберите интерфейс</option>${options}</select>
+      <select id="ingress-iface" name="localInterface" required><option value="">Выберите интерфейс</option>${localOptions(false)}</select>
       ${interfaces.length ? '' : `<p class="sub">${esc(view.inventoryError || 'Доступных LAN-интерфейсов нет. Выделите для входа порт или VLAN.')}</p>`}</div>
     <div class="field" id="ingress-vpn-interface" hidden><label for="ingress-vpn-iface">Интерфейс VPN</label>
       <input id="ingress-vpn-iface" name="vpnInterface" maxlength="15" disabled></div>
     <div class="field"><label for="ingress-source" id="ingress-source-label">IPv4 устройства</label>
       <input id="ingress-source" name="source" placeholder="192.168.10.50" required></div>
+    <p class="sub" id="ingress-network-info" hidden>Для целой подсети нужен отдельный интерфейс или VLAN.</p>
+    <p class="sub" id="ingress-shared-info" hidden>Для общего порта используйте IPv4 VpnGuard как шлюз по умолчанию на этом устройстве.</p>
     <label id="ingress-managed" hidden><input name="managed" type="checkbox"> Управлять службой VPN через VpnGuard</label>
     <div class="row"><button id="ingress-submit" class="p" type="submit"${interfaces.length ? '' : ' disabled'}>Добавить</button></div>
   </form>
@@ -900,18 +903,28 @@ function pAddIngress() {
     <a href="https://github.com/Fogiku/VpnGuard_linux/blob/main/deploy/README.md#интерфейсы-и-политики-шлюза">Инструкция по применению</a></div>
   <pre id="ingress-preview" aria-live="polite" hidden></pre></div>`)) return;
   const form = $('add-ingress-form'), output = $('ingress-preview'), button = $('ingress-submit');
+  const select = form.elements.localInterface;
+  select.onchange = () => {
+    $('ingress-shared-info').hidden = !interfaces.some(row => row.name === select.value && row.shared);
+  };
   form.elements.kind.onchange = () => {
     const kind = form.elements.kind.value, vpn = kind.endsWith('-server');
     output.hidden = true;
     $('ingress-local-interface').hidden = vpn;
     $('ingress-vpn-interface').hidden = $('ingress-managed').hidden = $('ingress-vpn-help').hidden = !vpn;
-    form.elements.localInterface.disabled = vpn;
+    const previous = select.value;
+    select.innerHTML = '<option value="">Выберите интерфейс</option>' + localOptions(kind === 'network');
+    if (Array.from(select.options).some(option => option.value === previous)) select.value = previous;
+    select.onchange();
+    $('ingress-shared-info').hidden ||= vpn;
+    select.disabled = vpn;
     form.elements.vpnInterface.disabled = !vpn;
     form.elements.vpnInterface.required = vpn;
     $('ingress-source-label').textContent = vpn ? 'Разрешённые IPv4-сети' : kind === 'device' ? 'IPv4 устройства' : 'IPv4-подсеть';
     form.elements.source.placeholder = kind === 'device' ? '192.168.10.50' : '192.168.10.0/24';
     button.textContent = vpn ? 'Проверить конфигурацию входа' : 'Добавить';
-    button.disabled = !vpn && !interfaces.length;
+    $('ingress-network-info').hidden = kind !== 'network' || select.options.length > 1;
+    button.disabled = !vpn && select.options.length === 1;
   };
   form.onsubmit = async ev => {
     ev.preventDefault();
@@ -928,7 +941,7 @@ function pAddIngress() {
         output.hidden = false;
       }
     } else {
-      const entry = {type:kind, interface:form.elements.localInterface.value, source};
+      const entry = {type:kind, interface:select.value, source, shared:interfaces.some(row => row.name === select.value && row.shared)};
       if (await post('ingress/enroll', {entry})) location.hash = kind === 'device' ? 'clients' : 'lan';
     }
     if (button.isConnected) button.disabled = false;
@@ -1205,7 +1218,7 @@ function ingressTable(rows) {
   const usage = S.networkTelemetry?.countersCurrent && !counterView?.error ? counterView?.ingress || {} : {};
   const bytes = (kind, iface) => usage[kind + '.' + iface]?.bytes?.toLocaleString('ru-RU') ?? '—';
   return rows.length ? `<div class="card"><table><tr><th>Сервис</th><th>Интерфейс</th><th>Разрешённые сети</th><th>От клиентов, байт</th><th>К клиентам, байт</th><th>Служба</th></tr>
-    ${rows.map(r => `<tr><td>${esc(ingressKinds[r.kind] || r.kind)}</td><td>${esc(r.interface)}</td><td>${esc((r.sources || []).join(', '))}</td>
+    ${rows.map(r => `<tr><td>${esc(ingressKinds[r.kind] || r.kind)}</td><td>${esc(r.interface)}${r.shared ? ' · WAN/LAN' : ''}</td><td>${esc((r.sources || []).join(', '))}</td>
       <td>${bytes('upload', r.interface)}</td><td>${bytes('download', r.interface)}</td><td>${r.managed ?
         `<button data-ingress="${esc(r.interface)}" data-action="${r.up ? 'stop' : 'start'}">${r.up ? 'Остановить' : 'Запустить'}</button>
         ${r.up ? `<button data-ingress="${esc(r.interface)}" data-action="restart">Перезапустить</button>` :

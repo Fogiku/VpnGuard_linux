@@ -12,6 +12,7 @@ type gatewayInterface struct {
 	Addresses []string `json:"addresses"`
 	MTU       int      `json:"mtu"`
 	Up        bool     `json:"up"`
+	Shared    bool     `json:"shared,omitempty"`
 }
 
 func moduleRole(m Module, exit *Exit) string {
@@ -38,6 +39,9 @@ func gatewayInventory(zones []IngressZone) ([]gatewayInterface, error) {
 	role := map[string]string{wanIface(): "wan", wgMod.iface(): "wireguard-server"}
 	for _, zone := range zones {
 		role[zone.Interface] = zone.Role
+		if zone.Shared {
+			role[zone.Interface] = "WAN/LAN"
+		}
 	}
 	rows := make([]gatewayInterface, 0, len(interfaces))
 	for _, iface := range interfaces {

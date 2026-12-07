@@ -706,9 +706,13 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		fmt.Fprintf(&b, "\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname != \"%s\" return\n%s%s%s\n  }\n", wg, localBypass, flowRestore, strings.Join(lines, "\n"))
 	} else {
 		fmt.Fprintf(&b, "\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname %q goto client_policy\n", wg)
-		fmt.Fprintf(&b, "    iifname %s meta mark set 0\n", ingressInterfaces(zones))
 		for _, zone := range zones {
-			fmt.Fprintf(&b, "    %s goto client_policy\n", ingressSource(zone))
+			if zone.Shared {
+				fmt.Fprintf(&b, "    %s ct direction original meta mark set 0 goto client_policy\n", ingressSource(zone))
+			} else {
+				fmt.Fprintf(&b, "    iifname %q meta mark set 0\n", zone.Interface)
+				fmt.Fprintf(&b, "    %s goto client_policy\n", ingressSource(zone))
+			}
 		}
 		fmt.Fprintf(&b, "  }\n  chain client_policy {\n%s%s%s\n  }\n", localBypass, flowRestore, strings.Join(lines, "\n"))
 	}
@@ -737,7 +741,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	}
 	fmt.Fprintf(&b, "    meta mark 0x%x counter drop\n", byOwner["block"].Mark)
 	if model.Global.strictGeo() {
-		fmt.Fprintf(&b, "    iifname %s jump geo_gate\n", ingress)
+		fmt.Fprintf(&b, "    iifname %s ct direction original jump geo_gate\n", ingress)
 	}
 	// A missing private-table route can fall through to main before the next health check.
 	for _, exit := range exits {
@@ -798,6 +802,9 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			fmt.Fprintf(&b, "    %s ip daddr { %s } return\n", ingressSource(zone), strings.Join(localNetworks, ", "))
 		}
 		fmt.Fprintf(&b, "    %s oifname != %q meta mark != 0 masquerade\n", ingressSource(zone), zone.Interface)
+		if zone.Shared {
+			fmt.Fprintf(&b, "    %s oifname %q ct direction original meta mark { 0x13, 0x14 } masquerade\n", ingressSource(zone), zone.Interface)
+		}
 	}
 	b.WriteString("  }\n}\n")
 	for _, exit := range exits {

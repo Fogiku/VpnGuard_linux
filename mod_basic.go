@@ -115,7 +115,10 @@ func (m *inet) Set(key, value string) error {
 				return fmt.Errorf("при настроенном LAN нужен явно назначенный интерфейс WAN")
 			}
 			for _, zone := range zones {
-				if zone.Interface == value {
+				if zone.Shared && zone.Interface != value {
+					return fmt.Errorf("сначала отключите режим общего порта %s", zone.Interface)
+				}
+				if !zone.Shared && zone.Interface == value {
 					return fmt.Errorf("%s уже назначен доверенным входом", value)
 				}
 			}
