@@ -198,7 +198,7 @@ func recoveryBindingDescription(p EgressProvider) string {
 	}
 	if adapter, ok := recoveryImplementation(p).(RecoveryProbeAdapter); ok {
 		var transports []string
-		for _, kind := range []string{"https", "quic", "dns-udp", "udp-echo", "source-a2s"} {
+		for _, kind := range []string{"https", "quic", "dns-udp", "udp-echo", "source-a2s", "stun"} {
 			if adapter.SupportsRecoveryProbe(kind) {
 				transports = append(transports, kind)
 			}
@@ -211,5 +211,5 @@ func recoveryBindingDescription(p EgressProvider) string {
 	if exit.TCPOnly {
 		return "https"
 	}
-	return "https, quic, dns-udp, udp-echo, source-a2s"
+	return "https, quic, dns-udp, udp-echo, source-a2s, stun"
 }

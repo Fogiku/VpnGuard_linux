@@ -48,6 +48,23 @@ func TestScopedZapretProfilesAndFallback(t *testing.T) {
 	}
 }
 
+func TestCompatibleCDNEndpointsShareProfile(t *testing.T) {
+	profiles := testScopedProfiles()
+	other := profiles[0]
+	other.Target.Address = netip.MustParseAddrPort("192.0.2.6:443")
+	profiles = append(profiles, other)
+	args, err := composeZapretApplicationProfiles(builtinZapretStrategies()[0].Args, profiles)
+	if err != nil || !strings.Contains(args, "--ipset-ip=192.0.2.5,192.0.2.6 --hostlist-domains=^tls.example") ||
+		strings.Contains(args, "--new=vg-app-3") {
+		t.Fatalf("compatible addresses were not grouped: %v %s", err, args)
+	}
+	first, _ := scopedZapretTokens(profiles[0].Target, profiles[0].args)
+	second, _ := scopedZapretTokens(other.Target, other.args)
+	if zapretMechanism(first) != zapretMechanism(second) || draftHash(first) == draftHash(second) {
+		t.Fatal("only the mechanism can be shared across addresses")
+	}
+}
+
 func TestRecoveryCandidatesAndScheduling(t *testing.T) {
 	req := RecoveryApplicationSearchRequest{Target: testScopedProfiles()[0].Target, Diagnosis: "tls-name-selective"}
 	candidate, ok := selectApplicationCandidate(req, nil, applicationSearchRecord{}, 1000, "")
@@ -60,6 +77,12 @@ func TestRecoveryCandidatesAndScheduling(t *testing.T) {
 	}}
 	if next, ok := selectApplicationCandidate(req, nil, past, 1000, ""); !ok || next.Args == candidate.Args {
 		t.Fatal("failed candidate repeated")
+	}
+	known := builtinZapretStrategies()[2]
+	knownTokens, _ := scopedZapretTokens(req.Target, known.Args)
+	shared := map[string]applicationStrategyResult{zapretMechanism(knownTokens): {Attempts: 6, Passed: 6, At: 999}}
+	if learned, ok := selectApplicationCandidate(req, nil, past, 1000, "", shared); !ok || learned.Args != known.Args {
+		t.Fatal("positive results on another address did not affect ranking")
 	}
 	req.Target = testScopedProfiles()[1].Target
 	var tried = applicationSearchRecord{Trials: make(map[string]applicationStrategyResult)}

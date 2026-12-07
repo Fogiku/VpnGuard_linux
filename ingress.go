@@ -120,16 +120,29 @@ func ingressInterfaces(zones []IngressZone) string {
 	return "{ " + strings.Join(names, ", ") + " }"
 }
 
+const ingressUploadSet, ingressDownloadSet = "observed_lan_upload", "observed_lan_download"
+
 func ingressAccountingRules(zones []IngressZone, wgInterface string) string {
-	if len(zones) == 0 {
-		return ""
+	names := []string{fmt.Sprintf("%q", wgInterface)}
+	for _, zone := range zones {
+		names = append(names, fmt.Sprintf("%q", zone.Interface))
 	}
-	managed := strings.Replace(ingressInterfaces(zones), "{ ", fmt.Sprintf("{ %q, ", wgInterface), 1)
+	managed := "{ " + strings.Join(names, ", ") + " }"
 	var b strings.Builder
+	if len(zones) != 0 {
+		for _, name := range []string{ingressUploadSet, ingressDownloadSet} {
+			fmt.Fprintf(&b, "  set %s { type ipv4_addr; flags dynamic,timeout; timeout 15m; size 512; }\n", name)
+		}
+	}
 	b.WriteString("  chain ingress_usage {\n    type filter hook forward priority 20; policy accept;\n")
 	for _, entry := range append([]IngressZone{{Interface: wgInterface}}, zones...) {
 		fmt.Fprintf(&b, "    meta nfproto ipv4 iifname %q oifname != %s counter comment %q\n", entry.Interface, managed, "upload."+entry.Interface)
 		fmt.Fprintf(&b, "    meta nfproto ipv4 oifname %q iifname != %s counter comment %q\n", entry.Interface, managed, "download."+entry.Interface)
+	}
+	if len(zones) != 0 {
+		lan := ingressInterfaces(zones)
+		fmt.Fprintf(&b, "    meta nfproto ipv4 iifname %s oifname != %s update @%s { ip saddr counter }\n", lan, managed, ingressUploadSet)
+		fmt.Fprintf(&b, "    meta nfproto ipv4 oifname %s iifname != %s update @%s { ip daddr counter }\n", lan, managed, ingressDownloadSet)
 	}
 	b.WriteString("  }\n")
 	return b.String()

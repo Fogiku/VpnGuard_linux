@@ -126,7 +126,7 @@ def verify(job):
     app = job.get('application')
     matrix = job.get('applications')
     endpoints = matrix or ([app] if app else [])
-    if len(endpoints) > 4:
+    if len(endpoints) > 8:
         raise ValueError('слишком много прикладных целей')
     for host in (() if endpoints else ('www.youtube.com', 'gateway.discord.gg', 'example.com')):
         try:

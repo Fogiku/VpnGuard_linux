@@ -51,14 +51,15 @@ type zapretTraffic struct {
 }
 
 type ruleCountView struct {
-	Zapret    zapretTraffic           `json:"zapret"`
-	Ingress   map[string]packetTotals `json:"ingress,omitempty"`
-	Revision  uint64                  `json:"revision"`
-	At        int64                   `json:"at"`
-	Applied   string                  `json:"applied"`
-	Rows      []ruleCount             `json:"rows"`
-	Truncated bool                    `json:"truncated"`
-	Error     string                  `json:"error,omitempty"`
+	Zapret    zapretTraffic                   `json:"zapret"`
+	Ingress   map[string]packetTotals         `json:"ingress,omitempty"`
+	Clients   map[string]ingressClientTraffic `json:"-"`
+	Revision  uint64                          `json:"revision"`
+	At        int64                           `json:"at"`
+	Applied   string                          `json:"applied"`
+	Rows      []ruleCount                     `json:"rows"`
+	Truncated bool                            `json:"truncated"`
+	Error     string                          `json:"error,omitempty"`
 }
 
 var networkTelemetry struct {
@@ -346,13 +347,15 @@ func parseRuleCounts(output string, labels map[string]string, traffic *zapretTra
 	return parsePolicyCounters(output, labels, traffic, nil)
 }
 
-func parsePolicyCounters(output string, labels map[string]string, traffic *zapretTraffic, ingress map[string]packetTotals) ([]ruleCount, bool, error) {
+func parsePolicyCounters(output string, labels map[string]string, traffic *zapretTraffic, ingress map[string]packetTotals, clients ...map[string]ingressClientTraffic) ([]ruleCount, bool, error) {
 	if len(output) > 4<<20 {
 		return nil, false, fmt.Errorf("ответ nft превышает 4 МиБ")
 	}
 	var doc struct {
 		Nftables []struct {
-			Rule *struct {
+			Set     *ingressCounterElements `json:"set"`
+			Element *ingressCounterElements `json:"element"`
+			Rule    *struct {
 				Family  string `json:"family"`
 				Table   string `json:"table"`
 				Chain   string `json:"chain"`
@@ -369,6 +372,10 @@ func parsePolicyCounters(output string, labels map[string]string, traffic *zapre
 	type totals struct{ packets, bytes uint64 }
 	found := map[string]totals{}
 	for _, entry := range doc.Nftables {
+		if len(clients) != 0 && clients[0] != nil {
+			parseIngressClientElements(entry.Set, clients[0])
+			parseIngressClientElements(entry.Element, clients[0])
+		}
 		r := entry.Rule
 		if r == nil || r.Family != "inet" || r.Table != "vpnguard" {
 			continue
@@ -455,7 +462,8 @@ func collectRuleCounts() {
 		view.Error = "Не удалось прочитать счётчики nft"
 	} else {
 		view.Ingress = make(map[string]packetTotals)
-		rows, truncated, err := parsePolicyCounters(output, ruleLabels(), &view.Zapret, view.Ingress)
+		view.Clients = make(map[string]ingressClientTraffic)
+		rows, truncated, err := parsePolicyCounters(output, ruleLabels(), &view.Zapret, view.Ingress, view.Clients)
 		if err != nil {
 			view.Error = err.Error()
 		} else {
@@ -464,6 +472,15 @@ func collectRuleCounts() {
 	}
 	networkTelemetry.Lock()
 	previous := networkTelemetry.Counters
+	for ip, current := range view.Clients {
+		old := previous.Clients[ip]
+		current.UploadBPS = zapretRate(previous, view, old.Upload, current.Upload)
+		current.DownloadBPS = zapretRate(previous, view, old.Download, current.Download)
+		if current.UploadBPS != nil && *current.UploadBPS > 0 || current.DownloadBPS != nil && *current.DownloadBPS > 0 {
+			current.Active = true
+		}
+		view.Clients[ip] = current
+	}
 	view.Zapret.Bps = zapretRate(previous, view, previous.Zapret.Out, view.Zapret.Out)
 	view.Zapret.InBps = zapretRate(previous, view, previous.Zapret.In, view.Zapret.In)
 	networkTelemetry.Counters = view

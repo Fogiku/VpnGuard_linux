@@ -28,7 +28,7 @@ GROUPS = {
     ],
     "СИСТЕМА": [
         "Управление модулями", "Мониторинг", "Диагностика", "Журнал событий",
-        "Зависимости и обновления", "Настройки", "Внешний API",
+        "Зависимости и обновления", "Настройки",
     ],
 }
 
@@ -37,14 +37,11 @@ def replay(binary, executable):
     with tempfile.TemporaryDirectory(prefix="vpnguard-navigation-") as directory:
         root = Path(directory)
         token = "navigation-test-panel-token"
-        (root / "config.json").write_text(json.dumps({"web.token": token, "zapret.enabled": "false", "net.wan": "eth0"}))
+        (root / "config.json").write_text(json.dumps({"web.token": token, "zapret.enabled": "true", "net.wan": "eth0",
+                                                                "flows.enabled": "true", "modules.olc": "true"}))
         (root / "bootstrap.json").write_text(json.dumps({
-            "version": "1.9.140", "ubuntu": "24.04", "arch": "amd64", "state": "ready",
+            "version": "1.9.141", "ubuntu": "24.04", "arch": "amd64", "state": "ready",
             "modules": {"ndpi": {"state": "failed", "message": "Пакет недоступен в текущих репозиториях"}},
-        }))
-        (root / "zapret-experience.json").write_text(json.dumps({
-            "Key": "fixture",
-            "Trials": [{"Steps": "fixture-strategy", "Test": "https", "Passed": 1, "Total": 2}],
         }))
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -75,6 +72,8 @@ def replay(binary, executable):
                     page.goto(url)
                     nav = page.locator("#navitems")
                     expect(nav.locator("a").first).to_have_text("Главная")
+                    assert nav.locator("a svg[aria-hidden=true]").count() == nav.locator("a").count()
+                    expect(page.locator("#flow-watch")).to_be_hidden()
                     initial = page.locator("#page").get_by_role("link", name="Первичная настройка", exact=True)
                     expect(initial).to_be_visible()
                     anonymous_setup = browser.new_context()
@@ -149,6 +148,10 @@ def replay(binary, executable):
                     expect(client).to_contain_text("Обычный")
                     assert json.loads((root / "routes.json").read_text())["clients"]["192.168.201.50"] == "p1"
 
+                    visit("Главная")
+                    expect(content.get_by_text("Трафик клиентов", exact=True)).to_be_visible()
+                    expect(content.get_by_role("row").filter(has_text="192.168.201.50")).to_contain_text("lan0")
+
                     visit("Добавить сервис")
                     kind.select_option("network")
                     iface.select_option("lan0")
@@ -222,6 +225,13 @@ def replay(binary, executable):
                     page.keyboard.press("Escape")
 
                     visit("Поиск стратегий")
+                    expect(page.locator("#flow-watch")).to_be_visible()
+                    content.get_by_role("button", name="Начать поиск").click()
+                    expect(content.get_by_text("Включена · в очереди", exact=False)).to_be_visible()
+                    content.get_by_role("button", name="Пауза", exact=True).click()
+                    expect(content.get_by_role("button", name="Продолжить", exact=True)).to_be_visible()
+                    state = context.request.get(f"{url}/api/recovery/optimizer").json()["result"]
+                    assert state["mode"] == "paused"
                     content.get_by_role("button", name="Добавить стратегию", exact=True).click()
                     expect(page.locator("#mbody").get_by_label("Название", exact=True)).to_be_visible()
                     page.keyboard.press("Escape")
@@ -230,7 +240,7 @@ def replay(binary, executable):
                     experience = context.request.get(f"{url}/api/recovery/experience")
                     assert experience.ok and experience.json()["result"]["schemaVersion"] == 1
                     expect(content.get_by_text("Действующие профили приложений zapret2")).to_be_visible()
-                    expect(content.get_by_text("fixture-strategy", exact=True)).to_be_visible()
+                    expect(content.get_by_text("Результаты испытаний zapret2", exact=True)).to_be_visible()
                     expect(content.get_by_text("Наблюдения за выходами", exact=True)).to_be_visible()
 
                     visit("Резервы и восстановление")
@@ -264,17 +274,24 @@ def replay(binary, executable):
                     assert change.value.json()["ok"]
                     assert json.loads((root / "config.json").read_text())["vpn.probeUrl"] == expected
 
-                    visit("Внешний API")
+                    expect(nav.get_by_role("link", name="Внешний API", exact=True)).to_have_count(0)
+                    content.get_by_role("link", name="Доступ к внешнему API · выключен", exact=True).click()
+                    expect(page.locator("#title")).to_have_text("Внешний API")
                     expect(content.get_by_text("GET /v1/diagnostics/egress", exact=True)).to_be_visible()
                     content.get_by_role("button", name="Включить удалённую диагностику").click()
                     page.locator("#my").click()
                     expect(content.get_by_text("Доступ включён.", exact=False)).to_be_visible()
+                    expect(nav.get_by_role("link", name="Внешний API", exact=True)).to_be_visible()
                     remote_token = json.loads((root / "config.json").read_text())["remote.token"]
                     response = context.request.get(f"{url}/v1/diagnostics/egress", headers={"X-Token": remote_token})
                     assert response.ok and response.json()["schemaVersion"] == 1
                     summary = context.request.get(f"{url}/v1/diagnostics/applications", headers={"X-Token": remote_token})
                     assert summary.ok and summary.json()["schemaVersion"] == 1
                     assert "office.example" not in summary.text()
+                    response = context.request.post(f"{url}/api/modules/lifecycle", data={"id": "dns", "enabled": False}, headers={"X-VG": "1"})
+                    assert response.json()["ok"]
+                    visit("Главная")
+                    expect(nav.get_by_role("link", name="DNS", exact=True)).to_have_count(0)
                     assert not errors, errors
                     browser.close()
             finally:

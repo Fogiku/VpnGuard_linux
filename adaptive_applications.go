@@ -72,11 +72,13 @@ func (p ApplicationPolicy) target() (applicationTarget, error) {
 		if !reDomain.MatchString(dnsName(strings.TrimPrefix(u.Path, "/"))) || u.RawQuery != "" || u.ForceQuery {
 			return applicationTarget{}, errors.New("для DNS/UDP укажите dns://резолвер/контрольный-домен")
 		}
-	case "udp-echo", "source-a2s":
+	case "udp-echo", "source-a2s", "stun":
 		scheme = p.Transport
 		port = 0
 		if p.Transport == "source-a2s" {
 			port = 27015
+		} else if p.Transport == "stun" {
+			port = 3478
 		}
 		if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.ForceQuery {
 			return applicationTarget{}, errors.New("для UDP укажите только имя сервера и порт")
@@ -105,7 +107,7 @@ func safeApplicationIPv4(ip netip.Addr) bool {
 }
 
 func (p ApplicationPolicy) network() string {
-	if p.Transport == "quic" || p.Transport == "dns-udp" || p.Transport == "udp-echo" || p.Transport == "source-a2s" {
+	if p.Transport == "quic" || p.Transport == "dns-udp" || p.Transport == "udp-echo" || p.Transport == "source-a2s" || p.Transport == "stun" {
 		return "udp"
 	}
 	return "tcp"
@@ -245,7 +247,7 @@ func probeApplication(ctx context.Context, target applicationTarget, binding dns
 		return probeQUICApplication(ctx, target, binding)
 	case "dns-udp":
 		return probeUDPApplication(ctx, target, binding)
-	case "udp-echo", "source-a2s":
+	case "udp-echo", "source-a2s", "stun":
 		return probeGameUDP(ctx, target, binding)
 	}
 	dialer, err := dnsUpstreamDialer(binding)

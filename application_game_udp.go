@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"time"
 )
 
@@ -25,10 +26,20 @@ func probeGameUDP(ctx context.Context, target applicationTarget, binding dnsEgre
 	_ = socket.SetDeadline(deadline)
 	var reply [1400]byte
 	request := make([]byte, 16)
-	if target.policy.Transport == "source-a2s" {
+	switch target.policy.Transport {
+	case "source-a2s":
 		request = bytes.Clone(sourceInfoQuery)
-	} else if _, err := rand.Read(request); err != nil {
-		return "request"
+	case "stun":
+		request = make([]byte, 20)
+		binary.BigEndian.PutUint16(request[:2], 1)
+		binary.BigEndian.PutUint32(request[4:8], 0x2112a442)
+		if _, err := rand.Read(request[8:]); err != nil {
+			return "request"
+		}
+	default:
+		if _, err := rand.Read(request); err != nil {
+			return "request"
+		}
 	}
 	for i := 0; i < 2; i++ {
 		if _, err := socket.Write(request); err != nil {
@@ -37,6 +48,12 @@ func probeGameUDP(ctx context.Context, target applicationTarget, binding dnsEgre
 		n, err := socket.Read(reply[:])
 		if err != nil {
 			return applicationNetworkOutcome(err)
+		}
+		if target.policy.Transport == "stun" {
+			if validSTUNBindingReply(reply[:n], request) {
+				return "responding"
+			}
+			return "unknown"
 		}
 		if target.policy.Transport != "source-a2s" {
 			if bytes.Equal(reply[:n], request) {
@@ -56,4 +73,23 @@ func probeGameUDP(ctx context.Context, target applicationTarget, binding dnsEgre
 		request = append(request, reply[5:9]...)
 	}
 	return "unknown"
+}
+
+func validSTUNBindingReply(reply, request []byte) bool {
+	if len(request) != 20 || len(reply) < 20 || binary.BigEndian.Uint16(reply[:2]) != 0x0101 ||
+		int(binary.BigEndian.Uint16(reply[2:4])) != len(reply)-20 || !bytes.Equal(reply[4:20], request[4:20]) {
+		return false
+	}
+	for offset := 20; offset+4 <= len(reply); {
+		attribute := binary.BigEndian.Uint16(reply[offset : offset+2])
+		size := int(binary.BigEndian.Uint16(reply[offset+2 : offset+4]))
+		if offset+4+size > len(reply) {
+			return false
+		}
+		if (attribute == 0x20 || attribute == 1) && (size == 8 && reply[offset+5] == 1 || size == 20 && reply[offset+5] == 2) {
+			return true
+		}
+		offset += 4 + ((size + 3) &^ 3)
+	}
+	return false
 }

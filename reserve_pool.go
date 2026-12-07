@@ -102,7 +102,7 @@ func eligiblePoolArgs(args string) bool {
 }
 
 func (m *zapret2) maintainPool(current int) {
-	if Sim || !cfgBool("zapret.reservePool", false) || current < 0 || m.poolBusy || m.poolSetupBusy || m.stopping.Load() || m.compareBusy || !cfgBool("zapret.enabled", true) {
+	if Sim || !optimizerAllowsAutomatic() || !cfgBool("zapret.reservePool", false) || current < 0 || m.poolBusy || m.poolSetupBusy || m.stopping.Load() || m.compareBusy || !cfgBool("zapret.enabled", true) {
 		return
 	}
 	now := time.Now()

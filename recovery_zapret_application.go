@@ -28,8 +28,9 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 			break
 		}
 	}
-	previous := recoveryApplicationSearchView()[req.Context]
-	candidate, ok := selectApplicationCandidate(req, m.strat, previous, time.Now().Unix(), activeArgs)
+	history := recoveryApplicationSearchView()
+	previous := history[req.Context]
+	candidate, ok := selectApplicationCandidate(req, m.strat, previous, time.Now().Unix(), activeArgs, recoveryFamilyExperience(history, req.FamilyContext, req.Context, time.Now()))
 	if !ok {
 		m.tk.Unlock()
 		return RecoveryApplicationSearchResult{Outcome: "exhausted", Detail: "Совместимые варианты уже проверены в этом контексте"}, nil
@@ -39,6 +40,11 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 	// The measurement always uses the same scoped dispatcher the gateway
 	// will run. A full table may still be measured without committing.
 	proposed := withZapretApplicationProfile(activeProfiles, profile)
+	if len(proposed) > 0 {
+		if _, err := composeZapretApplicationProfiles(original.Args, proposed); err != nil {
+			proposed = nil
+		}
+	}
 	matrix := proposed
 	if len(matrix) == 0 {
 		matrix = []zapretApplicationProfile{profile}
@@ -69,7 +75,7 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 	job := map[string]any{"args": strings.Fields(args), "parent": parent, "exe": exe, "video": video}
 	job["application"] = req.Target
 	trial := runIsolatedReserveJob(job, 2*time.Minute)
-	result := RecoveryApplicationSearchResult{Strategy: profile.Revision, Direct: trial.Direct, Candidate: trial.Candidate,
+	result := RecoveryApplicationSearchResult{Strategy: profile.Revision, Family: zapretMechanism(tokens), Direct: trial.Direct, Candidate: trial.Candidate,
 		Outcome: "inconclusive", Detail: trial.Detail}
 	if trial.Measured && len(trial.Candidate) > 0 {
 		result.Outcome = "no-improvement"
@@ -87,7 +93,7 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 	if len(proposed) > 1 {
 		delete(job, "application")
 		job["applications"] = appProfileTargets(proposed)
-		stability := runIsolatedReserveJob(job, 2*time.Minute)
+		stability := runIsolatedReserveJob(job, 3*time.Minute)
 		if !stability.Measured || !stability.Passed {
 			result.Outcome = "matrix-failed"
 			result.Detail += " · " + stability.Detail
@@ -146,7 +152,8 @@ func (m *zapret2) commitApplicationProfile(ctx context.Context, req RecoveryAppl
 
 func (m *zapret2) commitApplicationProfileLocked(ctx context.Context, req RecoveryApplicationSearchRequest, original zStrategy, proposed []zapretApplicationProfile, network, deployed string) bool {
 	current := m.index(m.running)
-	if current < 0 || m.strat[current].Args != original.Args || m.installedArgs != deployed || m.poolKey("") != network ||
+	if current < 0 || time.Since(m.lastScopedReload) < 2*time.Minute || m.nfqDiagnosticPressure(time.Now()) ||
+		m.strat[current].Args != original.Args || m.installedArgs != deployed || m.poolKey("") != network ||
 		m.stopping.Load() || !zapretApplicationAutoEnabled() || !req.stillNeeded() ||
 		requireNoNetplanChange() != nil || requireNoRelease() != nil ||
 		!allow("zapret.pick", cfgInt("zapret.recoveryLimit", 3), time.Hour) {
@@ -183,6 +190,9 @@ func (m *zapret2) commitApplicationProfileLocked(ctx context.Context, req Recove
 			return rollback()
 		}
 		m.appProfiles[i].Checked, m.appProfiles[i].Failures = time.Now(), 0
+	}
+	if !req.sessionCurrent() {
+		return rollback()
 	}
 	m.checkedAt = time.Now()
 	m.recordHealth(general, "Прикладные профили проверены")

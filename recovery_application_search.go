@@ -12,15 +12,18 @@ import (
 const applicationSearchFile = "recovery-application-search.json"
 
 type RecoveryApplicationSearchRequest struct {
-	Target       RecoveryProbeTarget
-	Diagnosis    string
-	Context      string
-	AllowLive    bool
-	stillNeeded  func() bool
-	scopeAllowed func() bool
+	Target         RecoveryProbeTarget
+	Diagnosis      string
+	Context        string
+	FamilyContext  string
+	AllowLive      bool
+	stillNeeded    func() bool
+	scopeAllowed   func() bool
+	sessionCurrent func() bool
 }
 
 type RecoveryApplicationSearchResult struct {
+	Family          string   `json:"family,omitempty"`
 	Strategy        string   `json:"strategy,omitempty"`
 	Outcome         string   `json:"outcome"`
 	Direct          []string `json:"direct,omitempty"`
@@ -44,11 +47,12 @@ type applicationStrategyResult struct {
 
 type applicationSearchRecord struct {
 	RecoveryApplicationSearchResult
-	Provider  string                               `json:"provider"`
-	Transport string                               `json:"transport"`
-	Diagnosis string                               `json:"diagnosis"`
-	At        int64                                `json:"at"`
-	Trials    map[string]applicationStrategyResult `json:"trials,omitempty"`
+	Provider      string                               `json:"provider"`
+	FamilyContext string                               `json:"familyContext,omitempty"`
+	Transport     string                               `json:"transport"`
+	Diagnosis     string                               `json:"diagnosis"`
+	At            int64                                `json:"at"`
+	Trials        map[string]applicationStrategyResult `json:"trials,omitempty"`
 }
 
 type applicationSearchJob struct {
@@ -56,21 +60,28 @@ type applicationSearchJob struct {
 	req                        RecoveryApplicationSearchRequest
 	queuedAt                   time.Time
 	priority                   int
+	generation                 uint64
 }
 
 var applicationSearch struct {
 	sync.Mutex
-	history map[string]applicationSearchRecord
-	inUse   map[string]bool
-	pending []applicationSearchJob
-	wake    chan struct{}
+	history   map[string]applicationSearchRecord
+	inUse     map[string]bool
+	pending   []applicationSearchJob
+	wake      chan struct{}
+	optimizer recoveryOptimizerState
+	running   string
 }
 
 func startRecoveryApplicationSearch(ctx context.Context) {
+	applicationSearch.Lock()
+	if !loadJSON(recoveryOptimizerFile, &applicationSearch.optimizer) {
+		applicationSearch.optimizer = recoveryOptimizerState{}
+	}
 	if Sim {
+		applicationSearch.Unlock()
 		return
 	}
-	applicationSearch.Lock()
 	applicationSearch.pending = nil
 	applicationSearch.wake = make(chan struct{}, 1)
 	applicationSearch.inUse = make(map[string]bool)
@@ -97,6 +108,7 @@ func startRecoveryApplicationSearch(ctx context.Context) {
 				}
 				index := recoverySearchNext(applicationSearch.pending, time.Now())
 				job := applicationSearch.pending[index]
+				applicationSearch.running = job.provider
 				applicationSearch.pending = append(applicationSearch.pending[:index], applicationSearch.pending[index+1:]...)
 				applicationSearch.Unlock()
 				result := executeApplicationSearch(ctx, job)
@@ -133,6 +145,8 @@ func finishApplicationSearch(job applicationSearchJob, result RecoveryApplicatio
 	if err := saveJSON(applicationSearchFile, applicationSearch.history); err != nil {
 		Log("WARN", "Прикладной поиск: %v", err)
 	}
+	applicationSearch.running = ""
+	applicationSearch.optimizer.Completed++
 	delete(applicationSearch.inUse, job.key)
 }
 
@@ -208,9 +222,15 @@ func enqueueApplicationSearch(provider string, plan applicationProbePlan, row ap
 		return "", errors.New("автозамена разрешена только для основного выхода политики")
 	}
 	observation := applicationTargetKey(plan.name, plan.primary, plan.reserve, plan.target)
-	key := draftHash(provider + "\x00" + row.Revision + "\x00" + row.Diagnosis + "\x00" + wanIface() + "\x00" + cfg("zapret.componentNetwork", ""))
+	network := wanIface() + "\x00" + cfg("zapret.componentNetwork", "")
+	familyContext := draftHash(provider + "\x00" + target.Host + "\x00" + target.Transport + "\x00" + row.Diagnosis + "\x00" + network)
+	key := draftHash(provider + "\x00" + row.Revision + "\x00" + row.Diagnosis + "\x00" + network)
 	applicationSearch.Lock()
 	defer applicationSearch.Unlock()
+	generation := applicationSearch.optimizer.Generation
+	if auto && applicationSearch.optimizer.Mode != "" && applicationSearch.optimizer.Mode != "running" {
+		return "", errors.New("автоматический поиск приостановлен")
+	}
 	if applicationSearch.wake == nil {
 		return "", errors.New("испытательный планировщик недоступен")
 	}
@@ -239,10 +259,10 @@ func enqueueApplicationSearch(provider string, plan applicationProbePlan, row ap
 		return ok && allowed && current.primary == provider && current.target.policy.Country == "" &&
 			recoveryTarget(current.target) == target && (provider != "zapret" || zapretScopedHostAllowed(target.Host))
 	}
-	req := RecoveryApplicationSearchRequest{Target: target, Diagnosis: row.Diagnosis, Context: key, AllowLive: auto,
-		scopeAllowed: scopeAllowed, stillNeeded: func() bool {
+	req := RecoveryApplicationSearchRequest{Target: target, Diagnosis: row.Diagnosis, Context: key, FamilyContext: familyContext, AllowLive: auto,
+		scopeAllowed: scopeAllowed, sessionCurrent: func() bool { return currentOptimizerGeneration(generation) }, stillNeeded: func() bool {
 			saved, ok := currentSearchObservation(observation, target)
-			return ok && saved.Revision == row.Revision && saved.Diagnosis != "ip-path-suspected" && scopeAllowed()
+			return currentOptimizerGeneration(generation) && ok && saved.Revision == row.Revision && saved.Diagnosis != "ip-path-suspected" && scopeAllowed()
 		}}
 	priority := 0
 	if !auto {
@@ -251,7 +271,7 @@ func enqueueApplicationSearch(provider string, plan applicationProbePlan, row ap
 	if row.Diagnosis == "ip-path-suspected" || plan.priority {
 		priority += 2
 	}
-	applicationSearch.pending = append(applicationSearch.pending, applicationSearchJob{key, provider, observation, req, now, priority})
+	applicationSearch.pending = append(applicationSearch.pending, applicationSearchJob{key, provider, observation, req, now, priority, generation})
 	applicationSearch.inUse[key] = true
 	select {
 	case applicationSearch.wake <- struct{}{}:
@@ -265,13 +285,13 @@ func queueAutomaticRecoverySearch(plan applicationProbePlan, row applicationObse
 	if plan.primary != "zapret" {
 		enabled = cfgBool("net.selfHealEgress", false)
 	}
-	if enabled {
+	if enabled || optimizerView().Mode == "running" {
 		_, _ = enqueueApplicationSearch(plan.primary, plan, row, true)
 	}
 }
 
 func executeApplicationSearch(ctx context.Context, job applicationSearchJob) RecoveryApplicationSearchResult {
-	if ctx.Err() != nil || requireNoNetplanChange() != nil || requireNoRelease() != nil {
+	if ctx.Err() != nil || job.req.AllowLive && !currentOptimizerGeneration(job.generation) || requireNoNetplanChange() != nil || requireNoRelease() != nil {
 		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: "Сетевые изменения или остановка агента"}
 	}
 	plan, planOK := resolveApplicationSearchPlan(job.observation)
@@ -310,11 +330,15 @@ func recordApplicationSearch(old applicationSearchRecord, job applicationSearchJ
 	trials := maps.Clone(old.Trials)
 	measured := result.Outcome == "qualified" || result.Outcome == "applied" ||
 		result.Outcome == "no-improvement" || result.Outcome == "matrix-failed"
-	if result.Strategy != "" && measured {
+	family := result.Family
+	if family == "" {
+		family = result.Strategy
+	}
+	if family != "" && measured {
 		if trials == nil {
 			trials = make(map[string]applicationStrategyResult)
 		}
-		if _, found := trials[result.Strategy]; !found && len(trials) >= 24 {
+		if _, found := trials[family]; !found && len(trials) >= 24 {
 			oldest := ""
 			for k, trial := range trials {
 				if oldest == "" || trial.At < trials[oldest].At {
@@ -323,7 +347,7 @@ func recordApplicationSearch(old applicationSearchRecord, job applicationSearchJ
 			}
 			delete(trials, oldest)
 		}
-		entry := trials[result.Strategy]
+		entry := trials[family]
 		if entry.Attempts >= 256 {
 			entry.Attempts /= 2
 			entry.Passed /= 2
@@ -336,9 +360,10 @@ func recordApplicationSearch(old applicationSearchRecord, job applicationSearchJ
 			entry.Failed++
 		}
 		entry.At = now
-		trials[result.Strategy] = entry
+		trials[family] = entry
 	}
-	return applicationSearchRecord{result, job.provider, job.req.Target.Transport, job.req.Diagnosis, now, trials}
+	return applicationSearchRecord{RecoveryApplicationSearchResult: result, Provider: job.provider, FamilyContext: job.req.FamilyContext,
+		Transport: job.req.Target.Transport, Diagnosis: job.req.Diagnosis, At: now, Trials: trials}
 }
 
 func zapretScopedHostAllowed(host string) bool {

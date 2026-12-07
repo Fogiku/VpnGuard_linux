@@ -183,6 +183,20 @@ func TestPolicyLANIngressIsolatedKernel(t *testing.T) {
 	if counts := wanCounter(); !strings.Contains(counts, "counter packets 1 bytes ") {
 		t.Fatalf("the canary did not see the trusted control packet: %s", counts)
 	}
+	output, code := run("nft", "-j", "list", "table", "inet", "vpnguard")
+	if code != 0 {
+		t.Fatal(output)
+	}
+	totals := make(map[string]packetTotals)
+	clients := make(map[string]ingressClientTraffic)
+	if _, _, err := parsePolicyCounters(output, nil, &zapretTraffic{}, totals, clients); err != nil {
+		t.Fatal(err)
+	}
+	pc := clients["192.168.111.2"]
+	if totals["upload.lan0"].Bytes == 0 || totals["download.lan0"].Bytes == 0 || pc.Upload == nil || pc.Download == nil ||
+		pc.Upload.Bytes == 0 || pc.Download.Bytes == 0 || clients["192.168.199.2"].Upload != nil {
+		t.Fatalf("LAN totals or per-client counters are missing: %v %v", totals, pc)
+	}
 	model.Global.Order = []string{"meduza"}
 	load(compileRouteModel(reg, model, nil).nft)
 	ping(client, "192.168.111.2", false)

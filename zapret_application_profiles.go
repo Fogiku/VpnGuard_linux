@@ -10,6 +10,7 @@ import (
 )
 
 const zapretApplicationProfileLimit = 4
+const zapretApplicationEndpointLimit = 8
 const zapretProfileHeader = "--qnum=200 --lua-init=@lua/zapret-lib.lua --lua-init=@lua/zapret-antidpi.lua"
 
 type zapretApplicationProfile struct {
@@ -55,15 +56,29 @@ func scopedZapretTokens(target RecoveryProbeTarget, args string) (string, error)
 		filter, target.Address.Addr(), target.Host, actions), nil
 }
 
+func zapretGroupKey(target RecoveryProbeTarget, tokens string) string {
+	return strings.Replace(tokens, " --ipset-ip="+target.Address.Addr().String(), "", 1)
+}
+
+func zapretMechanism(tokens string) string {
+	_, payload, _ := strings.Cut(tokens, " --payload=")
+	return draftHash(payload)
+}
+
 func composeZapretApplicationProfiles(base string, profiles []zapretApplicationProfile) (string, error) {
 	if len(profiles) == 0 {
 		return base, nil
 	}
 	body, ok := strings.CutPrefix(base, zapretProfileHeader+" ")
-	if !ok || !eligiblePoolArgs(base) || len(profiles) > zapretApplicationProfileLimit {
+	if !ok || !eligiblePoolArgs(base) || len(profiles) > zapretApplicationEndpointLimit {
 		return "", errors.New("базовая стратегия не совместима с профилями приложений")
 	}
-	parts := []string{zapretProfileHeader}
+	type group struct {
+		first, address string
+		addresses      []string
+	}
+	var groups []group
+	positions := make(map[string]int)
 	for i, profile := range profiles {
 		scoped, err := scopedZapretTokens(profile.Target, profile.args)
 		if err != nil {
@@ -74,6 +89,23 @@ func composeZapretApplicationProfiles(base string, profiles []zapretApplicationP
 				return "", errors.New("два профиля на одном IPv4, транспорте и имени")
 			}
 		}
+		address := profile.Target.Address.Addr().String()
+		key := zapretGroupKey(profile.Target, scoped)
+		index, exists := positions[key]
+		if !exists {
+			if len(groups) == zapretApplicationProfileLimit {
+				return "", errors.New("достигнут лимит групп профилей zapret2")
+			}
+			index = len(groups)
+			positions[key] = index
+			groups = append(groups, group{first: scoped, address: address})
+		}
+		groups[index].addresses = append(groups[index].addresses, address)
+	}
+	parts := []string{zapretProfileHeader}
+	for i, entry := range groups {
+		slices.Sort(entry.addresses)
+		scoped := strings.Replace(entry.first, " --ipset-ip="+entry.address, " --ipset-ip="+strings.Join(entry.addresses, ","), 1)
 		if i == 0 {
 			parts = append(parts, "--name=vg-app-1", scoped)
 		} else {
@@ -91,7 +123,7 @@ func withZapretApplicationProfile(existing []zapretApplicationProfile, profile z
 	next := slices.DeleteFunc(slices.Clone(existing), func(other zapretApplicationProfile) bool {
 		return sameZapretApplicationScope(other.Target, profile.Target)
 	})
-	if len(next) == zapretApplicationProfileLimit {
+	if len(next) == zapretApplicationEndpointLimit {
 		return nil
 	}
 	return append(next, profile)
@@ -127,6 +159,10 @@ func (m *zapret2) installScopedProfiles(base zStrategy, profiles []zapretApplica
 		return false
 	}
 	previous := m.installedArgs
+	if previous == args && m.running == base.Name {
+		m.appProfiles = profiles
+		return true
+	}
 	if !m.applyZapretArgs(base.Name, args) {
 		if previous == "" || !m.applyZapretArgs(base.Name, previous) {
 			m.appProfiles = nil
@@ -134,6 +170,7 @@ func (m *zapret2) installScopedProfiles(base zStrategy, profiles []zapretApplica
 		return false
 	}
 	m.appProfiles = profiles
+	m.lastScopedReload = time.Now()
 	return true
 }
 

@@ -228,9 +228,26 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	}
 	model := rt
 	zones, _ := configuredIngress()
-	for _, c := range lanPolicyClients(model, zones) {
+	traffic := currentIngressTraffic(now)
+	local := lanPolicyClients(model, zones)
+	known := make(map[string]bool, len(local))
+	for _, c := range local {
+		known[c.IP] = true
+	}
+	if page == "home" || page == "clients" || page == "routes" || page == "" {
+		for ip := range traffic {
+			if !known[ip] && ingressZoneFor(zones, ip) != "" {
+				local = append(local, WgClient{IP: ip})
+			}
+		}
+	}
+	slices.SortFunc(local, func(a, b WgClient) int { return strings.Compare(a.IP, b.IP) })
+	for _, c := range local {
+		sample := traffic[c.IP]
 		clients = append(clients, map[string]any{"ip": c.IP, "name": c.IP, "ingress": ingressZoneFor(zones, c.IP),
-			"profile": model.profileOf(c.IP), "overrides": viewRules(model.Overrides[c.IP], model.Policy, controller)})
+			"tx": sample.DownloadBPS, "rx": sample.UploadBPS, "on": sample.Active, "observed": sample.Download != nil || sample.Upload != nil,
+			"downloadTotal": sample.Download, "uploadTotal": sample.Upload, "profile": model.profileOf(c.IP),
+			"overrides": viewRules(model.Overrides[c.IP], model.Policy, controller)})
 	}
 	revision := routeRevision(model)
 	globalExit, globalState, globalReason := controller.chooseGlobal()
@@ -298,6 +315,9 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		out["recovery"] = map[string]any{"attempts": egressRecoveryAttempts.Load(), "selfHeal": cfgBool("net.selfHealEgress", false),
 			"prewarm": cfgBool("net.autoPrewarmEgress", false), "governor": currentResourceBudget()}
 	}
+	if page == "strategies" || page == "adaptive" {
+		out["optimizer"] = optimizerView()
+	}
 	if page == "adaptive" {
 		out["recoveryProviders"] = recoveryProvidersView()
 	}
@@ -328,6 +348,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	out["dpiHistory"] = flowsMod.diagnosticDPI()
 	out["flowLifecycle"] = flowsMod.lifecycle()
 	out["networkTelemetry"] = networkTelemetryView()
+	out["panelFeatures"] = panelFeatures()
 	out["diagnosticProviderConfigured"] = configuredDiagnosticProvider() != ""
 	out["dnsService"] = dnsMod.clientStatus()
 	if resourceErr != nil {
@@ -617,6 +638,12 @@ func webHandler(addr string) http.Handler {
 	})
 	api("recovery/experience", false, func(map[string]json.RawMessage) (any, error) {
 		return unifiedRecoveryExperience(), nil
+	})
+	api("recovery/optimizer", false, func(map[string]json.RawMessage) (any, error) {
+		return optimizerView(), nil
+	})
+	api("recovery/optimizer/control", true, func(b map[string]json.RawMessage) (any, error) {
+		return setOptimizerMode(str(b, "action"))
 	})
 	api("recovery/search", false, func(map[string]json.RawMessage) (any, error) {
 		return map[string]any{"schemaVersion": 1, "results": recoveryApplicationSearchView()}, nil

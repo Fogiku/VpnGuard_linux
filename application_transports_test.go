@@ -106,6 +106,19 @@ func TestApplicationRealHTTP3AndUDPProbes(t *testing.T) {
 	})
 }
 
+func TestApplicationSTUNTransactionProof(t *testing.T) {
+	request := []byte{0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
+	reply := append([]byte{1, 1, 0, 12}, request[4:]...)
+	reply = append(reply, 0, 0x20, 0, 8, 0, 1, 0, 0, 192, 0, 2, 8)
+	if !validSTUNBindingReply(reply, request) {
+		t.Fatal("valid STUN sample rejected")
+	}
+	reply[19] ^= 0xff
+	if validSTUNBindingReply(reply, request) || validSTUNBindingReply(reply[:19], request) {
+		t.Fatal("forged or truncated STUN sample accepted")
+	}
+}
+
 func TestApplicationDynamicAddressesAndDiscovery(t *testing.T) {
 	setup(t)
 	now := time.Now()

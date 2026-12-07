@@ -27,6 +27,19 @@ class ApplicationQualificationTests(unittest.TestCase):
             self.assertEqual(waits, [15] if early else [15, 15])
             self.assertEqual(result['Candidate'], outcomes[1:3] if early else outcomes[1:4])
 
+    def test_compares_each_observed_failure_class_with_controls(self):
+        for failure in ("tcp-reset", "connect-timeout", "tls-timeout", "timeout"):
+            cases = [([failure] + ["responding"] * 3 + [failure], True),
+                     ([failure, failure], False)]
+            for outcomes, passed in cases:
+                samples = iter(outcomes)
+
+                def sample(job):
+                    return {"Measured": True, "AppOutcome": next(samples)}
+
+                report = qualify_application({"application": True}, sample, lambda seconds: None)
+                self.assertEqual(passed, report["Passed"], failure)
+
     def test_matrix_requires_all_profiles_for_three_rounds(self):
         for fail_at in (0, 4):
             observed, waits = [], []

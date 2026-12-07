@@ -19,6 +19,52 @@ const NAVIGATION = [
     ['updates', 'Зависимости и обновления'], ['settings', 'Настройки'], ['remote-api', 'Внешний API']]],
 ];
 const NAV_NAMES = new Map(NAVIGATION.flatMap(([, items]) => items));
+const navGlyphs = {
+  home:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  gateway:'M12 5v6m-7 5v-5h14v5 M9 2h6v4H9z M2 16h6v5H2z M16 16h6v5h-6z',
+  clients:'M2 4h15v11H2z M6 20h7m-3-5v5 M18 10h4v11h-4z',
+  'local-networks':'M3 13h18v7H3z m4 4h1m3 0h1m5-4V7m-4-1a6 6 0 0 1 8 0m-6 2a3 3 0 0 1 4 0',
+  ingress:'M12 4h6v16h-6M3 12h11m-4-4 4 4-4 4',
+  egress:'M11 4H5v16h6m-1-8h11m-4-4 4 4-4 4',
+  add:'M12 4v16M4 12h16',
+  global:'m9 15 6-6m-8 9-2 2a2 2 0 0 1-3-3l4-4a2 2 0 0 1 3 0m6-2a2 2 0 0 0 3 0l4-4a2 2 0 0 0-3-3l-2 2',
+  routes:'M3 4h18l-7 8v6l-4 2v-8z',
+  dns:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0zM2 12h20m-10-10c6 5 6 15 0 20-6-5-6-15 0-20z',
+  flows:'M3 4h18v16H3z m2 9h3l3-5 3 8 3-4h2',
+  'problem-traffic':'M12 2l8 3v6c0 5-6 9-8 11-2-2-8-6-8-11V5z m0 6v5m0 3h.01',
+  adaptive:'M3 3h6v6H3z M15 15h6v6h-6z M6 9v9h9m-6-12h9v9',
+  strategies:'M15 10a6 6 0 1 1-12 0 6 6 0 1 1 12 0zm-2 4 7 7',
+  experience:'M20 5c0 4-16 4-16 0s16-4 16 0zM4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0',
+  recovery:'M20 9a8 8 0 0 0-14-4L3 8m0-5v5h5m-4 7a8 8 0 0 0 14 4l3-3m0 5v-5h-5',
+  ai:'M8 3c-3-1-5 2-4 5-3 2-2 6 1 7-1 4 4 6 7 3 3 3 8 1 7-3 3-1 4-5 1-7 1-3-1-6-4-5-2-2-4-1-4 1-1-2-3-3-4-1zM12 4v14',
+  modules:'M8 4h3c-1-4 5-4 4 0h4v5c4-1 4 5 0 4v6h-5c1-4-5-4-4 0H5v-5c4 1 4-5 0-4V4z',
+  mon:'M3 20h18M6 17v-5m5 5V8m5 9V5m4 12V3M3 9l5-4 4 1 5-4',
+  diag:'M5 3H3v5a4 4 0 0 0 8 0V3H9m-2 9v3a5 5 0 0 0 10 0v-3m3-2a3 3 0 1 1-6 0 3 3 0 1 1 6 0z',
+  logs:'M6 20V4h15v16H6z M9 8h9m-9 4h9m-9 4h5 M3 6h4m-4 4h4m-4 4h4m-4 4h4',
+  updates:'m12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5m-9 5v10m-5-17 10 5',
+  settings:'m9 3 1-1h4l1 3 3 1 3-1 2 4-2 2v2l2 2-2 4-3-1-3 1-1 3h-4l-1-3-3-1-3 1-2-4 2-2v-2l-2-2 2-4 3 1 3-1z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0z',
+  'remote-api':'M8 3v6m8-6v6m-11 0h14v3a7 7 0 0 1-14 0z m7 10v3'
+};
+function menuIcon(id) {
+  const icon = navGlyphs[id] || (id.startsWith('add-') ? navGlyphs.add : ['lan','wg','awg-server'].includes(id) ? navGlyphs.ingress : navGlyphs.egress);
+  return `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icon}"/></svg>`;
+}
+function featureVisible(id) {
+  const f = S?.panelFeatures?.[id];
+  const exit = S?.routes.exits?.find(e => e.id === id);
+  return (!f || f.installed && f.enabled) && !exit?.disabled;
+}
+function featureState(id) {
+  const f = S?.panelFeatures?.[id];
+  if (f && !f.installed) return 'не установлен';
+  if (f && !f.enabled) return 'выключен';
+  if (S?.routes.exits?.find(e => e.id === id)?.disabled) return 'исключён из маршрутизации';
+  return '';
+}
+function moduleLink(id, title) {
+  const unavailable = featureState(id);
+  return unavailable ? `<span class="sub">${esc(title)} · ${unavailable}</span>` : `<a href="#${esc(id)}">${esc(title)}</a>`;
+}
 let TT = 0;
 function toast(t, bad) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; el.style.color = bad ? 'var(--bad)' : ''; clearTimeout(TT); TT = setTimeout(() => { el.style.display = 'none'; }, bad ? 6000 : 2800); }
 async function get(path, signal) { const r = await fetch('/api/' + path, { cache: 'no-store', signal }); if (r.status === 401) { login(); throw new Error('нужен пароль'); } const j = await r.json(); if (j.error) throw new Error(j.error); return j.result; }
@@ -420,10 +466,11 @@ async function refreshState(force, signal) {
   const adapters = S.routes.exits.filter(e => !NAV_NAMES.has(e.id) && !knownAdapters.has(e.provider?.adapter)).map(e => [e.id,e.name]);
   const navHtml = NAVIGATION.map(([title, configured]) => {
     const items = configured.some(([id]) => id === 'add-egress') ? [...configured.slice(0,-1),...adapters,configured.at(-1)] : configured;
-    return (title ? `<hr><div class="n3 nav-heading">${title}</div>` : '') +
-    items.map(([id, name]) => {
+    const visible = items.filter(([id]) => featureVisible(id));
+    return (title && visible.length ? `<hr><div class="n3 nav-heading">${title}</div>` : '') +
+    visible.map(([id, name]) => {
       const level = M(id)?.status.level ?? S.routes.exits.find(e => e.id === id)?.level;
-      return `<a href="#${esc(id)}"${id === PAGE ? ' class="sel" aria-current="page"' : ''}>${esc(name)}${level >= 0 ? ` <span class="dot l${level}" aria-hidden="true"></span>` : ''}</a>`;
+      return `<a href="#${esc(id)}"${id === PAGE ? ' class="sel" aria-current="page"' : ''}>${menuIcon(id)}<span class="nav-label">${esc(name)}</span>${level >= 0 ? ` <span class="dot l${level}" aria-hidden="true"></span>` : ''}</a>`;
     }).join('');
   }).join('');
   if ($('navitems').dataset.html !== navHtml && (force || !busyUI())) { $('navitems').innerHTML = navHtml; $('navitems').dataset.html = navHtml; }
@@ -440,6 +487,10 @@ function render() {
     global: pGlobal, routes: pRoutes, 'problem-traffic': pProblemTraffic, adaptive: pAdaptive,
     strategies: pStrategies, experience: pExperience, recovery: pRecovery, ai: pAIJournal, modules: pModuleLifecycle, mon: pMon, diag: pDiag, logs: pLogs,
     updates: pUpdates, settings: pSettings, setup: pSetup, 'remote-api': pExternalAPI }[PAGE] || (M(PAGE) ? pModule : provider ? () => setHtml(egressTable([provider], 'Состояние выхода')) : pHome);
+  if (!featureVisible(PAGE) && PAGE !== 'remote-api') {
+    setHtml(`<div class="card">${esc($('title').textContent)} · ${featureState(PAGE)}. <a href="#modules">Управление модулями</a></div>`);
+    return;
+  }
   fn();
 }
 const hero = (lvl, title, text, extra) => `<div class="card hero st${lvl}"><div class="hero"><div><div class="big st${lvl}"><span class="dot ${lvl >= 0 ? 'l' + lvl : ''}"></span>${esc(title)}</div><div class="sub" style="margin-top:6px">${esc(text || '')}</div></div>${extra || ''}</div></div>`;
@@ -455,14 +506,17 @@ function setHtml(html, key) {
 }
 
 // ---------------------------------------------------------------- главная
+function clientTrafficCell(bps, total) {
+  return `${bps == null ? '—' : rate(bps)}${total ? `<div class="sub">${total.bytes.toLocaleString('ru-RU')} Б</div>` : ''}`;
+}
 function pHome() {
   const cl = S.routes.clients, on = cl.filter(c => c.on).length, inet = M('inet');
   const prov = inet ? `<div class="card row"><span class="dot l${inet.status.level}"></span><b>Провайдер: ${esc(inet.status.state)}</b>${inet.status.kv.map(k => `<span class="sub">${esc(k[0])}: ${esc(k[1])}</span>`).join('')}${inet.status.why ? `<span class="sub">${esc(inet.status.why)}</span>` : ''}<a href="#diag" class="sub" style="margin-left:auto">проверки системы →</a></div>` : '';
   setHtml(hero(S.hero.level, S.hero.title, S.hero.text || `Клиентов на связи: ${on} из ${cl.length} · профилей: ${S.routes.profiles.length}`) + prov +
     (S.setupPending ? '<div class="card row"><a href="#setup">Первичная настройка</a><span>Проверьте адрес шлюза, WireGuard и установленные модули.</span></div>' : '') +
-    `<div class="grid">${S.modules.filter(m => m.id !== 'inet' && !m.aux).map(m => `<div class="tile" onclick="location.hash='${m.page ? m.id : 'routes'}'" tabindex="0"><div class="t"><span class="dot ${m.status.level >= 0 ? 'l' + m.status.level : ''}"></span>${esc(m.name)}</div><div class="s">${esc(m.status.busy ? '⟳ ' + m.status.busy : m.status.state)}</div><div class="d">${esc(m.status.why || (m.metrics.rx != null ? (m.id === 'meduza' ? 'Из туннеля · ' : m.id === 'wg' ? 'К клиентам · ' : '↓ ') + rate(m.metrics.rx) : ['meduza','wg'].includes(m.id) ? 'Нет замера скорости' : ""))}</div></div>`).join('')}</div>
-    <div class="sec">Клиенты WG-Server</div><div class="card"><p class="sub">${esc(trafficWindowLabel())}</p><table><tr><th>Клиент</th><th>Адрес</th><th>Профиль</th><th>Состояние</th><th>К клиенту по WG</th></tr>
-    ${cl.map(c => `<tr><td>${esc(c.name)}</td><td>${c.ip}</td><td>${esc((S.routes.profiles.find(p => p.id === c.profile) || {}).name)}${c.overrides.length ? ' + свои правила: ' + c.overrides.length : ''}</td><td class="${c.on ? 'c0' : 'c-1'}">${c.off ? 'отключён' : c.on ? 'на связи' : esc(c.seen)}</td><td>${c.tx != null ? rate(c.tx) : '—'}</td></tr>`).join('')}</table></div>
+    `<div class="grid">${S.modules.filter(m => m.id !== 'inet' && !m.aux && featureVisible(m.id)).map(m => `<div class="tile" onclick="location.hash='${m.page ? m.id : 'routes'}'" tabindex="0"><div class="t"><span class="dot ${m.status.level >= 0 ? 'l' + m.status.level : ''}"></span>${esc(m.name)}</div><div class="s">${esc(m.status.busy ? '⟳ ' + m.status.busy : m.status.state)}</div><div class="d">${esc(m.status.why || (m.metrics.rx != null ? (m.id === 'meduza' ? 'Из туннеля · ' : m.id === 'wg' ? 'К клиентам · ' : '↓ ') + rate(m.metrics.rx) : ['meduza','wg'].includes(m.id) ? 'Нет замера скорости' : ""))}</div></div>`).join('')}</div>
+    <div class="sec">Трафик клиентов</div><div class="card"><p class="sub">${esc(trafficWindowLabel())}</p><table><tr><th>Клиент</th><th>Адрес</th><th>Вход</th><th>Профиль</th><th>Состояние</th><th>От клиента</th><th>К клиенту</th></tr>
+    ${cl.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.ip)}</td><td>${esc(c.ingress || 'WireGuard')}</td><td>${esc((S.routes.profiles.find(p => p.id === c.profile) || {}).name)}${c.overrides.length ? ' + свои правила: ' + c.overrides.length : ''}</td><td class="${c.on ? 'c0' : 'c-1'}">${c.off ? 'отключён' : c.on ? 'на связи' : esc(c.seen || (c.observed ? 'наблюдался' : 'ожидается трафик'))}</td><td>${clientTrafficCell(c.rx,c.uploadTotal)}</td><td>${clientTrafficCell(c.tx,c.downloadTotal)}</td></tr>`).join('')}</table></div>
     <div class="sec">Журнал решений</div><div class="card">${decisions(12)}</div>`);
 }
 // ---------------------------------------------------------------- страница модуля (строится из описания модуля)
@@ -620,6 +674,23 @@ function zapretPageHtml(m, traffic) {
     + moduleActionsHtml(m, action => !strategyAction(action) && !aiAction(action))
     + fieldsHtml(m);
 }
+function optimizerControls(view) {
+  const mode = view?.mode || 'auto';
+  const actions = mode === 'running' ? [['pause','Пауза'],['stop','Остановить']]
+    : mode === 'paused' ? [['resume','Продолжить'],['stop','Остановить']] :
+      mode === 'auto' ? [['start','Начать поиск'],['pause','Пауза']] : [['start','Начать поиск']];
+  return `<section class="card"><h3>Сессия поиска стратегий</h3>
+    <p>${{auto:'По настройкам',running:'Включена',paused:'Пауза',stopped:'Остановлена'}[mode] || 'Остановлена'} · в очереди ${view?.pending || 0} · завершено ${view?.completed || 0}${view?.running ? ' · сейчас ' + esc(exitLabel(view.running)) : ''}</p>
+    <div class="row">${actions.map(([id,text]) => `<button data-optimizer-control="${id}" type="button">${text}</button>`).join('')}</div>
+  </section>`;
+}
+function bindOptimizerControls() {
+  $('page').querySelectorAll('[data-optimizer-control]').forEach(button => { button.onclick = async () => {
+    button.disabled = true;
+    await post('recovery/optimizer/control', {action:button.dataset.optimizerControl}, true);
+    if (button.isConnected) button.disabled = false;
+  }; });
+}
 function pStrategies() {
   const m = M('zapret');
   if (!m) {
@@ -627,11 +698,14 @@ function pStrategies() {
     return;
   }
   const tests = (m.tables || []).find(t => t.id === 'zapret-tests');
-  const content = `<section class="card"><div class="sec">Ход испытаний</div><div id="zapret-progress">Получение статуса…</div>
+  const content = optimizerControls(S.optimizer) + `<section class="card"><div class="sec">Ход испытаний</div><div id="zapret-progress">Получение статуса…</div>
     ${tests?.rows?.length ? `<table class="kv">${tests.rows.map(([key, value]) => `<tr><td>${esc(key === 'Очередь' ? 'История попыток' : key)}</td><td>${esc(value)}</td></tr>`).join('')}</table>` : ''}
     ${moduleActionsHtml(m, strategyAction)}</section>` +
     selectModuleTables(m, table => strategyTable(table) && table.id !== 'zapret-tests' && table.title !== 'Последнее автоматическое переключение');
-  if (setHtml(content, 'strategies' + JSON.stringify([m.tables, m.actions]))) bindModule(m);
+  if (setHtml(content, 'strategies' + JSON.stringify([m.tables, m.actions, S.optimizer]))) {
+    bindModule(m);
+    bindOptimizerControls();
+  }
   refreshStrategyProgress();
 }
 function pModule() {
@@ -685,7 +759,7 @@ function RT(view = S.routes) {
 }
 const saveRT = (rt, quiet) => post('routes', { routes: rt, revision: routeDraftRevisions.get(rt) }, quiet);
 const uid = p => p + Date.now().toString(36) + Math.floor(Math.random() * 99);
-const xopts = (cur, skip, none) => (none ? `<option value=""${cur ? '' : ' selected'}>нет</option>` : '') + S.routes.exits.concat(S.routes.configuration?.global ? [{id:'global',name:'Глобальная политика'}] : []).filter(e => e.id !== skip).map(e => `<option value="${e.id}"${e.id === cur ? ' selected' : ''}>${esc(e.name)}</option>`).join('');
+const xopts = (cur, skip, none) => (none ? `<option value=""${cur ? '' : ' selected'}>нет</option>` : '') + S.routes.exits.concat(S.routes.configuration?.global ? [{id:'global',name:'Глобальная политика'}] : []).filter(e => e.id !== skip).map(e => `<option value="${e.id}"${e.id === cur ? ' selected' : ''}>${esc(e.name + (featureState(e.id) ? ' · ' + featureState(e.id) : ''))}</option>`).join('');
 function ruleList() {
   const P = S.routes.profiles.find(p => p.id === SELP) || S.routes.profiles[0], c = S.routes.clients.find(x => x.ip === SELC && x.profile === P.id);
   const personal = orderedRules(c?.overrides || []).map((r,i) => ({r,sc:'o',i}));
@@ -698,7 +772,11 @@ const stateLabel = (labels, state) => labels[state] || state || '—';
 const experienceStates = {unavailable:'Недоступен',unmeasured:'Без замера','no-reply':'Нет ответа',degraded:'Деградация',responding:'Отвечает'};
 const standbyStates = {hot:'Готов',warm:'Подготовка',cold:'Холодный резерв',disabled:'Отключён',unavailable:'Недоступен'};
 const routeEventStates = {committed:'Применено',aborted:'Выполнен откат',recovered:'Восстановлено после сбоя',recovery_failed:'Ошибка восстановления'};
-function exitLabel(id) { return S.routes.exits?.find(exit => exit.id === id)?.name || id; }
+function exitLabel(id) {
+  const name = S.routes.exits?.find(exit => exit.id === id)?.name || id;
+  const unavailable = featureState(id);
+  return unavailable ? name + ' · ' + unavailable : name;
+}
 
 function pExperience() {
   const view = S.experience || {};
@@ -747,9 +825,9 @@ function pRecovery() {
 function pSettings() {
   const modules = [M('inet'), M('dns')].filter(m => m?.fields?.length);
   const fields = modules.map(m => `<section id="settings-${esc(m.id)}">${fieldsHtml(m, 'settings-' + m.id, m.name)}</section>`).join('');
-  const serviceLinks = S.modules.filter(m => m.role === 'system' && m.page).map(m => `<a href="#${esc(m.id)}">${esc(m.name)}</a>`).join('');
+  const serviceLinks = S.modules.filter(m => m.role === 'system' && m.page && m.id !== 'remote').map(m => moduleLink(m.id,m.name)).join('');
   if (!setHtml(fields + `<div class="card"><div class="sec">Другие настройки</div><div class="row">
-    <a href="#setup">Первичная настройка</a><a href="#gateway">Интерфейсы и Netplan</a><a href="#routes">Правила и глобальная политика</a><a href="#remote-api">Доступ к внешнему API</a>${serviceLinks}</div></div>`)) return;
+    <a href="#setup">Первичная настройка</a><a href="#gateway">Интерфейсы и Netplan</a><a href="#routes">Правила и глобальная политика</a><a href="#remote-api">Доступ к внешнему API${featureVisible('remote-api') ? '' : ' · выключен'}</a>${serviceLinks}</div></div>`)) return;
   modules.forEach(m => bindModule(m, $('settings-' + m.id), 'settings-' + m.id));
 }
 
@@ -805,7 +883,8 @@ function pAddIngress() {
   if (!setHtml(`<div class="card"><form id="add-ingress-form">
     <div class="field"><label for="ingress-kind">Тип входа</label><select id="ingress-kind" name="kind">
       <option value="device">Устройство</option><option value="network">Локальная сеть</option>
-      <option value="wireguard-server">WireGuard Server</option><option value="amneziawg-server">AmneziaWG Server</option>
+      ${featureVisible('wg') ? '<option value="wireguard-server">WireGuard Server</option>' : ''}
+      ${featureVisible('awg-server') ? '<option value="amneziawg-server">AmneziaWG Server</option>' : ''}
     </select></div>
     <div class="field" id="ingress-local-interface"><label for="ingress-iface">Интерфейс</label>
       <select id="ingress-iface" name="localInterface" required><option value="">Выберите интерфейс</option>${options}</select>
@@ -860,7 +939,7 @@ function egressTable(exits, title, checked = false) {
   const compatibility = {compatible:'Совместим',incompatible:'Несовместим',unknown:'Не определён'};
   return blockHtml({title, empty:'Выходы этого типа пока не настроены.',
     cols:['Выход','Интерфейс','Состояние','Транспорт IPv4','IPv6','Компоненты',...(checked ? ['Совместимость'] : [])],
-    rows:exits.map(e => [e.name,e.interface || '—',e.state,(e.capabilities?.transports || []).join(', ').toUpperCase() || '—',
+    rows:exits.map(e => [e.name,e.interface || '—',featureState(e.id) || e.state,(e.capabilities?.transports || []).join(', ').toUpperCase() || '—',
       e.capabilities?.ipv6 === 'blocked' ? 'Блокируется' : e.capabilities?.ipv6 || '—',(e.provider?.dependencies || []).join(', ') || '—',
       ...(checked ? [[stateLabel(compatibility,e.compatibility?.state),...(e.compatibility?.issues || [])].join(' · ')] : [])])});
 }
@@ -905,9 +984,15 @@ function pEgress() {
 }
 
 function pAddEgress() {
+  const choices = [
+    ['wg-client','vpn.extraWireGuard'], ['awg','vpn.extraAmneziaWG'], ['','vpn.externalTUN'], ['','vpn.externalXFRM'],
+    ['openvpn','vpn.externalOpenVPN'], ['openconnect','vpn.externalOpenConnect'], ['','vpn.externalVTI'], ['olc','vpn.olcRTC']
+  ];
+  const links = [['awg','Профили AmneziaWG Client'],['meduza','MeduzaVPN'],['olc','olcRTC']]
+    .filter(([id]) => featureVisible(id)).map(([id,title]) => moduleLink(id,title)).join('');
   renderInetFields('<div class="card"><p>Укажите имена настроенных интерфейсов. Списки дополнительных выходов применяются после перезапуска VpnGuard.</p>' +
-    '<div class="row"><a href="#awg">Профили AmneziaWG Client</a><a href="#meduza">MeduzaVPN</a><a href="#olc">olcRTC</a></div></div>',
-    ['vpn.extraWireGuard','vpn.extraAmneziaWG','vpn.externalTUN','vpn.externalXFRM','vpn.externalOpenVPN','vpn.externalOpenConnect','vpn.externalVTI','vpn.olcRTC']);
+    (links ? '<div class="row">' + links + '</div>' : '') + '</div>',
+    choices.filter(([id]) => !id || featureVisible(id)).map(([, key]) => key));
 }
 
 const globalModes = {adaptive:'Адаптивный приоритет',priority:'Строгий приоритет',latency:'Минимальная задержка',
@@ -976,7 +1061,7 @@ function pProblemTraffic() {
     blockHtml({title:'Недавние проверки HTTPS', empty:'Нет свежих результатов диагностики HTTPS.',
     cols:['Выход','Результат','Область','Код HTTP','Время'], rows:(S.pathDiagnostics || []).map(r =>
       [exitLabel(r.exit),r.cause,r.scope,r.httpStatus || '—',displayDate(r.observedAt * 1000)])}) +
-    '<div class="card row"><a href="#flows">Потоки и приложения</a><a href="#diag">Диагностика</a></div>',
+    '<div class="card row">' + moduleLink('flows','Потоки и приложения') + '<a href="#diag">Диагностика</a></div>',
     ['net.diagnoseHTTPS','vpn.probeUrl']);
   if ($('app-recovery-search')) $('app-recovery-search').onsubmit = async ev => {
     ev.preventDefault();
@@ -991,7 +1076,7 @@ function pProblemTraffic() {
     const draft = RT(R);
     modal(`<form id="application-policies"><label for="application-json">Прикладные политики JSON</label>
       <textarea id="application-json" rows="12" spellcheck="false" required>${esc(JSON.stringify(draft.applications || {}, null, 2))}</textarea>
-      <p>Укажите ID и <code>url</code>. Пустое поле <code>ipv4</code> включает адреса из DNS-ответов клиентам. Поле <code>transport</code> принимает <code>https</code>, <code>quic</code>, <code>dns-udp</code>, <code>udp-echo</code> или <code>source-a2s</code>. В правилах используйте отдельное условие <code>app:ID</code>.</p>
+      <p>Укажите ID и <code>url</code>. Пустое поле <code>ipv4</code> включает адреса из DNS-ответов клиентам. Поле <code>transport</code> принимает <code>https</code>, <code>quic</code>, <code>dns-udp</code>, <code>udp-echo</code>, <code>source-a2s</code> или <code>stun</code>. В правилах используйте отдельное условие <code>app:ID</code>.</p>
       <button class="p" type="submit">Сохранить</button></form>`);
     $('application-policies').onsubmit = async ev => {
       ev.preventDefault();
@@ -1116,7 +1201,8 @@ function pClients() {
 
 const ingressKinds = {lan:'LAN Gateway',transit:'Транзитная сеть','wireguard-server':'WireGuard Server','amneziawg-server':'AmneziaWG Server'};
 function ingressTable(rows) {
-  const usage = S.networkTelemetry?.countersCurrent ? S.networkTelemetry.counters?.ingress || {} : {};
+  const counterView = S.networkTelemetry?.counters;
+  const usage = S.networkTelemetry?.countersCurrent && !counterView?.error ? counterView?.ingress || {} : {};
   const bytes = (kind, iface) => usage[kind + '.' + iface]?.bytes?.toLocaleString('ru-RU') ?? '—';
   return rows.length ? `<div class="card"><table><tr><th>Сервис</th><th>Интерфейс</th><th>Разрешённые сети</th><th>От клиентов, байт</th><th>К клиентам, байт</th><th>Служба</th></tr>
     ${rows.map(r => `<tr><td>${esc(ingressKinds[r.kind] || r.kind)}</td><td>${esc(r.interface)}</td><td>${esc((r.sources || []).join(', '))}</td>
@@ -1130,7 +1216,7 @@ function pIngress() {
   const rows = (S.gateway?.ingress || []).filter(r => PAGE === 'ingress' || (PAGE === 'lan' ? ['lan','transit'].includes(r.kind) : r.kind === 'amneziawg-server'));
   const services = PAGE === 'ingress' ? S.modules.filter(m => m.role === 'ingress' && m.page && m.id !== 'wg') : [];
   if (setHtml(ingressTable(rows) + '<div class="card row"><a href="#add-ingress">Добавить сервис</a><a href="#gateway">Сетевые интерфейсы</a>' +
-    services.map(m => `<a href="#${esc(m.id)}">${esc(m.name)}</a>`).join('') + '</div>')) bindIngress();
+    services.map(m => moduleLink(m.id,m.name)).join('') + '</div>')) bindIngress();
 }
 function bindIngress() {
   $('page').querySelectorAll('[data-ingress]').forEach(button => { button.onclick = async () => {
@@ -1743,7 +1829,7 @@ async function pLogs() {
 let watching = false;
 async function refreshWatch() {
   const box = $('flow-watch'), button = $('flow-watch-enable');
-  box.hidden = !['home','zapret','flows'].includes(PAGE);
+  box.hidden = PAGE !== 'strategies' || !featureVisible('zapret');
   if (document.hidden || box.hidden || watching) return;
   watching = true;
   try {

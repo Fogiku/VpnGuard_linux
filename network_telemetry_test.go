@@ -253,3 +253,27 @@ func TestZapretHistoryOnTableReplacement(t *testing.T) {
 	check(restored, 25, 1004, 8)
 	check(restored, 55, 1800, -1)
 }
+
+func TestIngressCounterParsingWithOtherSets(t *testing.T) {
+	const document = `{"nftables":[
+		{"set":{"family":"inet","table":"vpnguard","name":"c_daily","elem":["192.168.8.12"]}},
+		{"set":{"family":"inet","table":"vpnguard","name":"observed_lan_upload","elem":[
+			{"elem":{"val":"192.168.8.12","expires":10000,"counter":{"packets":1,"bytes":840}}}]}},
+		{"element":{"family":"inet","table":"vpnguard","name":"observed_lan_download","elem":[
+			{"elem":{"val":"192.168.8.12","counter":{"packets":2,"bytes":1200}}}]}},
+		{"rule":{"family":"inet","table":"vpnguard","chain":"ingress_usage","comment":"upload.wg_server",
+			"expr":[{"counter":{"packets":1,"bytes":620}}]}}
+	]}`
+	totals := make(map[string]packetTotals)
+	rows := make(map[string]ingressClientTraffic)
+	_, _, err := parsePolicyCounters(document, nil, &zapretTraffic{}, totals, rows)
+	row := rows["192.168.8.12"]
+	if err != nil || row.Upload == nil || row.Download == nil ||
+		row.Upload.Bytes != 840 || row.Download.Bytes != 1200 || totals["upload.wg_server"].Bytes != 620 {
+		t.Fatalf("unexpected inbound counters: %v %v %v", err, totals, row)
+	}
+	if script := ingressAccountingRules(nil, "wg_server"); !strings.Contains(script, "upload.wg_server") ||
+		strings.Contains(script, ingressUploadSet) {
+		t.Fatal("WG-only listener should have interface counters without allocating LAN sets")
+	}
+}

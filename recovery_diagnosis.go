@@ -69,7 +69,7 @@ func diagnoseRecoveryApplication(row applicationObservation, observed map[string
 		return "tls-timeout"
 	case row.Cause == "tcp-reset":
 		return "tcp-reset-on-path"
-	case (row.Transport == "udp-echo" || row.Transport == "source-a2s") && (row.Cause == "connect" || row.Cause == "timeout"):
+	case (row.Transport == "udp-echo" || row.Transport == "source-a2s" || row.Transport == "stun") && (row.Cause == "connect" || row.Cause == "timeout"):
 		return "udp-path-selective"
 	case row.Cause == "timeout" || row.Cause == "response-timeout":
 		return "application-timeout"

@@ -73,6 +73,7 @@ type zapret2 struct {
 	startErr           string
 	installedArgs      string
 	appProfiles        []zapretApplicationProfile
+	lastScopedReload   time.Time
 	queuePressureUntil time.Time
 	queueDropTotal     uint64
 	queueSampled       bool
