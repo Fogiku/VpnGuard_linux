@@ -33,6 +33,7 @@ func main() {
 	imp := flag.String("import", "", "перенести WG-Server из Windows-версии и выйти")
 	writeWg := flag.Bool("write-wg-config", false, "вместе с --import записать /etc/wireguard; службы не запускать")
 	version := flag.Bool("version", false, "показать версию и выйти")
+	panelPassword := flag.Bool("panel-password", false, "показать пароль веб-панели в терминале администратора и выйти")
 	networkCheck := flag.Bool("check-network-settings", false, "проверить сетевые настройки без запуска служб")
 	ingressGuard := flag.Bool("ingress-guard", false, "загрузить ранний сетевой guard для доверенных входов LAN")
 	netplanRollback := flag.String("netplan-rollback", "", "восстановить пробу Netplan из независимого таймера")
@@ -101,6 +102,23 @@ func main() {
 	}
 	if *listen != "" {
 		addr = *listen
+	}
+	if *panelPassword {
+		if Sim || os.Geteuid() != 0 {
+			fmt.Fprintln(os.Stderr, "пароль панели доступен администратору шлюза через sudo")
+			os.Exit(1)
+		}
+		if err := loadCfg(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		password := cfg("web.token", "")
+		if password == "" {
+			fmt.Fprintln(os.Stderr, "пароль ещё не создан. Проверьте установку и запуск VpnGuard")
+			os.Exit(1)
+		}
+		fmt.Println(password)
+		return
 	}
 	if err := os.MkdirAll(DataDir, 0o700); err != nil {
 		fmt.Println("не удалось создать папку данных:", err)

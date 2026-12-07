@@ -6,6 +6,7 @@ Wants=network-online.target
 
 [Service]
 EnvironmentFile=-/etc/vpnguard/web.env
+Environment=VPNGUARD_LOCAL_AUTH=required
 ExecStart=/usr/local/bin/vpnguard --listen 127.0.0.1:8765
 Restart=always
 RestartSec=5

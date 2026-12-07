@@ -145,3 +145,51 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/vpnguard-navigation" .
           "$RUNNER_TEMP/browser-probe/bin/python" deploy/replay_panel_navigation.py "$RUNNER_TEMP/vpnguard-navigation"
+  ubuntu-install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install a fresh gateway and reopen the first-run panel
+        shell: bash
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/vpnguard-bootstrap" .
+          flags=()
+          if [[ "${{ matrix.os }}" == ubuntu-26.04 ]]; then
+            openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -out "$RUNNER_TEMP/panel.crt" -keyout "$RUNNER_TEMP/panel.key"
+            flags=(--https 127.0.0.1:8767 --tls-cert "$RUNNER_TEMP/panel.crt" --tls-key "$RUNNER_TEMP/panel.key")
+          fi
+          sudo sh deploy/install.sh --binary "$RUNNER_TEMP/vpnguard-bootstrap" "${flags[@]}"
+          sudo systemctl is-active --quiet vpnguard.service wg-quick@wg_server.service
+          test "$(ss -H -ltn 'sport = :8765' | awk '{print $4}')" = 127.0.0.1:8765
+          if /usr/local/bin/vpnguard --panel-password >/dev/null 2>&1; then
+            exit 1
+          fi
+          before=$(sudo /usr/local/bin/vpnguard --panel-password)
+          test "${#before}" -ge 32
+          sudo systemctl restart vpnguard.service
+          sudo sh deploy/install.sh --binary "$RUNNER_TEMP/vpnguard-bootstrap" "${flags[@]}"
+          test "$before" = "$(sudo /usr/local/bin/vpnguard --panel-password)"
+          if [[ "${{ matrix.os }}" == ubuntu-26.04 ]]; then
+            test "$(curl --silent --cacert "$RUNNER_TEMP/panel.crt" --output /dev/null --write-out '%{http_code}' 'https://127.0.0.1:8767/api/state?page=setup')" = 401
+          fi
+          sudo python3 - <<'PY'
+          import json, urllib.request
+          from pathlib import Path
+          config = json.loads(Path('/var/lib/vpnguard/config.json').read_text())
+          req = urllib.request.Request('http://127.0.0.1:8765/api/state?page=setup', headers={'X-VG-Token': config['web.token']})
+          with urllib.request.urlopen(req, timeout=5) as response:
+              state = json.load(response)['result']
+          assert state['setupPending'] and state['setup']['installation']['state'] == 'ready'
+          assert config['web.token'] not in json.dumps(state)
+          PY
+      - name: Report gateway startup failures
+        if: failure()
+        run: sudo journalctl -u vpnguard.service -u wg-quick@wg_server.service -n 40 --no-pager

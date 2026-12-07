@@ -94,6 +94,9 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		var fields []Field
 		var tables []Table
 		visible := hasPage(m)
+		if page == "setup" && (m.ID() == "inet" || m.ID() == "wg") {
+			fields = m.Fields()
+		}
 		if m.ID() == "inet" && slices.Contains([]string{"settings", "local-networks", "add-egress", "wg-client", "olc", "external-tun", "awg", "adaptive", "problem-traffic"}, page) ||
 			page == "settings" && m.ID() == "dns" {
 			fields = m.Fields()
@@ -266,6 +269,16 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	}
 	if page == "modules" {
 		out["lifecycle"] = lifecycleOverview()
+	}
+	if page == "setup" || page == "home" {
+		receipt, installed := readBootstrapReceipt()
+		complete := cfgBool("setup.completed", false)
+		out["setupPending"] = installed && !complete
+		if page == "setup" {
+			host, _ := os.Hostname()
+			out["setup"] = map[string]any{"complete": complete, "installation": receipt, "hostname": host,
+				"wan": wanIface(), "wgInterface": wgMod.iface(), "components": setupComponents(receipt)}
+		}
 	}
 	if page == "experience" {
 		out["experience"] = map[string]any{"exits": egressExperienceView(), "strategies": strategyExperienceView()}
@@ -548,6 +561,9 @@ func webHandler(addr string) http.Handler {
 		return map[string]any{"schemaVersion": 1, "providers": egressExperienceView()}, nil
 	})
 	api("dependencies", false, func(map[string]json.RawMessage) (any, error) { return readDependencyReport() })
+	api("setup/complete", true, func(map[string]json.RawMessage) (any, error) {
+		return "Первичная настройка отмечена как завершённая", setCfg("setup.completed", "true")
+	})
 	api("dependencies/overview", false, func(map[string]json.RawMessage) (any, error) {
 		inventory, err := readDependencyReport()
 		if err != nil {

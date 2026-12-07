@@ -32,7 +32,7 @@ async function post(path, body, quiet, signal) {
 }
 function login() {
   if (MODAL) return;
-  modal(`<div class="sec">Вход</div><form id="lf"><div class="field"><label for="lt">Пароль веб-интерфейса (web.token)</label><input type="password" id="lt"></div><div class="row" style="margin-top:12px"><button class="p" type="submit">Войти</button><span class="err" id="le"></span></div></form>`);
+  modal(`<div class="sec">Вход</div><form id="lf"><div class="field"><label for="lt">Пароль веб-интерфейса (web.token)</label><input type="password" id="lt" autocomplete="current-password"></div><div class="row" style="margin-top:12px"><button class="p" type="submit">Войти</button><span class="err" id="le"></span></div></form><p class="sub">Получить пароль на шлюзе <code>sudo vpnguard --panel-password</code></p>`);
   $('lf').onsubmit = async ev => {
     ev.preventDefault();
     const r = await fetch('/api/login', { method: 'POST', body: new URLSearchParams({ token: $('lt').value }) });
@@ -433,13 +433,13 @@ window.addEventListener('hashchange', () => { PAGE = location.hash.slice(1) || '
 function render() {
   if (!S) return;
   const provider = S.routes.exits.find(e => e.id === PAGE);
-  $('title').textContent = NAV_NAMES.get(PAGE) || M(PAGE)?.name || provider?.name || 'Главная';
+  $('title').textContent = (PAGE === 'setup' ? 'Первичная настройка' : NAV_NAMES.get(PAGE)) || M(PAGE)?.name || provider?.name || 'Главная';
   const fn = {home: pHome, gateway: pGateway, clients: pClients, 'local-networks': pLocalNetworks,
     ingress: pIngress, lan: pIngress, 'awg-server': pIngress, 'add-ingress': pAddIngress,
     egress: pEgress, direct: pEgress, 'wg-client': pEgress, olc: pEgress, 'external-tun': pEgress, 'add-egress': pAddEgress,
     global: pGlobal, routes: pRoutes, 'problem-traffic': pProblemTraffic, adaptive: pAdaptive,
     strategies: pStrategies, experience: pExperience, recovery: pRecovery, ai: pAIJournal, modules: pModuleLifecycle, mon: pMon, diag: pDiag, logs: pLogs,
-    updates: pUpdates, settings: pSettings, 'remote-api': pExternalAPI }[PAGE] || (M(PAGE) ? pModule : provider ? () => setHtml(egressTable([provider], 'Состояние выхода')) : pHome);
+    updates: pUpdates, settings: pSettings, setup: pSetup, 'remote-api': pExternalAPI }[PAGE] || (M(PAGE) ? pModule : provider ? () => setHtml(egressTable([provider], 'Состояние выхода')) : pHome);
   fn();
 }
 const hero = (lvl, title, text, extra) => `<div class="card hero st${lvl}"><div class="hero"><div><div class="big st${lvl}"><span class="dot ${lvl >= 0 ? 'l' + lvl : ''}"></span>${esc(title)}</div><div class="sub" style="margin-top:6px">${esc(text || '')}</div></div>${extra || ''}</div></div>`;
@@ -459,6 +459,7 @@ function pHome() {
   const cl = S.routes.clients, on = cl.filter(c => c.on).length, inet = M('inet');
   const prov = inet ? `<div class="card row"><span class="dot l${inet.status.level}"></span><b>Провайдер: ${esc(inet.status.state)}</b>${inet.status.kv.map(k => `<span class="sub">${esc(k[0])}: ${esc(k[1])}</span>`).join('')}${inet.status.why ? `<span class="sub">${esc(inet.status.why)}</span>` : ''}<a href="#diag" class="sub" style="margin-left:auto">проверки системы →</a></div>` : '';
   setHtml(hero(S.hero.level, S.hero.title, S.hero.text || `Клиентов на связи: ${on} из ${cl.length} · профилей: ${S.routes.profiles.length}`) + prov +
+    (S.setupPending ? '<div class="card row"><a href="#setup">Первичная настройка</a><span>Проверьте адрес шлюза, WireGuard и установленные модули.</span></div>' : '') +
     `<div class="grid">${S.modules.filter(m => m.id !== 'inet' && !m.aux).map(m => `<div class="tile" onclick="location.hash='${m.page ? m.id : 'routes'}'" tabindex="0"><div class="t"><span class="dot ${m.status.level >= 0 ? 'l' + m.status.level : ''}"></span>${esc(m.name)}</div><div class="s">${esc(m.status.busy ? '⟳ ' + m.status.busy : m.status.state)}</div><div class="d">${esc(m.status.why || (m.metrics.rx != null ? (m.id === 'meduza' ? 'Из туннеля · ' : m.id === 'wg' ? 'К клиентам · ' : '↓ ') + rate(m.metrics.rx) : ['meduza','wg'].includes(m.id) ? 'Нет замера скорости' : ""))}</div></div>`).join('')}</div>
     <div class="sec">Клиенты WG-Server</div><div class="card"><p class="sub">${esc(trafficWindowLabel())}</p><table><tr><th>Клиент</th><th>Адрес</th><th>Профиль</th><th>Состояние</th><th>К клиенту по WG</th></tr>
     ${cl.map(c => `<tr><td>${esc(c.name)}</td><td>${c.ip}</td><td>${esc((S.routes.profiles.find(p => p.id === c.profile) || {}).name)}${c.overrides.length ? ' + свои правила: ' + c.overrides.length : ''}</td><td class="${c.on ? 'c0' : 'c-1'}">${c.off ? 'отключён' : c.on ? 'на связи' : esc(c.seen)}</td><td>${c.tx != null ? rate(c.tx) : '—'}</td></tr>`).join('')}</table></div>
@@ -744,8 +745,37 @@ function pSettings() {
   const fields = modules.map(m => `<section id="settings-${esc(m.id)}">${fieldsHtml(m, 'settings-' + m.id, m.name)}</section>`).join('');
   const serviceLinks = S.modules.filter(m => m.role === 'system' && m.page).map(m => `<a href="#${esc(m.id)}">${esc(m.name)}</a>`).join('');
   if (!setHtml(fields + `<div class="card"><div class="sec">Другие настройки</div><div class="row">
-    <a href="#gateway">Интерфейсы и Netplan</a><a href="#routes">Правила и глобальная политика</a><a href="#remote-api">Доступ к внешнему API</a>${serviceLinks}</div></div>`)) return;
+    <a href="#setup">Первичная настройка</a><a href="#gateway">Интерфейсы и Netplan</a><a href="#routes">Правила и глобальная политика</a><a href="#remote-api">Доступ к внешнему API</a>${serviceLinks}</div></div>`)) return;
   modules.forEach(m => bindModule(m, $('settings-' + m.id), 'settings-' + m.id));
+}
+
+function pSetup() {
+  const setup = S.setup;
+  if (!setup) return;
+  const installation = setup.installation || {};
+  const inet = M('inet'), wg = M('wg');
+  const network = {...inet, fields:(inet?.fields || []).filter(f => f.key === 'net.wan')};
+  const tunnel = {...wg, fields:(wg?.fields || []).filter(f => ['wg.endpoint','wg.port','wg.subnet','wg.dns'].includes(f.key))};
+  const results = {failed:'Ошибка установки','configuration-required':'Требуется настройка'};
+  const metadata = `<div class="card"><table class="kv"><tr><td>Узел</td><td>${esc(setup.hostname)}</td></tr>
+    <tr><td>Система</td><td>${installation.ubuntu ? 'Ubuntu ' + esc(installation.ubuntu) + ' LTS · ' + esc(installation.arch) : 'Linux'}</td></tr>
+    <tr><td>Версия VpnGuard</td><td>${esc(S.version)}</td></tr><tr><td>Эта панель</td><td><code>${esc(location.origin)}</code></td></tr>
+    <tr><td>Интерфейс WAN</td><td>${esc(setup.wan || '—')}</td></tr><tr><td>WireGuard Server</td><td>${esc(setup.wgInterface)} · ${esc(wg?.status.state || 'ожидается')}</td></tr></table></div>`;
+  const installer = `<div class="sec">Модули</div><div class="card"><table><tr><th>Компонент</th><th>Состояние</th><th>Настройка</th></tr>
+    ${(setup.components || []).map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.detected ? 'Обнаружен' : results[c.bootstrap?.state] || 'Ожидает установки')}
+      ${c.bootstrap?.message ? `<div class="sub">${esc(c.bootstrap.message)}</div>` : ''}</td><td><a href="#${esc(c.page)}">Открыть</a></td></tr>`).join('')}</table>
+    <div class="row"><a href="#modules">Включить модуль</a><a href="#updates">Проверить компоненты и версии</a></div></div>`;
+  if (!setHtml(metadata + `<section id="setup-network">${fieldsHtml(network, 'setup-wan', 'Подключение к провайдеру')}
+    <div class="card row"><a href="#gateway">Посмотреть адреса интерфейсов</a><a href="#local-networks">Настроить локальные сети</a></div></section>
+    <section id="setup-wireguard">${fieldsHtml(tunnel, 'setup-wg', 'WireGuard')}
+    <div class="card"><p>Укажите адрес, доступный устройствам снаружи. Если сервер за маршрутизатором, пробросьте UDP-порт на сервер. Затем добавьте клиента и скачайте профиль.</p>
+      <a href="#wg">Управление клиентами WireGuard</a></div></section>` + installer +
+    `<div class="sec">Проверка шлюза</div><div class="card"><p>Выберите выход и резерв для новых подключений, затем откройте диагностику и проверьте соединение клиента.</p>
+    <div class="row"><a href="#routes">Правила маршрутизации</a><a href="#dns">DNS</a><a href="#diag">Диагностика</a>
+    ${setup.complete ? '<span role="status">Первичная настройка завершена</span>' : '<button id="setup-complete" type="button">Завершить первичную настройку</button>'}</div></div>`)) return;
+  bindModule(network, $('setup-network'), 'setup-wan');
+  bindModule(tunnel, $('setup-wireguard'), 'setup-wg');
+  if ($('setup-complete')) $('setup-complete').onclick = () => post('setup/complete');
 }
 
 function renderInetFields(content, keys, title = 'Настройки') {

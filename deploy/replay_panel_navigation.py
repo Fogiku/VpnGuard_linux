@@ -38,6 +38,10 @@ def replay(binary, executable):
         root = Path(directory)
         token = "navigation-test-panel-token"
         (root / "config.json").write_text(json.dumps({"web.token": token, "zapret.enabled": "false", "net.wan": "eth0"}))
+        (root / "bootstrap.json").write_text(json.dumps({
+            "version": "1.9.137", "ubuntu": "24.04", "arch": "amd64", "state": "ready",
+            "modules": {"ndpi": {"state": "failed", "message": "Пакет недоступен в текущих репозиториях"}},
+        }))
         (root / "zapret-experience.json").write_text(json.dumps({
             "Key": "fixture",
             "Trials": [{"Steps": "fixture-strategy", "Test": "https", "Passed": 1, "Total": 2}],
@@ -71,6 +75,30 @@ def replay(binary, executable):
                     page.goto(url)
                     nav = page.locator("#navitems")
                     expect(nav.locator("a").first).to_have_text("Главная")
+                    initial = page.locator("#page").get_by_role("link", name="Первичная настройка", exact=True)
+                    expect(initial).to_be_visible()
+                    anonymous_setup = browser.new_context()
+                    assert anonymous_setup.request.get(f"{url}/api/state?page=setup").status == 401
+                    assert anonymous_setup.request.post(f"{url}/api/setup/complete", headers={"X-VG": "1"}).status == 401
+                    anonymous_setup.close()
+                    initial.click()
+                    expect(page.locator("#title")).to_have_text("Первичная настройка")
+                    setup_content = page.locator("#page")
+                    expect(setup_content.get_by_text("Ubuntu 24.04 LTS · amd64", exact=True)).to_be_visible()
+                    expect(setup_content.get_by_text("Пакет недоступен в текущих репозиториях", exact=True)).to_be_visible()
+                    endpoint = setup_content.get_by_label("Внешний адрес", exact=True)
+                    endpoint.fill("vpn.example:51820")
+                    with page.expect_response(lambda response: response.url.endswith("/api/set")) as change:
+                        endpoint.press("Tab")
+                    assert change.value.json()["ok"]
+                    assert json.loads((root / "config.json").read_text())["wg.endpoint"] == "vpn.example:51820"
+                    setup_content.get_by_role("button", name="Завершить первичную настройку").click()
+                    expect(setup_content.get_by_text("Первичная настройка завершена", exact=True)).to_be_visible()
+                    nav.get_by_role("link", name="Главная", exact=True).click()
+                    expect(page.locator("#title")).to_have_text("Главная")
+                    expect(initial).to_have_count(0)
+                    state = context.request.get(f"{url}/api/state?page=setup").json()["result"]
+                    assert state["setup"]["complete"] and token not in json.dumps(state)
                     assert nav.locator(".n3").all_text_contents() == list(GROUPS)
                     for group, names in GROUPS.items():
                         heading = nav.get_by_text(group, exact=True)
