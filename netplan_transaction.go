@@ -32,6 +32,7 @@ type netplanChange struct {
 	ID          string   `json:"id"`
 	Interface   string   `json:"interface"`
 	Phase       string   `json:"phase"`
+	Reason      string   `json:"reason,omitempty"`
 	Starts      int64    `json:"starts"`
 	Deadline    int64    `json:"deadline"`
 	Requester   string   `json:"requester"`
@@ -48,6 +49,7 @@ type netplanChangeView struct {
 	ID        string   `json:"id"`
 	Interface string   `json:"interface"`
 	State     string   `json:"state"`
+	Reason    string   `json:"reason,omitempty"`
 	Starts    int64    `json:"starts"`
 	Deadline  int64    `json:"deadline"`
 	OldIPv4   []string `json:"oldIPv4,omitempty"`
@@ -100,7 +102,7 @@ func gatewayBootID() (string, error) {
 }
 
 func (j netplanChange) view(requester string) netplanChangeView {
-	return netplanChangeView{j.ID, j.Interface, j.Phase, j.Starts, j.Deadline,
+	return netplanChangeView{j.ID, j.Interface, j.Phase, j.Reason, j.Starts, j.Deadline,
 		j.OldIPv4, j.NewIPv4, j.Requester == requester && requester != "" && j.Phase == "trial"}
 }
 
@@ -199,7 +201,7 @@ func finishNetplanChange(j netplanChange, phase string) error {
 	if err := syncRouteDirectory(); err != nil {
 		return err
 	}
-	Log("INFO", "Netplan %s — %s", j.Interface, phase)
+	Log("INFO", "Netplan %s — %s (%s)", j.Interface, phase, j.Reason)
 	return nil
 }
 
@@ -240,6 +242,7 @@ func (b netplanBackend) recover(j netplanChange, boot string) error {
 		if err = b.removeTrial(j); err != nil {
 			return err
 		}
+		j.Reason = "подтверждено администратором"
 		return finishNetplanChange(j, "confirmed")
 	}
 	if err = b.removeTrial(j); err != nil {
@@ -275,6 +278,11 @@ func runNetplanRecovery(id string, bootOnly bool) error {
 	}
 	if bootOnly && j.Boot == boot || !bootOnly && j.ID != id {
 		return nil
+	}
+	if boot != j.Boot {
+		j.Reason = "перезагрузка во время пробы"
+	} else {
+		j.Reason = "истёк срок подтверждения"
 	}
 	return systemNetplan.recover(j, boot)
 }
@@ -411,17 +419,19 @@ func (b netplanBackend) startLocked(p InterfacePlan, plan []byte, requester stri
 	if err = persistNetplanChange(j); err != nil {
 		return zero, err
 	}
+	if digest, err := b.sourceDigest(""); err != nil || digest != j.Source {
+		j.Reason = "исходные файлы изменились до применения"
+		return zero, errors.Join(err, errors.New("иерархия Netplan изменилась во время предпроверки"), b.recover(j, j.Boot))
+	}
 	j.Phase = "applying"
 	if err = persistNetplanChange(j); err != nil {
 		return zero, err
-	}
-	if digest, err := b.sourceDigest(""); err != nil || digest != j.Source {
-		return zero, errors.Join(err, errors.New("иерархия Netplan изменилась во время предпроверки"), b.recover(j, j.Boot))
 	}
 	if err = saveNetplanSource(b.trial(j), plan); err == nil {
 		err = netplanRun(35*time.Second, "apply")
 	}
 	if err != nil {
+		j.Reason = "ошибка применения"
 		return zero, errors.Join(err, b.recover(j, j.Boot))
 	}
 	j.Phase, j.NewIPv4 = "trial", ipv4InterfaceAddresses(p.Interface)
@@ -452,6 +462,7 @@ func settleNetplanChange(id, requester string, confirm bool) error {
 		return err
 	}
 	if !confirm || boot != j.Boot {
+		j.Reason = "отменено администратором"
 		return b.recover(j, boot)
 	}
 	if !netplanChangesEnabled() || time.Now().Unix() >= j.Deadline-3 {
@@ -484,6 +495,7 @@ func (b netplanBackend) confirmLocked(j netplanChange) error {
 		}
 	}
 	j.Phase = "committing"
+	j.Reason = "подтверждено администратором"
 	if err = persistNetplanChange(j); err != nil {
 		return err
 	}

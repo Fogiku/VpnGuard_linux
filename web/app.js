@@ -646,7 +646,7 @@ function pGateway() {
   const bytes = (kind, iface) => usage[kind + '.' + iface]?.bytes?.toLocaleString() ?? '—';
   const content = `<div class="sec">Физические и виртуальные интерфейсы</div><div class="card"><button type="button" id="network-preview">Предпросмотр Netplan</button>
     ${change ? `<div class="note"><b>${esc(phase[change.state] || change.state)} · ${esc(change.interface)}</b>
-      <p>Прежний IPv4 · ${esc(change.oldIPv4?.join(', ') || '—')}<br>IPv4 пробы · ${esc(change.newIPv4?.join(', ') || '—')}</p>
+      <p>Прежний IPv4 · ${esc(change.oldIPv4?.join(', ') || '—')}<br>IPv4 пробы · ${esc(change.newIPv4?.join(', ') || '—')}${change.reason ? '<br>' + esc(change.reason) : ''}</p>
       ${change.canSettle ? `<p>Подтвердите до ${esc(new Date(change.deadline * 1000).toLocaleTimeString())} после проверки доступа к шлюзу.</p><div class="row"><button id="netplan-confirm" type="button" class="p">Подтвердить</button><button id="netplan-cancel" type="button">Откатить</button></div>` : ''}</div>` : ''}
     ${view.inventoryError ? `<p class="err">${esc(view.inventoryError)}</p>` : ''}
     ${rows.length ? `<table><tr><th>Интерфейс</th><th>Роль</th><th>Адреса</th><th>MTU</th><th>Состояние</th></tr>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.role || '—')}</td><td>${esc(r.addresses?.join(', ') || '—')}</td><td>${r.mtu}</td><td>${r.up ? 'Поднят' : 'Опущен'}</td></tr>`).join('')}</table>` : '<p>Нет данных об интерфейсах</p>'}</div>

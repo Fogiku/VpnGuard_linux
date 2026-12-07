@@ -107,6 +107,12 @@ func compareNetplanRender(p InterfacePlan, old, updated, standalone map[string][
 		return errors.New("существующая конфигурация интерфейса конфликтует с планом networkd")
 	}
 	targetStem := strings.TrimSuffix(target, ".network")
+	for _, suffix := range []string{".netdev", ".link"} {
+		path := targetStem + suffix
+		if !bytes.Equal(updated[path], standalone[path]) {
+			return fmt.Errorf("существующее определение %s конфликтует с планом", filepath.Base(path))
+		}
+	}
 	parent := netplanNetworkFile(p.Parent)
 	affected := func(path string) bool {
 		switch path {
