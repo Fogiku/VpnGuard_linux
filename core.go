@@ -148,13 +148,17 @@ func saveFile(name string, b []byte) error {
 }
 
 func savePrivateFile(p string, b []byte) error {
+	return saveFileWithMode(p, b, 0o600)
+}
+
+func saveFileWithMode(p string, b []byte, mode os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".*.tmp")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
-	if err = f.Chmod(0o600); err == nil {
+	if err = f.Chmod(mode); err == nil {
 		_, err = f.Write(b)
 	}
 	if err == nil {

@@ -224,7 +224,7 @@ func (m *zapret2) installScopedProfiles(base zStrategy, profiles []zapretApplica
 		m.checkedAt = time.Time{}
 	} else {
 		if len(lists) > 0 {
-			if err := os.MkdirAll(zapretApplicationListDir, 0o700); err != nil || updateZapretLists(nil, lists) != nil {
+			if err := os.MkdirAll(zapretApplicationListDir, 0o755); err != nil || updateZapretLists(nil, lists) != nil {
 				return false
 			}
 		}
@@ -313,10 +313,10 @@ func scopedZapretProfilesView() []map[string]any {
 func updateZapretLists(before, next map[string]string) error {
 	written := make(map[string]bool)
 	write := func(path, data string) error {
-		if err := savePrivateFile(path, []byte(data)); err != nil {
+		if err := saveFileWithMode(path, []byte(data), 0o644); err != nil {
 			for restored := range written {
 				if old, exists := before[restored]; exists {
-					if restoreErr := savePrivateFile(restored, []byte(old)); restoreErr != nil {
+					if restoreErr := saveFileWithMode(restored, []byte(old), 0o644); restoreErr != nil {
 						Log("ERROR", "Восстановление списка nfqws2: %v", restoreErr)
 					}
 				} else {

@@ -112,6 +112,10 @@ func TestHotScopedListsAndDeploymentHistory(t *testing.T) {
 		if string(data) != content || err != nil {
 			t.Fatalf("loaded %q want %q: %v", data, content, err)
 		}
+		mode, err := os.Stat(path)
+		if err != nil || mode.Mode().Perm() != 0o644 {
+			t.Fatalf("the queue worker must be able to read %s: %v %v", path, mode, err)
+		}
 	}
 	for ip := 7; ip <= 22; ip++ {
 		profile := profiles[0]

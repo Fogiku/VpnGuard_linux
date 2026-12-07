@@ -45,7 +45,7 @@ func TestZapretTrialLinux(t *testing.T) {
 	oldSys, oldSim := S, Sim
 	S, Sim = realSys{}, false
 	defer func() { S, Sim = oldSys, oldSim }()
-	baseline, stop := startFixtureQueue(t)
+	baseline, stop := startFixtureQueue(t, nil)
 	defer stop()
 	ownsQueue := func() bool { return zapretQueueOwner() == strconv.Itoa(baseline.Process.Pid) }
 	for _, p := range zapretRecoveryPresets() {
@@ -137,10 +137,10 @@ func testBoundApplicationQueueWindow(t *testing.T) {
 	t.Logf("%d of 16 marked datagrams entered NFQUEUE, all reached the receiver", queued)
 }
 
-func startFixtureQueue(t *testing.T, args ...string) (*exec.Cmd, func()) {
+func startFixtureQueue(t *testing.T, stdout io.Writer, args ...string) (*exec.Cmd, func()) {
 	t.Helper()
 	c := exec.Command("/opt/zapret2/nfq2/nfqws2", append([]string{"--qnum=200"}, args...)...)
-	c.Dir, c.Stderr = "/opt/zapret2", os.Stderr
+	c.Dir, c.Stdout, c.Stderr = "/opt/zapret2", stdout, os.Stderr
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func testNFQueueRestartAndThroughput(t *testing.T, stop func()) {
 	duringGap := connect()
 	exchange(duringGap, 3)
 	_ = duringGap.Close()
-	_, stopRestarted := startFixtureQueue(t)
+	_, stopRestarted := startFixtureQueue(t, nil)
 	defer stopRestarted()
 	restartElapsed := time.Since(restart)
 	exchange(stream, 4)
@@ -280,14 +280,26 @@ func testNFQueueLiveAddressReload(t *testing.T) {
 	}
 	defer listener.Close()
 	port := listener.LocalAddr().(*net.UDPAddr).Port
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("", "vpnguard-nfq-reload-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	path, debug := filepath.Join(dir, "addresses"), filepath.Join(dir, "nfqws2.log")
+	trace, err := os.Create(debug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer trace.Close()
 	addresses := []string{"192.0.2.5", "192.0.2.6"}
 	lists := map[string]string{path: addresses[0] + "\n"}
 	if err := updateZapretLists(nil, lists); err != nil {
 		t.Fatal(err)
 	}
-	worker, stop := startFixtureQueue(t, "--debug=@"+debug, "--filter-l3=ipv4", "--filter-udp="+strconv.Itoa(port), "--ipset="+path)
+	worker, stop := startFixtureQueue(t, trace, "--debug=1", "--filter-l3=ipv4", "--filter-udp="+strconv.Itoa(port), "--ipset="+path)
 	defer stop()
 	rules := fmt.Sprintf(`table inet vg_nfq_reload {
  chain sample { type filter hook output priority mangle; policy accept;

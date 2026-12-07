@@ -768,7 +768,7 @@ func (m *zapret2) setLocked(k, v string) error {
 		path := "/etc/vpnguard/zapret-" + strings.TrimPrefix(k, "zapret.") + ".txt"
 		var err error
 		if _, ok := S.(realSys); ok {
-			err = savePrivateFile(path, []byte(v+"\n"))
+			err = saveFileWithMode(path, []byte(v+"\n"), 0o644)
 		} else {
 			err = S.WriteFile(path, v+"\n", 0o644)
 		}
