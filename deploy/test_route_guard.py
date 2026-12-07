@@ -60,6 +60,24 @@ class RouteGuardTests(unittest.TestCase):
         self.assertEqual(json.loads((self.directory / 'config.json').read_text()), {'unrelated': 'keep'})
         self.assertFalse((self.directory / 'routes-pending.json').exists())
 
+    def test_local_enrollment_restores_guard_and_source_settings(self):
+        old = '[{"interface":"lan0","role":"lan","sources":["192.168.201.50/32"]}]'
+        current = '[{"interface":"lan0","role":"lan","sources":["192.168.201.0/24"]}]'
+        before = 'table inet vpnguard_ingress { set ready { type ifname; } }\n'
+        self.change['before'] = dict(nft='', ingress=before)
+        self.change['network'] = {'net.trustedIngress': old, 'net.wan': None}
+        (self.directory / 'config.json').write_text(json.dumps({
+            'net.trustedIngress': current, 'net.wan': 'eth0', 'unrelated': 'keep',
+        }))
+        self.write_pending()
+        with patch.object(guard, 'run', return_value='') as command:
+            guard.recover('recover', self.directory, '123')
+            nft, = [call for call in command.call_args_list if call.args == ('nft', '-f', '-')]
+            self.assertIn('delete table inet vpnguard\n', nft.kwargs['input'])
+            self.assertTrue(nft.kwargs['input'].endswith('delete table inet vpnguard_ingress\n' + before))
+        settings = json.loads((self.directory / 'config.json').read_text())
+        self.assertEqual(settings, {'net.trustedIngress': old, 'unrelated': 'keep'})
+
     def test_old_timer_does_not_touch_new_operation(self):
         with patch.object(guard, 'run') as command, patch.object(guard, 'restore_network') as restore:
             guard.recover('recover', self.directory, '122')

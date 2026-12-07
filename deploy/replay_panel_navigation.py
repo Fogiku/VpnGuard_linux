@@ -82,6 +82,7 @@ def replay(binary, executable):
                     assert anonymous_setup.request.post(f"{url}/api/setup/complete", headers={"X-VG": "1"}).status == 401
                     assert anonymous_setup.request.get(f"{url}/api/recovery/catalog").status == 401
                     assert anonymous_setup.request.post(f"{url}/api/recovery/trial", headers={"X-VG": "1"}).status == 401
+                    assert anonymous_setup.request.post(f"{url}/api/ingress/enroll", headers={"X-VG": "1"}).status == 401
                     anonymous_setup.close()
                     initial.click()
                     expect(page.locator("#title")).to_have_text("Первичная настройка")
@@ -134,11 +135,31 @@ def replay(binary, executable):
                         expect(content.locator(anchor).first).to_be_visible()
 
                     visit("Добавить сервис")
-                    content.get_by_label("Интерфейс", exact=True).fill("lan0")
-                    content.get_by_label("Разрешённые IPv4-сети").fill("192.168.201.0/24")
-                    content.get_by_role("button", name="Проверить конфигурацию входа").click()
-                    expect(content.locator("#ingress-preview")).to_contain_text("192.168.201.0/24")
-                    assert "net.trustedIngress" not in json.loads((root / "config.json").read_text())
+                    kind = content.get_by_label("Тип входа", exact=True)
+                    iface = content.get_by_label("Интерфейс", exact=True)
+                    assert kind.locator("option").all_text_contents() == [
+                        "Устройство", "Локальная сеть", "WireGuard Server", "AmneziaWG Server",
+                    ]
+                    assert iface.locator("option[value=eth0]").count() == 0
+                    iface.select_option("lan0")
+                    content.get_by_label("IPv4 устройства", exact=True).fill("192.168.201.50")
+                    content.get_by_role("button", name="Добавить", exact=True).click()
+                    expect(page.locator("#title")).to_have_text("Клиенты")
+                    client = content.get_by_role("row").filter(has_text="192.168.201.50")
+                    expect(client).to_contain_text("Обычный")
+                    assert json.loads((root / "routes.json").read_text())["clients"]["192.168.201.50"] == "p1"
+
+                    visit("Добавить сервис")
+                    kind.select_option("network")
+                    iface.select_option("lan0")
+                    content.get_by_label("IPv4-подсеть", exact=True).fill("192.168.201.0/24")
+                    content.get_by_role("button", name="Добавить", exact=True).click()
+                    expect(page.locator("#title")).to_have_text("LAN Gateway")
+                    expect(content.get_by_text("192.168.201.0/24", exact=True)).to_be_visible()
+                    settings = json.loads((root / "config.json").read_text())
+                    assert json.loads(settings["net.trustedIngress"]) == [
+                        {"interface": "lan0", "role": "lan", "sources": ["192.168.201.0/24"]},
+                    ]
 
                     visit("Обзор интернет-выходов")
                     content.get_by_role("button", name="Проверить совместимость").click()

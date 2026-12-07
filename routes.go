@@ -947,8 +947,14 @@ func RollbackFrom(requester string) error {
 		if last.PeerOwners == nil || !maps.Equal(last.PeerOwners, owners) || !snapshotMatchesPeers(last.Before, owners) {
 			return errors.New("состав клиентов WG изменился или не записан в снимке; этот откат недоступен")
 		}
-		if _, err := ensureRouteJournal(); err != nil {
+		change, err := ensureRouteJournal()
+		if err != nil {
 			return err
+		}
+		if _, restoresWAN := last.Network["net.wan"]; restoresWAN {
+			if err := saveRouteNetworkKey(change, "net.wan"); err != nil {
+				return err
+			}
 		}
 		if err := markRouteKernelChange(); err != nil {
 			return err

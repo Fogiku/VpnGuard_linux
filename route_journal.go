@@ -136,7 +136,7 @@ func ensureRouteJournal() (*routeChange, error) {
 	c.RoutesExisted = err == nil
 	c.Network = map[string]*string{}
 	cfgMu.Lock()
-	for _, key := range []string{"net.pinFlows", "net.localNetworks"} {
+	for _, key := range []string{"net.pinFlows", "net.localNetworks", ingressConfigKey} {
 		if value, ok := cfgMap[key]; ok {
 			copy := value
 			c.Network[key] = &copy
@@ -168,6 +168,19 @@ func ensureRouteJournal() (*routeChange, error) {
 	}
 	return c, nil
 }
+
+// A route operation may opt in to restoring an additional network setting.
+func saveRouteNetworkKey(change *routeChange, key string) error {
+	cfgMu.Lock()
+	value, exists := cfgMap[key]
+	cfgMu.Unlock()
+	change.Network[key] = nil
+	if exists {
+		change.Network[key] = &value
+	}
+	return persistRouteChange(change)
+}
+
 func markRouteKernelChange() error {
 	c, err := ensureRouteJournal()
 	if err != nil {

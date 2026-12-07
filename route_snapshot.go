@@ -10,12 +10,14 @@ import (
 // Снимок содержит только ресурсы VpnGuard. Правила MeduzaVPN и main не меняем.
 type routeSnapshot struct {
 	nft       string
+	ingress   *string
 	rules     [][]string
 	defaults  map[string][]string
 	resources []routeResource
 }
 
 type routeSnapshotData struct {
+	Ingress   *string             `json:"ingress,omitempty"`
 	NFT       string              `json:"nft"`
 	Rules     [][]string          `json:"rules"`
 	Defaults  map[string][]string `json:"defaults"`
@@ -23,7 +25,7 @@ type routeSnapshotData struct {
 }
 
 func (s routeSnapshot) MarshalJSON() ([]byte, error) {
-	return json.Marshal(routeSnapshotData{s.nft, s.rules, s.defaults, s.resources})
+	return json.Marshal(routeSnapshotData{s.ingress, s.nft, s.rules, s.defaults, s.resources})
 }
 func (s *routeSnapshot) UnmarshalJSON(b []byte) error {
 	var d routeSnapshotData
@@ -36,7 +38,7 @@ func (s *routeSnapshot) UnmarshalJSON(b []byte) error {
 	if err := validateRouteResources(d.Resources); err != nil {
 		return err
 	}
-	s.nft, s.rules, s.defaults, s.resources = d.NFT, d.Rules, d.Defaults, d.Resources
+	s.ingress, s.nft, s.rules, s.defaults, s.resources = d.Ingress, d.NFT, d.Rules, d.Defaults, d.Resources
 	return nil
 }
 
@@ -61,6 +63,17 @@ func snapshotRoutes() (*routeSnapshot, error) {
 			return nil, fmt.Errorf("снимок таблицы nft: %s", s.nft)
 		}
 	}
+	ingress := ""
+	for _, table := range strings.Split(out, "\n") {
+		if strings.TrimSpace(table) == "table inet "+ingressGuardTable {
+			ingress, code = run("nft", "list", "table", "inet", ingressGuardTable)
+			if code != 0 {
+				return nil, fmt.Errorf("снимок защиты входов: %s", ingress)
+			}
+			break
+		}
+	}
+	s.ingress = &ingress
 	rules, routes, err := readIPv4Routing()
 	if err != nil {
 		return nil, err
@@ -149,6 +162,9 @@ func (s *routeSnapshot) restore() error {
 		exec("ip", append([]string{"-4", "rule", "add"}, args...)...)
 	}
 	script := "table inet vpnguard\ndelete table inet vpnguard\n" + s.nft
+	if s.ingress != nil {
+		script += "\nadd table inet " + ingressGuardTable + "\ndelete table inet " + ingressGuardTable + "\n" + *s.ingress
+	}
 	previousEpoch := zapretEpoch.Swap(nil)
 	if out, code := S.Run(20*time.Second, script, "nft", "-f", "-"); code != 0 {
 		zapretEpoch.Store(previousEpoch)

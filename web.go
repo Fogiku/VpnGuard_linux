@@ -253,11 +253,18 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			routePage["problemTraffic"] = map[string]any{"target": problem.String(), "reserve": reserve, "cause": evidence.Cause, "observedAt": evidence.ObservedAt}
 		}
 	}
-	if slices.Contains([]string{"gateway", "local-networks", "ingress", "lan", "wg", "awg-server", "mon"}, page) {
+	if slices.Contains([]string{"gateway", "local-networks", "ingress", "lan", "wg", "awg-server", "mon", "add-ingress"}, page) {
 		view := map[string]any{"ingress": ingressDefinitions(zones)}
 		if page == "gateway" {
 			inventory, err := gatewayInventory(zones)
 			view["interfaces"] = inventory
+			if err != nil {
+				view["inventoryError"] = err.Error()
+			}
+		}
+		if page == "add-ingress" {
+			choices, err := enrollmentInterfaces(zones)
+			view["ingressChoices"] = choices
 			if err != nil {
 				view["inventoryError"] = err.Error()
 			}
@@ -830,6 +837,22 @@ func webHandler(addr string) http.Handler {
 			return "Профиль сохранён", nil
 		}
 		return "Действие передано systemd", nil
+	})
+	api("ingress/enroll", true, func(b map[string]json.RawMessage) (any, error) {
+		if err := routeProtocol(b); err != nil {
+			return nil, err
+		}
+		var req ingressEnrollment
+		if err := json.Unmarshal(b["entry"], &req); err != nil {
+			return nil, err
+		}
+		if err := registerLocalIngress(req, str(b, "_remoteIP")); err != nil {
+			return nil, err
+		}
+		if req.Type == "device" {
+			return "Устройство добавлено", nil
+		}
+		return "Локальная сеть добавлена", nil
 	})
 	api("ingress/preview", true, func(b map[string]json.RawMessage) (any, error) {
 		var zone IngressZone

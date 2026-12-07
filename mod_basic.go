@@ -104,6 +104,8 @@ func (m *inet) Fields() []Field {
 }
 func (m *inet) Set(key, value string) error {
 	if key == "net.wan" {
+		applyMu.Lock()
+		defer applyMu.Unlock()
 		zones, err := configuredIngress()
 		if err != nil {
 			return err

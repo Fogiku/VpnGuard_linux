@@ -175,8 +175,15 @@ func validateIngressRoles(zones []IngressZone, providers []EgressProvider) error
 	if len(zones) != 0 && !extraIfaceName.MatchString(cfg("net.wan", "")) {
 		return fmt.Errorf("для LAN нужен явно назначенный интерфейс WAN")
 	}
+	return validateIngressInterfaces(zones, providers, wanIface())
+}
+
+func validateIngressInterfaces(zones []IngressZone, providers []EgressProvider, wan string) error {
+	if len(zones) != 0 && !extraIfaceName.MatchString(wan) {
+		return fmt.Errorf("не удалось определить WAN шлюза")
+	}
 	for _, zone := range zones {
-		if zone.Interface == wanIface() {
+		if zone.Interface == wan {
 			return fmt.Errorf("%s одновременно назначен WAN и доверенным входом", zone.Interface)
 		}
 		for _, p := range providers {

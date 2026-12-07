@@ -798,32 +798,61 @@ function pLocalNetworks() {
 }
 
 function pAddIngress() {
+  const view = S.gateway || {};
+  const interfaces = view.ingressChoices || [];
+  const options = interfaces.map(row => `<option value="${esc(row.name)}">${esc(row.name)}
+    ${row.addresses?.length ? ' · ' + esc(row.addresses.join(', ')) : ''}${row.up ? '' : ' · выключен'}</option>`).join('');
   if (!setHtml(`<div class="card"><form id="add-ingress-form">
-    <label>Тип входа <select name="role">${Object.entries(ingressKinds).map(([role, name]) => `<option value="${role}">${name}</option>`).join('')}</select></label>
-    <label>Интерфейс <input name="interface" required maxlength="15" placeholder="lan0"></label>
-    <label>Разрешённые IPv4-сети <input name="sources" required placeholder="192.168.10.0/24"></label>
+    <div class="field"><label for="ingress-kind">Тип входа</label><select id="ingress-kind" name="kind">
+      <option value="device">Устройство</option><option value="network">Локальная сеть</option>
+      <option value="wireguard-server">WireGuard Server</option><option value="amneziawg-server">AmneziaWG Server</option>
+    </select></div>
+    <div class="field" id="ingress-local-interface"><label for="ingress-iface">Интерфейс</label>
+      <select id="ingress-iface" name="localInterface" required><option value="">Выберите интерфейс</option>${options}</select>
+      ${interfaces.length ? '' : `<p class="sub">${esc(view.inventoryError || 'Доступных LAN-интерфейсов нет. Выделите для входа порт или VLAN.')}</p>`}</div>
+    <div class="field" id="ingress-vpn-interface" hidden><label for="ingress-vpn-iface">Интерфейс VPN</label>
+      <input id="ingress-vpn-iface" name="vpnInterface" maxlength="15" disabled></div>
+    <div class="field"><label for="ingress-source" id="ingress-source-label">IPv4 устройства</label>
+      <input id="ingress-source" name="source" placeholder="192.168.10.50" required></div>
     <label id="ingress-managed" hidden><input name="managed" type="checkbox"> Управлять службой VPN через VpnGuard</label>
-    <button class="p" type="submit">Проверить конфигурацию входа</button></form>
-    <p>Панель подготовит значение для <code>net.trustedIngress</code>. Применяйте его на шлюзе вместе с ранней защитой доверенных входов.</p>
-    <pre id="ingress-preview" aria-live="polite" hidden></pre><a href="https://github.com/Fogiku/VpnGuard_linux/blob/main/deploy/README.md#интерфейсы-и-политики-шлюза">Инструкция по применению</a></div>`)) return;
-  const form = $('add-ingress-form'), output = $('ingress-preview');
-  form.oninput = () => {
+    <div class="row"><button id="ingress-submit" class="p" type="submit"${interfaces.length ? '' : ' disabled'}>Добавить</button></div>
+  </form>
+  <div id="ingress-vpn-help" hidden><p>Панель подготовит значение для <code>net.trustedIngress</code>.</p>
+    <a href="https://github.com/Fogiku/VpnGuard_linux/blob/main/deploy/README.md#интерфейсы-и-политики-шлюза">Инструкция по применению</a></div>
+  <pre id="ingress-preview" aria-live="polite" hidden></pre></div>`)) return;
+  const form = $('add-ingress-form'), output = $('ingress-preview'), button = $('ingress-submit');
+  form.elements.kind.onchange = () => {
+    const kind = form.elements.kind.value, vpn = kind.endsWith('-server');
     output.hidden = true;
-    const vpn = form.elements.role.value.endsWith('-server');
-    $('ingress-managed').hidden = !vpn;
-    if (!vpn) form.elements.managed.checked = false;
+    $('ingress-local-interface').hidden = vpn;
+    $('ingress-vpn-interface').hidden = $('ingress-managed').hidden = $('ingress-vpn-help').hidden = !vpn;
+    form.elements.localInterface.disabled = vpn;
+    form.elements.vpnInterface.disabled = !vpn;
+    form.elements.vpnInterface.required = vpn;
+    $('ingress-source-label').textContent = vpn ? 'Разрешённые IPv4-сети' : kind === 'device' ? 'IPv4 устройства' : 'IPv4-подсеть';
+    form.elements.source.placeholder = kind === 'device' ? '192.168.10.50' : '192.168.10.0/24';
+    button.textContent = vpn ? 'Проверить конфигурацию входа' : 'Добавить';
+    button.disabled = !vpn && !interfaces.length;
   };
-  const draft = () => ({interface:form.elements.interface.value.trim(),role:form.elements.role.value,
-    sources:form.elements.sources.value.split(',').map(s => s.trim()).filter(Boolean),managed:form.elements.managed.checked});
   form.onsubmit = async ev => {
     ev.preventDefault();
-    const zone = draft();
+    const kind = form.elements.kind.value, vpn = kind.endsWith('-server');
     output.hidden = true;
-    const result = await post('ingress/preview', {zone}, true);
-    if (result && output.isConnected && JSON.stringify(zone) === JSON.stringify(draft())) {
-      output.textContent = JSON.stringify(result, null, 2);
-      output.hidden = false;
+    button.disabled = true;
+    const source = form.elements.source.value.trim();
+    if (vpn) {
+      const zone = {interface:form.elements.vpnInterface.value.trim(), role:kind,
+        sources:source.split(',').map(s => s.trim()).filter(Boolean), managed:form.elements.managed.checked};
+      const result = await post('ingress/preview', {zone}, true);
+      if (result && output.isConnected) {
+        output.textContent = JSON.stringify(result, null, 2);
+        output.hidden = false;
+      }
+    } else {
+      const entry = {type:kind, interface:form.elements.localInterface.value, source};
+      if (await post('ingress/enroll', {entry})) location.hash = kind === 'device' ? 'clients' : 'lan';
     }
+    if (button.isConnected) button.disabled = false;
   };
 }
 

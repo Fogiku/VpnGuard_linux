@@ -124,7 +124,10 @@ def restore_network(before):
             run('ip', '-4', 'rule', 'del', *rule)
     for rule in before.get('rules') or []:
         run('ip', '-4', 'rule', 'add', *rule)
-    run('nft', '-f', '-', input='table inet vpnguard\ndelete table inet vpnguard\n' + before['nft'])
+    script = 'table inet vpnguard\ndelete table inet vpnguard\n' + before['nft']
+    if before.get('ingress') is not None:
+        script += '\nadd table inet vpnguard_ingress\ndelete table inet vpnguard_ingress\n' + before['ingress']
+    run('nft', '-f', '-', input=script)
 
 
 def restore_files(directory, change):
@@ -137,7 +140,7 @@ def restore_files(directory, change):
     config_file = directory / 'config.json'
     config = json.loads(config_file.read_text()) if config_file.exists() else {}
     for key, value in change['network'].items():
-        if key not in {'net.pinFlows', 'net.localNetworks'}:
+        if key not in {'net.pinFlows', 'net.localNetworks', 'net.trustedIngress', 'net.wan'}:
             raise RuntimeError('unknown network setting in journal')
         if value is None:
             config.pop(key, None)
