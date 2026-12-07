@@ -319,27 +319,40 @@ func testNFQueueLiveAddressReload(t *testing.T) {
 	changes, packets := 0, 0
 	var maxDelay time.Duration
 	var received [1]byte
+	send := func(socket *net.UDPConn) {
+		t.Helper()
+		sent := time.Now()
+		_ = listener.SetReadDeadline(sent.Add(time.Second))
+		if _, err := socket.Write([]byte{byte(packets)}); err != nil {
+			t.Fatal(err)
+		}
+		if n, _, err := listener.ReadFromUDP(received[:]); err != nil || n != 1 || received[0] != byte(packets) {
+			t.Fatalf("canary %d was lost during list publication: %v", packets, err)
+		}
+		packets++
+		maxDelay = max(maxDelay, time.Since(sent))
+	}
 	for time.Since(started) < time.Duration(seconds)*time.Second {
 		nextChange := started.Add(time.Duration(changes+1) * time.Second)
 		if time.Now().After(nextChange) {
 			changes++
-			next := map[string]string{path: addresses[changes%2] + "\n"}
+			address := addresses[changes%2]
+			next := map[string]string{path: address + "\n"}
 			if err := updateZapretLists(lists, next); err != nil {
 				t.Fatal(err)
 			}
 			lists = next
-		}
-		for _, socket := range sockets {
-			sent := time.Now()
-			_ = listener.SetReadDeadline(sent.Add(time.Second))
-			if _, err := socket.Write([]byte{byte(packets)}); err != nil {
+			// A new flow performs profile lookup. The long-lived flows below
+			// exercise the cached connection state during the same change.
+			check, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.ParseIP(address), Port: port})
+			if err != nil {
 				t.Fatal(err)
 			}
-			if n, _, err := listener.ReadFromUDP(received[:]); err != nil || n != 1 || received[0] != byte(packets) {
-				t.Fatalf("canary %d was lost during list publication: %v", packets, err)
-			}
-			packets++
-			maxDelay = max(maxDelay, time.Since(sent))
+			send(check)
+			_ = check.Close()
+		}
+		for _, socket := range sockets {
+			send(socket)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -358,6 +371,6 @@ func testNFQueueLiveAddressReload(t *testing.T) {
 		!strings.Contains(string(log), "ipset check for 192.0.2.6 : positive") {
 		t.Fatalf("no proof that nfqws2 consumed the replacement list: changes=%d reads=%d err=%v", changes, strings.Count(string(log), "Loaded 1 ip/subnets"), err)
 	}
-	t.Logf("LAB QUALIFICATION: %v, %d ipset changes, %d UDP canaries, %d queue drops, max round trip %v, queue owner stayed %d",
+	t.Logf("LAB QUALIFICATION: %v, %d ipset changes, %d UDP canaries, %d queue drops, max delivery delay %v, queue owner stayed %d",
 		time.Since(started).Round(time.Millisecond), changes, packets, drops, maxDelay.Round(time.Microsecond), worker.Process.Pid)
 }
