@@ -1,4 +1,4 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")"
-exec python3 -I ./install_ubuntu.py "$@"
+installer_dir=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+exec python3 -I "$installer_dir/install_ubuntu.py" "$@"

@@ -162,11 +162,15 @@ jobs:
         run: |
           go build -trimpath -o "$RUNNER_TEMP/vpnguard-bootstrap" .
           flags=()
+          modules=()
           if [[ "${{ matrix.os }}" == ubuntu-26.04 ]]; then
             openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -out "$RUNNER_TEMP/panel.crt" -keyout "$RUNNER_TEMP/panel.key"
             flags=(--https 127.0.0.1:8767 --tls-cert "$RUNNER_TEMP/panel.crt" --tls-key "$RUNNER_TEMP/panel.key")
+          else
+            modules=(--module olcrtc)
           fi
-          sudo sh deploy/install.sh --binary "$RUNNER_TEMP/vpnguard-bootstrap" "${flags[@]}"
+          bootstrap_binary=$(realpath --relative-to="$PWD" "$RUNNER_TEMP/vpnguard-bootstrap")
+          sudo sh deploy/install.sh --binary "$bootstrap_binary" "${flags[@]}" "${modules[@]}"
           sudo systemctl is-active --quiet vpnguard.service wg-quick@wg_server.service
           test "$(ss -H -ltn 'sport = :8765' | awk '{print $4}')" = 127.0.0.1:8765
           if /usr/local/bin/vpnguard --panel-password >/dev/null 2>&1; then
@@ -179,6 +183,8 @@ jobs:
           test "$before" = "$(sudo /usr/local/bin/vpnguard --panel-password)"
           if [[ "${{ matrix.os }}" == ubuntu-26.04 ]]; then
             test "$(curl --silent --cacert "$RUNNER_TEMP/panel.crt" --output /dev/null --write-out '%{http_code}' 'https://127.0.0.1:8767/api/state?page=setup')" = 401
+          else
+            test -x /usr/local/bin/olcrtc
           fi
           sudo python3 - <<'PY'
           import json, urllib.request
