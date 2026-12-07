@@ -126,7 +126,16 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          sudo sh deploy/replay_recovery_nfqws2.sh "$RUNNER_TEMP/vpnguard-path.test" | tee "$RUNNER_TEMP/recovery-nfqws2.log"
+          if sudo sh deploy/replay_recovery_nfqws2.sh "$RUNNER_TEMP/vpnguard-path.test" 2>&1 | tee "$RUNNER_TEMP/recovery-nfqws2.log"; then
+            exit 0
+          fi
+          detail=$(tail -n 35 "$RUNNER_TEMP/recovery-nfqws2.log")
+          detail=${detail//%/%25}
+          detail=${detail//$'
+'/%0A}
+          detail=${detail//$''/%0D}
+          echo "::error::$detail"
+          exit 1
       - name: Profile WireGuard and nDPI routing throughput on isolated paths
         shell: bash
         run: |

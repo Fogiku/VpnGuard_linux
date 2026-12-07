@@ -169,10 +169,10 @@ func testNFQueueRestartAndThroughput(t *testing.T, stop func()) {
 	port := tcp.Addr().(*net.TCPAddr).Port
 	udpPort := udp.LocalAddr().(*net.UDPAddr).Port
 	rules := fmt.Sprintf(`table inet vg_nfq_fixture {
-	chain tcp { type filter hook output priority mangle; policy accept;
+	chain tcp_restart { type filter hook output priority mangle; policy accept;
 		ip daddr 192.0.2.5 tcp dport %d ct direction original ct original packets 1-9 counter queue num 200 bypass
 	}
-	chain udp { type filter hook output priority mangle; policy accept;
+	chain udp_profile { type filter hook output priority mangle; policy accept;
 		ip daddr 192.0.2.5 udp dport %d meta mark 0x1e counter queue num 200
 	}
 }`, port, udpPort)
@@ -230,7 +230,7 @@ func testNFQueueRestartAndThroughput(t *testing.T, stop func()) {
 	after := connect()
 	exchange(after, 5)
 	_ = after.Close()
-	if out, code := run("nft", "list", "chain", "inet", "vg_nfq_fixture", "tcp"); code != 0 || queuedProbePackets(out) < 3 {
+	if out, code := run("nft", "list", "chain", "inet", "vg_nfq_fixture", "tcp_restart"); code != 0 || queuedProbePackets(out) < 3 {
 		t.Fatalf("TCP did not enter the real queue: %s", out)
 	}
 	t.Logf("nfqws2 restart window %v: existing stream and new connections worked", restartElapsed.Round(time.Millisecond))
@@ -261,7 +261,7 @@ func testNFQueueRestartAndThroughput(t *testing.T, stop func()) {
 		return time.Since(start)
 	}
 	plain, queued := measure(0), measure(zapretAppProbeMark)
-	out, code := run("nft", "list", "chain", "inet", "vg_nfq_fixture", "udp")
+	out, code := run("nft", "list", "chain", "inet", "vg_nfq_fixture", "udp_profile")
 	raw, err := os.ReadFile("/proc/net/netfilter/nfnetlink_queue")
 	depth, drops, ok := nfqLoad(string(raw))
 	if err != nil || !ok || code != 0 || queuedProbePackets(out) != 256 || drops != 0 {

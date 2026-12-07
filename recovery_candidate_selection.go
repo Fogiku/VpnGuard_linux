@@ -56,7 +56,7 @@ func selectApplicationCandidate(req RecoveryApplicationSearchRequest, saved []zS
 			entry.Attempts > 0 && entry.Attempts == entry.Failed {
 			continue
 		}
-		if (key == prior.Strategy || family == prior.Family) && now-prior.At < int64((30*time.Minute)/time.Second) {
+		if prior.Outcome != "topology-changed" && (key == prior.Strategy || family == prior.Family) && now-prior.At < int64((30*time.Minute)/time.Second) {
 			continue
 		}
 		var cross applicationStrategyResult
