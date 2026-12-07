@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -184,6 +185,37 @@ func TestPolicyLANIngressIsolatedKernel(t *testing.T) {
 	}
 	model.Global.Order = []string{"meduza"}
 	load(compileRouteModel(reg, model, nil).nft)
+	ping(client, "192.168.111.2", false)
+
+	t.Setenv("VPNGUARD_GEO_ENDPOINT", "https://geo.example.test/country")
+	t.Setenv("VPNGUARD_GEO_IPV4", "192.0.2.10")
+	model.Global = &GlobalEgressPolicy{Order: []string{"direct"}, Mode: "geo", IfDown: "block", Country: "DE"}
+	geoEvidence.Lock()
+	oldProofs := geoEvidence.rows
+	geoEvidence.rows = nil
+	geoEvidence.Unlock()
+	t.Cleanup(func() {
+		geoEvidence.Lock()
+		geoEvidence.rows = oldProofs
+		geoEvidence.Unlock()
+	})
+	load(compileRouteModel(reg, model, nil).nft)
+	ping(client, "192.168.111.2", false)
+	link, err := net.InterfaceByName("uplink0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := configuredGeoEndpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(5 * time.Second).Truncate(time.Second)
+	geoEvidence.Lock()
+	geoEvidence.rows = map[string]geoProof{"direct": {"DE", link.Name, link.Index, source, until}}
+	geoEvidence.Unlock()
+	load(compileRouteModel(reg, model, nil).nft)
+	ping(client, "192.168.111.2", true)
+	time.Sleep(time.Until(until) + 150*time.Millisecond)
 	ping(client, "192.168.111.2", false)
 }
 

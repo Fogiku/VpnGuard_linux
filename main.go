@@ -269,6 +269,7 @@ func main() {
 	defer cancel()
 	routeAgentRunning = true
 	startRoutes()
+	startGeoEvidence(ctx)
 	modulePollsDone := startModules(ctx)
 	startEgressStandby(ctx)
 	startEgressRecovery(ctx)

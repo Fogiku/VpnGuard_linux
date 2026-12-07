@@ -25,6 +25,11 @@ func routeRevision(model Routes) string {
 }
 
 func validateRouteEdits(model Routes) error {
+	if model.Global.strictGeo() && !Sim {
+		if _, err := configuredGeoEndpoint(); err != nil {
+			return err
+		}
+	}
 	if model.Global != nil {
 		for _, id := range model.Global.Order {
 			if provider := findEgress(id); provider == nil || provider.Exit() == nil {

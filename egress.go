@@ -27,7 +27,7 @@ type EgressProvider interface {
 
 type moduleEgress struct{ Module }
 
-func (p moduleEgress) Ready() bool { return p.Status().Up }
+func (p moduleEgress) Ready() bool { return moduleDesiredReady(p.ID()) && p.Status().Up }
 
 func moduleProvider(m Module) EgressProvider {
 	if p, ok := m.(EgressProvider); ok {

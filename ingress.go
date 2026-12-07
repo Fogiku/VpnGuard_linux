@@ -17,6 +17,7 @@ type IngressZone struct {
 	Interface string   `json:"interface"`
 	Role      string   `json:"role"`
 	Sources   []string `json:"sources"`
+	Managed   bool     `json:"managed,omitempty"`
 }
 
 type Ingress struct {
@@ -24,6 +25,8 @@ type Ingress struct {
 	Kind      string   `json:"kind"`
 	Interface string   `json:"interface"`
 	Sources   []string `json:"sources,omitempty"`
+	Managed   bool     `json:"managed"`
+	Up        bool     `json:"up"`
 }
 
 func configuredIngress() ([]IngressZone, error) {
@@ -55,6 +58,9 @@ func parseIngress(raw, wgInterface, wgSubnet string) ([]IngressZone, error) {
 		}
 		if len(zone.Sources) == 0 || len(zone.Sources) > 16 {
 			return nil, fmt.Errorf("%s: нужно от одной до 16 разрешённых сетей", zone.Interface)
+		}
+		if unit, _ := zone.service(); zone.Managed && unit == "" {
+			return nil, fmt.Errorf("%s: управление службой доступно только для входящего VPN", zone.Interface)
 		}
 		for _, raw := range zone.Sources {
 			prefix, err := netip.ParsePrefix(raw)
@@ -100,7 +106,8 @@ func ingressZoneFor(zones []IngressZone, raw string) string {
 func ingressDefinitions(zones []IngressZone) []Ingress {
 	rows := []Ingress{{ID: "wg", Kind: "wireguard-server", Interface: wgMod.iface(), Sources: []string{wgMod.subnet() + ".0/24"}}}
 	for _, zone := range zones {
-		rows = append(rows, Ingress{ID: zone.Interface, Kind: zone.Role, Interface: zone.Interface, Sources: zone.Sources})
+		rows = append(rows, Ingress{ID: zone.Interface, Kind: zone.Role, Interface: zone.Interface, Sources: zone.Sources,
+			Managed: zone.Managed, Up: ingressServiceUp(zone)})
 	}
 	return rows
 }

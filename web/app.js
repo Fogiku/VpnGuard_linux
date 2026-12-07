@@ -5,7 +5,7 @@ let DIAGNEW = true, S = null, PAGE = location.hash.slice(1) || 'home', DRAG = nu
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const rate = b => b >= 1e6 ? (b / 1e6).toFixed(1).replace('.', ',') + ' Мбит/с' : b > 0 && b < 1000 ? (b < 1 ? 'менее 1' : Math.round(b)) + ' бит/с' : Math.round((b || 0) / 1e3) + ' кбит/с';
-const FIXED = [['home', 'Главная'], ['gateway', 'Интерфейсы и клиенты'], ['routes', 'Маршруты']], TAIL = [['ai', 'Действия ИИ'], ['mon', 'Мониторинг'], ['diag', 'Диагностика'], ['logs', 'Журнал'], ['updates', 'Обновления']];
+const FIXED = [['home', 'Главная'], ['gateway', 'Интерфейсы и клиенты'], ['routes', 'Маршруты']], TAIL = [['modules', 'Управление модулями'], ['ai', 'Действия ИИ'], ['mon', 'Мониторинг'], ['diag', 'Диагностика'], ['logs', 'Журнал'], ['updates', 'Обновления']];
 let TT = 0;
 function toast(t, bad) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; el.style.color = bad ? 'var(--bad)' : ''; clearTimeout(TT); TT = setTimeout(() => { el.style.display = 'none'; }, bad ? 6000 : 2800); }
 async function get(path, signal) { const r = await fetch('/api/' + path, { cache: 'no-store', signal }); if (r.status === 401) { login(); throw new Error('нужен пароль'); } const j = await r.json(); if (j.error) throw new Error(j.error); return j.result; }
@@ -400,7 +400,7 @@ function render() {
   if (!S) return;
   const all = FIXED.concat(TAIL).concat(S.modules.map(m => [m.id, m.name]));
   $('title').textContent = (all.find(x => x[0] === PAGE) || ['', 'Главная'])[1];
-  const fn = { home: pHome, gateway: pGateway, ai: pAIJournal, routes: pRoutes, mon: pMon, diag: pDiag, logs: pLogs, updates: pUpdates }[PAGE] || (M(PAGE) ? pModule : pHome);
+  const fn = { home: pHome, gateway: pGateway, modules: pModuleLifecycle, ai: pAIJournal, routes: pRoutes, mon: pMon, diag: pDiag, logs: pLogs, updates: pUpdates }[PAGE] || (M(PAGE) ? pModule : pHome);
   fn();
 }
 const hero = (lvl, title, text, extra) => `<div class="card hero st${lvl}"><div class="hero"><div><div class="big st${lvl}"><span class="dot ${lvl >= 0 ? 'l' + lvl : ''}"></span>${esc(title)}</div><div class="sub" style="margin-top:6px">${esc(text || '')}</div></div>${extra || ''}</div></div>`;
@@ -636,6 +636,22 @@ function ruleList() {
   const entries = personal.concat(profile);
   return {P, c, list: entries.filter(x => !x.r.last).concat(entries.filter(x => x.r.last))};
 }
+function pModuleLifecycle() {
+  const modules = S.lifecycle || [];
+  const content = `<div class="card"><table><tr><th>Модуль</th><th>Состояние</th><th>Маршрутизация</th><th>Управление</th></tr>
+    ${modules.map(m => `<tr><td>${esc(m.title)}</td><td>${esc(m.state || 'Ожидание проверки')}</td>
+      <td>${m.routed ? (m.excluded ? 'Исключён' : 'Разрешён политикой') : '—'}</td>
+      <td><button data-lifecycle="${esc(m.id)}" data-enable="${!m.enabled}" ${!m.available || m.enabled && m.routed && !m.excluded ? 'disabled' : ''}>${m.enabled ? 'Отключить' : 'Включить'}</button></td></tr>`).join('')}</table>
+    <p>Перед отключением исходящего модуля исключите его из маршрутизации и проверьте резерв. <a href="#routes">Маршруты</a></p></div>`;
+  if (!setHtml(content, 'modules' + JSON.stringify(modules))) return;
+  $('page').querySelectorAll('[data-lifecycle]').forEach(button => { button.onclick = async () => {
+    const enabled = button.dataset.enable === 'true';
+    if (!enabled && !(await ask('Отключить модуль с сохранением его настроек?', 'Отключить'))) return;
+    button.disabled = true;
+    await post('modules/lifecycle', {id: button.dataset.lifecycle, enabled});
+    if (button.isConnected) button.disabled = false;
+  }; });
+}
 function pGateway() {
   const view = S.gateway;
   if (!view) return;
@@ -650,10 +666,27 @@ function pGateway() {
       ${change.canSettle ? `<p>Подтвердите до ${esc(new Date(change.deadline * 1000).toLocaleTimeString())} после проверки доступа к шлюзу.</p><div class="row"><button id="netplan-confirm" type="button" class="p">Подтвердить</button><button id="netplan-cancel" type="button">Откатить</button></div>` : ''}</div>` : ''}
     ${view.inventoryError ? `<p class="err">${esc(view.inventoryError)}</p>` : ''}
     ${rows.length ? `<table><tr><th>Интерфейс</th><th>Роль</th><th>Адреса</th><th>MTU</th><th>Состояние</th></tr>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.role || '—')}</td><td>${esc(r.addresses?.join(', ') || '—')}</td><td>${r.mtu}</td><td>${r.up ? 'Поднят' : 'Опущен'}</td></tr>`).join('')}</table>` : '<p>Нет данных об интерфейсах</p>'}</div>
-    <div class="sec">Входящие сервисы</div><div class="card"><table><tr><th>Сервис</th><th>Интерфейс</th><th>Разрешённые сети</th><th>От клиентов, байт</th><th>К клиентам, байт</th></tr>${view.ingress.map(r => `<tr><td>${esc(r.kind)}</td><td>${esc(r.interface)}</td><td>${esc(r.sources.join(', '))}</td><td>${bytes('upload', r.interface)}</td><td>${bytes('download', r.interface)}</td></tr>`).join('')}</table></div>
+    <div class="sec">Входящие сервисы</div><div class="card"><table><tr><th>Сервис</th><th>Интерфейс</th><th>Разрешённые сети</th><th>От клиентов, байт</th><th>К клиентам, байт</th><th>Служба</th></tr>${view.ingress.map(r => `<tr><td>${esc(r.kind)}</td><td>${esc(r.interface)}</td><td>${esc(r.sources.join(', '))}</td><td>${bytes('upload', r.interface)}</td><td>${bytes('download', r.interface)}</td><td>${r.managed ? `<button data-ingress="${esc(r.interface)}" data-action="${r.up ? 'stop' : 'start'}">${r.up ? 'Остановить' : 'Запустить'}</button>${r.up ? ` <button data-ingress="${esc(r.interface)}" data-action="restart">Перезапустить</button>` : ` <button data-ingress="${esc(r.interface)}" data-action="save-profile">Сохранить профиль</button>`}` : '—'}</td></tr>`).join('')}</table></div>
     <div class="sec">Клиенты политик</div><div class="card">${clients.length ? `<table><tr><th>Клиент</th><th>IP</th><th>Вход</th><th>Профиль</th></tr>${clients.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.ip)}</td><td>${esc(c.ingress || 'WireGuard')}</td><td>${esc(S.routes.profiles.find(p => p.id === c.profile)?.name || '')}</td></tr>`).join('')}</table>` : '<p>Клиенты не назначены</p>'}<p><a href="#routes">Открыть правила клиентов</a></p></div>`;
   if (!setHtml(content, 'gateway' + JSON.stringify([view, network, usage, clients.map(c => [c.ip,c.name,c.profile,c.ingress])]))) return;
   $('network-preview').onclick = () => networkPreview(rows, network.enabled);
+  $('page').querySelectorAll('[data-ingress]').forEach(button => { button.onclick = async () => {
+    const {ingress, action} = button.dataset;
+    if (action === 'save-profile') {
+      modal(`<div class="sec">Профиль ${esc(ingress)}</div><form id="ingress-profile">
+        <label for="profile-config">Конфигурация WireGuard или AmneziaWG</label><textarea id="profile-config" rows="12" maxlength="65536" required></textarea>
+        <button class="p" type="submit">Сохранить</button></form>`);
+      $('ingress-profile').onsubmit = async ev => {
+        ev.preventDefault();
+        if (await post('ingress/service', {interface: ingress, action, profile:$('profile-config').value})) closeModal();
+      };
+      return;
+    }
+    if (action !== 'start' && !(await ask(`Изменение затронет клиентов ${ingress}. Продолжить?`, 'Продолжить'))) return;
+    button.disabled = true;
+    await post('ingress/service', {interface: ingress, action});
+    if (button.isConnected) button.disabled = false;
+  }; });
   if (change?.canSettle) {
     $('netplan-confirm').onclick = () => post('network/settle', {id: change.id, confirm: true});
     $('netplan-cancel').onclick = () => post('network/settle', {id: change.id, confirm: false});
@@ -832,17 +865,28 @@ function editRouteRule(rule, apply) {
 }
 function editGlobalEgress(R, profileId) {
   const draft = RT(R), policy = draft.global || {order:[], mode:'adaptive', ifDown:'block'};
-  const modeNames = {adaptive:'Адаптивный приоритет',priority:'Строгий приоритет',latency:'Минимальная задержка',stability:'Максимальная стабильность',manual:'Ручной'};
+  const modeNames = {adaptive:'Адаптивный приоритет',priority:'Строгий приоритет',latency:'Минимальная задержка',stability:'Максимальная стабильность',manual:'Ручной',geo:'Строгая геолокация'};
   const ids = R.exits.filter(e => e.id !== 'block');
   modal(`<div class="sec">Глобальная политика</div><form id="edit-global">
     <div class="field"><label for="global-order">ID выходов в порядке приоритета</label><input id="global-order" required value="${esc(policy.order.join(', '))}"><p>${ids.map(e => `${esc(e.name)} — <code>${esc(e.id)}</code>`).join(' · ')}</p></div>
     <div class="field"><label for="global-mode">Режим</label><select id="global-mode">${Object.entries(modeNames).map(([id,n]) => `<option value="${id}"${policy.mode === id ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
     <div class="field"><label for="global-failure">Если выбранные выходы недоступны</label><select id="global-failure"><option value="block">Блокировать</option><option value="direct"${policy.ifDown === 'direct' ? ' selected' : ''}>Напрямую</option></select></div>
+    <div class="field" id="global-country-field"><label for="global-country">Код страны ISO</label><input id="global-country" value="${esc(policy.country || '')}" maxlength="2" placeholder="DE"><p>Трафик разрешён только через выходы с подтверждённой страной.</p></div>
     <label><input type="checkbox" id="global-default" checked> Сделать выходом по умолчанию для открытого профиля</label>
     <div class="row"><button class="p" type="submit">Применить</button></div></form>`);
+  const geoMode = () => {
+    const strict = $('global-mode').value === 'geo';
+    $('global-country-field').hidden = !strict;
+    $('global-country').required = strict;
+    $('global-failure').disabled = strict;
+    if (strict) $('global-failure').value = 'block';
+  };
+  $('global-mode').onchange = geoMode;
+  geoMode();
   $('edit-global').onsubmit = async ev => {
     ev.preventDefault();
     draft.global = {order: $('global-order').value.split(',').map(x => x.trim()).filter(Boolean), mode: $('global-mode').value, ifDown: $('global-failure').value};
+    if (draft.global.mode === 'geo') draft.global.country = $('global-country').value.trim().toUpperCase();
     if ($('global-default').checked) draft.profiles.find(p => p.id === profileId).rules.at(-1).exit = 'global';
     if (await saveRT(draft)) closeModal();
   };

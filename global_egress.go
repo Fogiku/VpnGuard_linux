@@ -11,9 +11,10 @@ import (
 const globalEgressID = "global"
 
 type GlobalEgressPolicy struct {
-	Order  []string `json:"order"`
-	Mode   string   `json:"mode"`
-	IfDown string   `json:"ifDown"`
+	Order   []string `json:"order"`
+	Mode    string   `json:"mode"`
+	IfDown  string   `json:"ifDown"`
+	Country string   `json:"country,omitempty"`
 }
 
 func validateGlobalEgress(g *GlobalEgressPolicy) error {
@@ -22,6 +23,10 @@ func validateGlobalEgress(g *GlobalEgressPolicy) error {
 	}
 	switch g.Mode {
 	case "priority", "adaptive", "latency", "stability", "manual":
+	case "geo":
+		if !geoCountry.MatchString(g.Country) || g.IfDown != "block" {
+			return fmt.Errorf("строгая геолокация требует код страны ISO и блокировку при отказе")
+		}
 	default:
 		return fmt.Errorf("неизвестный режим глобальной политики %q", g.Mode)
 	}
@@ -57,6 +62,18 @@ func (c adaptiveController) chooseGlobal() (string, string, string) {
 	g := c.global
 	if g == nil || len(g.Order) == 0 {
 		return "block", "bad", "Глобальная политика не настроена"
+	}
+	if g.strictGeo() {
+		for i, id := range g.Order {
+			proof, verified := c.geo[id]
+			if verified && c.available[id].up && proof.Iface == c.interfaces[id] {
+				if i == 0 {
+					return id, "ok", ""
+				}
+				return id, "warn", "Страна подтверждена на резерве " + lookupName(c.available, id)
+			}
+		}
+		return "block", "bad", "Нет доступного выхода с подтверждённой страной " + g.Country
 	}
 	primary := g.Order[0]
 	policy := g.fallback()

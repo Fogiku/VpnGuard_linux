@@ -71,6 +71,7 @@ func recentEgressSamples() (latest, previous []qualityResult) {
 
 type adaptiveController struct {
 	global     *GlobalEgressPolicy
+	geo        map[string]geoProof
 	available  egressSnapshot
 	interfaces map[string]string
 	samples    []qualityResult
@@ -104,6 +105,15 @@ func (c adaptiveController) ranking(id string, policy ExitPolicy) egressRanking 
 func (c adaptiveController) choose(id string, policy ExitPolicy) (string, string, string) {
 	if id == globalEgressID {
 		return c.chooseGlobal()
+	}
+	if c.global.strictGeo() && id != "block" {
+		policy.IfDown = "block"
+		return chooseExit(id, policy, func(key string) (egressStatus, bool) {
+			status, ok := c.available.lookup(key)
+			proof, verified := c.geo[key]
+			status.up = status.up && verified && proof.Iface == c.interfaces[key]
+			return status, ok
+		})
 	}
 	current, state, why := chooseExit(id, policy, c.available.lookup)
 	if !c.act || !policy.Adaptive || current == "block" {

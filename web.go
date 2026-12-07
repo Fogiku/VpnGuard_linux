@@ -118,7 +118,9 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		mods = append(mods, map[string]any{"id": m.ID(), "name": m.Name(), "color": m.Color(), "status": st, "fields": fields,
 			"actions": acts, "tables": tables, "role": moduleRole(m, exit), "exit": exit != nil, "metrics": metrics, "page": visible, "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
 		if exit != nil {
-			addExit(m.ID(), m.Name(), m.Color(), st, *exit, egressDescriptor(moduleProvider(m)))
+			p := moduleProvider(m)
+			st.Up = p.Ready()
+			addExit(m.ID(), m.Name(), m.Color(), st, *exit, egressDescriptor(p))
 		}
 	}
 	for _, p := range registeredEgress {
@@ -158,7 +160,15 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			available[id] = status
 		}
 	}
-	controller := adaptiveController{global: rt.Global, available: available, interfaces: interfaces, samples: samples, previous: previousSamples, target: target, now: now, act: pinFlows}
+	if rt.Global.strictGeo() {
+		for _, exit := range exits {
+			id := exit["id"].(string)
+			if assigned[id] {
+				interfaces[id] = exit["interface"].(string)
+			}
+		}
+	}
+	controller := adaptiveController{global: rt.Global, geo: geoApproved(rt.Global, now), available: available, interfaces: interfaces, samples: samples, previous: previousSamples, target: target, now: now, act: pinFlows}
 	for _, exit := range exits {
 		id := exit["id"].(string)
 		policy := rt.Policy[id]
@@ -238,6 +248,9 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			problem = err.Error()
 		}
 		out["gateway"] = map[string]any{"interfaces": inventory, "ingress": ingressDefinitions(zones), "inventoryError": problem}
+	}
+	if page == "modules" {
+		out["lifecycle"] = lifecycleOverview()
 	}
 	if page == "" {
 		out["releases"] = releases
@@ -693,6 +706,26 @@ func webHandler(addr string) http.Handler {
 			return nil, err
 		}
 		return map[string]string{"interface": plan.Interface, "role": plan.Role, "netplan": string(preview)}, nil
+	})
+	api("ingress/service", true, func(b map[string]json.RawMessage) (any, error) {
+		action := str(b, "action")
+		if err := manageIngressService(str(b, "interface"), action, str(b, "_remoteIP"), str(b, "profile")); err != nil {
+			return nil, err
+		}
+		if action == "save-profile" {
+			return "Профиль сохранён", nil
+		}
+		return "Действие передано systemd", nil
+	})
+	api("modules/lifecycle", true, func(b map[string]json.RawMessage) (any, error) {
+		var enabled *bool
+		if err := json.Unmarshal(b["enabled"], &enabled); err != nil || enabled == nil {
+			return nil, errors.New("укажите требуемое состояние модуля")
+		}
+		if err := setModuleLifecycle(str(b, "id"), *enabled); err != nil {
+			return nil, err
+		}
+		return "Состояние модуля сохранено", nil
 	})
 	api("network/try", true, func(b map[string]json.RawMessage) (any, error) {
 		var plan InterfacePlan

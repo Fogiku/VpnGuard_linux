@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net"
+	"time"
 )
 
 type dnsEgressBinding struct {
@@ -30,18 +31,27 @@ func validateDNSBinding(id, upstream string) error {
 }
 
 func selectedDNSBinding(id, upstream string) (dnsEgressBinding, error) {
+	rtMu.Lock()
+	global := rt.Global
+	disabled := rt.Policy[id].Disabled
+	rtMu.Unlock()
+	var proof geoProof
+	if global.strictGeo() {
+		var ok bool
+		proof, ok = geoApproved(global, time.Now())[id]
+		if !ok {
+			return dnsEgressBinding{}, fmt.Errorf("DNS требует выхода с подтверждённой страной %s", global.Country)
+		}
+	}
 	if id == "" {
 		return dnsEgressBinding{}, nil
 	}
 	if err := validateDNSBinding(id, upstream); err != nil {
 		return dnsEgressBinding{}, err
 	}
-	rtMu.Lock()
-	disabled := rt.Policy[id].Disabled
-	rtMu.Unlock()
 	p := findEgress(id)
 	e := p.Exit()
-	if disabled || !p.Ready() || !extraIfaceName.MatchString(e.Iface) || e.Iface == "lo" {
+	if disabled || !p.Ready() || !extraIfaceName.MatchString(e.Iface) || e.Iface == "lo" || global.strictGeo() && proof.Iface != e.Iface {
 		return dnsEgressBinding{}, fmt.Errorf("выход DNS %q недоступен", id)
 	}
 	resources, err := currentRouteResources()

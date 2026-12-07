@@ -167,7 +167,7 @@ func (s *simSys) Run(_ time.Duration, stdin, name string, a ...string) (string, 
 		if u == "--no-block" {
 			u = arg(2)
 		}
-		if strings.HasPrefix(u, "wg-quick@") {
+		if strings.HasPrefix(u, "wg-quick@") || strings.HasPrefix(u, "awg-quick@") {
 			u = strings.TrimSuffix(u, ".service")
 		}
 		switch arg(0) {

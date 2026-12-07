@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -376,6 +377,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	if err != nil {
 		return compiledRoutes{nft: "error_invalid_local_networks\n"}
 	}
+	if model.Global.strictGeo() {
+		localNetworks = slices.DeleteFunc(localNetworks, func(network string) bool {
+			return !privateIngressPrefix(netip.MustParsePrefix(network))
+		})
+	}
 	// Use the same observation for classification, pinned-flow guards and
 	// table installation, even if resolving a rule's domain takes time.
 	type compiledEgress struct {
@@ -397,7 +403,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			config := *e
 			ex.config = &config
 			ex.up = m.Ready() && !model.Policy[r.Owner].Disabled
-			if !config.TCPOnly {
+			if !config.TCPOnly || model.Global.strictGeo() {
 				interfaces[r.Owner] = config.Iface
 			}
 			available[r.Owner] = egressStatus{name: m.Name(), up: ex.up}
@@ -406,6 +412,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	}
 	controller := newAdaptiveController(available, interfaces, pinFlows && (hasAdaptivePolicy(model.Policy) || model.Global.usesMetrics()))
 	controller.global = model.Global
+	controller.geo = geoApproved(model.Global, controller.now)
 	controller.act = pinFlows
 	problem, problemExit, problemSample := controller.globalHTTPSReserve()
 	udpController := controller
@@ -608,15 +615,18 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		fmt.Fprintf(&b, "    meta mark 0x14 ip daddr { %s } return comment \"local management bypass\"\n", strings.Join(localNetworks, ", "))
 	}
 	fmt.Fprintf(&b, "    meta mark 0x%x counter drop\n", byOwner["block"].Mark)
+	ingress := fmt.Sprintf("%q", wg)
+	if len(zones) != 0 {
+		ingress = strings.Replace(ingressInterfaces(zones), "{ ", "{ "+ingress+", ", 1)
+	}
+	if model.Global.strictGeo() {
+		fmt.Fprintf(&b, "    iifname %s jump geo_gate\n", ingress)
+	}
 	// A missing private-table route can fall through to main before the next health check.
 	for _, exit := range exits {
 		r, e := exit.resource, exit.config
 		if r.Table == "" || r.Table == "main" {
 			continue
-		}
-		ingress := fmt.Sprintf("%q", wg)
-		if len(zones) != 0 {
-			ingress = strings.Replace(ingressInterfaces(zones), "{ ", "{ "+ingress+", ", 1)
 		}
 		if e == nil || e.Iface == "" {
 			fmt.Fprintf(&b, "    iifname %s meta mark 0x%x counter drop\n", ingress, r.Mark)
@@ -641,6 +651,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 	}
 	b.WriteString("  }\n")
+	if model.Global.strictGeo() {
+		b.WriteString("  chain geo_gate {\n")
+		b.WriteString(geoGateRules(controller.geo, byOwner, available, interfaces))
+		b.WriteString("    counter drop comment \"geo unverified\"\n  }\n")
+	}
 	if available["zapret"].up {
 		mark := byOwner["zapret"].Mark
 		q := fmt.Sprintf("meta mark 0x%x oifname \"%s\"", mark, wan)
