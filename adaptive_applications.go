@@ -120,28 +120,31 @@ func ruleApplication(r Rule) (string, bool) {
 }
 
 type applicationObservation struct {
-	At           int64          `json:"at"`
-	Primary      string         `json:"primary"`
-	Reserve      string         `json:"reserve"`
-	Cause        string         `json:"cause"`
-	Control      string         `json:"control"`
-	Active       bool           `json:"active"`
-	ChangedAt    int64          `json:"changedAt,omitempty"`
-	Failures     int            `json:"failures"`
-	Recoveries   int            `json:"recoveries"`
-	Revision     string         `json:"revision"`
-	Samples      int            `json:"samples,omitempty"`
-	Successes    int            `json:"successes,omitempty"`
-	Source       string         `json:"source,omitempty"`
-	PrimaryPath  string         `json:"primaryPath,omitempty"`
-	Endpoint     string         `json:"endpoint,omitempty"`
-	Host         string         `json:"host,omitempty"`
-	Transport    string         `json:"transport,omitempty"`
-	Diagnosis    string         `json:"diagnosis,omitempty"`
-	StableSince  int64          `json:"stableSince,omitempty"`
-	StableProbes int            `json:"stableProbes,omitempty"`
-	PrimaryProof *RecoveryProof `json:"primaryProof,omitempty"`
-	ReserveProof *RecoveryProof `json:"reserveProof,omitempty"`
+	At                int64                     `json:"at"`
+	Primary           string                    `json:"primary"`
+	Reserve           string                    `json:"reserve"`
+	Cause             string                    `json:"cause"`
+	Control           string                    `json:"control"`
+	Active            bool                      `json:"active"`
+	ChangedAt         int64                     `json:"changedAt,omitempty"`
+	Failures          int                       `json:"failures"`
+	Recoveries        int                       `json:"recoveries"`
+	Revision          string                    `json:"revision"`
+	Samples           int                       `json:"samples,omitempty"`
+	Successes         int                       `json:"successes,omitempty"`
+	Source            string                    `json:"source,omitempty"`
+	PrimaryPath       string                    `json:"primaryPath,omitempty"`
+	Endpoint          string                    `json:"endpoint,omitempty"`
+	Host              string                    `json:"host,omitempty"`
+	Transport         string                    `json:"transport,omitempty"`
+	Diagnosis         string                    `json:"diagnosis,omitempty"`
+	DiagnosisBasis    string                    `json:"diagnosisBasis,omitempty"`
+	StableSince       int64                     `json:"stableSince,omitempty"`
+	StableProbes      int                       `json:"stableProbes,omitempty"`
+	PrimaryProof      *RecoveryProof            `json:"primaryProof,omitempty"`
+	ReserveProof      *RecoveryProof            `json:"reserveProof,omitempty"`
+	ReserveQuality    *applicationSearchQuality `json:"reserveQuality,omitempty"`
+	ReserveMeasuredAt int64                     `json:"reserveMeasuredAt,omitempty"`
 }
 
 var applicationEvidence struct {
@@ -197,6 +200,10 @@ func applicationRevision(target applicationTarget, primary, reserve string, main
 }
 
 func recordApplicationProbe(previous, row applicationObservation) applicationObservation {
+	if previous.Revision == row.Revision && row.Control == "responding" &&
+		sameRecoveryGeneration(previous.ReserveProof, row.ReserveProof) {
+		row.ReserveQuality, row.ReserveMeasuredAt = previous.ReserveQuality, previous.ReserveMeasuredAt
+	}
 	if previous.Revision == row.Revision {
 		row.Samples, row.Successes = previous.Samples, previous.Successes
 	}
@@ -533,6 +540,7 @@ func collectApplicationEvidence(ctx context.Context, cursor int, attempted map[s
 	previous := applicationEvidence.Rows[key]
 	row = recordApplicationProbe(previous, row)
 	row.Diagnosis = diagnoseRecoveryApplication(row, applicationEvidence.Rows)
+	row.DiagnosisBasis = recoveryDiagnosisBasis(row.Diagnosis)
 	applicationEvidence.Rows[key] = row
 	applicationEvidence.dirty = true
 	applicationEvidence.Unlock()
@@ -632,9 +640,17 @@ func (c adaptiveController) confirmedApplicationReserve(name string, target appl
 		if reserveUntil.Before(expiry) {
 			expiry = reserveUntil
 		}
-		// Prefer a repeatedly reliable reserve only among currently confirmed paths.
-		if best == "" || row.Samples >= 4 &&
-			float64(row.Successes+1)/float64(row.Samples+2) > float64(bestEvidence.Successes+1)/float64(bestEvidence.Samples+2)+0.05 {
+		evidenceScore := func(r applicationObservation) float64 {
+			return float64(r.Successes+1) / float64(r.Samples+2)
+		}
+		score, bestScore := evidenceScore(row), evidenceScore(bestEvidence)
+		if row.ReserveQuality != nil && bestEvidence.ReserveQuality != nil &&
+			row.ReserveMeasuredAt <= c.now.Unix() && bestEvidence.ReserveMeasuredAt <= c.now.Unix() &&
+			c.now.Unix()-min(row.ReserveMeasuredAt, bestEvidence.ReserveMeasuredAt) <= 600 {
+			score += 0.12 * (applicationQualityUtility(row.ReserveQuality) - 0.5)
+			bestScore += 0.12 * (applicationQualityUtility(bestEvidence.ReserveQuality) - 0.5)
+		}
+		if best == "" || row.Samples >= 4 && score > bestScore+0.05 {
 			best, validUntil, bestEvidence = reserve, expiry, row
 		}
 	}
@@ -725,4 +741,27 @@ func sortApplicationMatches(matches []applicationMatch) {
 		}
 		return a.addr.Compare(b.addr)
 	})
+}
+
+// A qualification is supplemental evidence. It never renews a live routing
+// proof or makes a reserve eligible without fresh paired observations.
+func recordQualifiedReserve(job applicationSearchJob, result RecoveryApplicationSearchResult) {
+	if result.pathProof == nil || result.CandidateQuality == nil || !currentOptimizerGeneration(job.generation) {
+		return
+	}
+	now := time.Now()
+	applicationEvidence.Lock()
+	row := applicationEvidence.Rows[job.observation]
+	eligible := recoveryDiagnosisTTL(row, now) && row.Active && row.Control == "responding" &&
+		row.Reserve == job.provider && row.Endpoint == job.req.Target.Address.String() &&
+		row.Host == job.req.Target.Host && sameRecoveryGeneration(row.ReserveProof, result.pathProof)
+	if eligible {
+		row.ReserveQuality, row.ReserveMeasuredAt = result.CandidateQuality, now.Unix()
+		applicationEvidence.Rows[job.observation] = row
+		applicationEvidence.dirty = true
+	}
+	applicationEvidence.Unlock()
+	if eligible {
+		applySoonWithHistory("уточнена оценка прикладного резерва", false)
+	}
 }

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const Version = "1.9.143"
+const Version = "1.9.144"
 
 var (
 	DataDir string

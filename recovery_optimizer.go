@@ -50,7 +50,7 @@ func setOptimizerMode(action string) (recoveryOptimizerView, error) {
 			applicationSearch.cancelAutomatic()
 		}
 		applicationSearch.pending = slices.DeleteFunc(applicationSearch.pending, func(job applicationSearchJob) bool {
-			if !job.req.AllowLive {
+			if !job.automatic {
 				return false
 			}
 			delete(applicationSearch.inUse, job.key)

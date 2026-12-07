@@ -46,30 +46,50 @@ func diagnoseRecoveryApplication(row applicationObservation, observed map[string
 		}
 	}
 	if endpoint.IsValid() && row.Transport == "https" && (row.Cause == "tls" || row.Cause == "tls-timeout" || row.Cause == "tcp-reset" || tcpReachabilityFailure(row.Cause)) {
-		otherPortFails, sameIPResponds := false, false
+		otherPortFails, sameIPResponds, otherIPResponds, alternateNameResponds := false, false, false, false
 		for _, other := range observed {
 			if !comparableApplicationObservation(row, other) || other.Transport != "https" {
 				continue
 			}
-			alternate, _ := netip.ParseAddrPort(other.Endpoint)
+			alternate, err := netip.ParseAddrPort(other.Endpoint)
+			if err != nil {
+				continue
+			}
 			if alternate.Addr() != endpoint.Addr() {
+				otherIPResponds = otherIPResponds || other.Host == row.Host && alternate.Port() == endpoint.Port() &&
+					other.Cause == "responding"
 				continue
 			}
 			if other.Cause == "responding" {
 				sameIPResponds = true
-				if alternate == endpoint && other.Host != row.Host && !tcpReachabilityFailure(row.Cause) {
-					return "tls-name-selective"
-				}
+				alternateNameResponds = alternateNameResponds || alternate == endpoint && other.Host != row.Host &&
+					!tcpReachabilityFailure(row.Cause)
 			}
 			if alternate.Port() != endpoint.Port() && tcpReachabilityFailure(other.Cause) && other.Control == "responding" {
 				otherPortFails = true
 			}
 		}
-		if tcpReachabilityFailure(row.Cause) {
-			if !sameIPResponds && otherPortFails {
-				return "ip-path-suspected"
-			}
+		switch {
+		case alternateNameResponds:
+			return "tls-name-selective"
+		case tcpReachabilityFailure(row.Cause) && !sameIPResponds && otherPortFails:
+			return "ip-path-suspected"
+		case otherIPResponds:
+			return "address-selective"
+		case tcpReachabilityFailure(row.Cause) && sameIPResponds:
+			return "tcp-port-selective"
+		case tcpReachabilityFailure(row.Cause):
 			return "tcp-path-selective"
+		}
+	}
+	if endpoint.IsValid() && row.Transport != "https" && row.Transport != "quic" &&
+		(row.Cause == "timeout" || row.Cause == "connect") {
+		for _, other := range observed {
+			alternate, _ := netip.ParseAddrPort(other.Endpoint)
+			if comparableApplicationObservation(row, other) && other.Transport == row.Transport && other.Host == row.Host &&
+				alternate.Addr() == endpoint.Addr() && alternate.Port() != endpoint.Port() && other.Cause == "responding" {
+				return "udp-port-selective"
+			}
 		}
 	}
 	switch {
@@ -92,4 +112,17 @@ func diagnoseRecoveryApplication(row applicationObservation, observed map[string
 
 func recoveryDiagnosisTTL(row applicationObservation, now time.Time) bool {
 	return row.At <= now.Unix() && now.Unix()-row.At < int64(applicationEvidenceTTL/time.Second)
+}
+
+func recoveryDiagnosisBasis(diagnosis string) string {
+	switch diagnosis {
+	case "reachable", "http-451", "invalid-certificate", "local-probe-error":
+		return "observed"
+	case "tls-name-selective", "address-selective", "quic-failed-tcp-responded", "tcp-port-selective", "udp-port-selective", "ip-path-suspected", "dns-discrepancy":
+		return "matched-controls"
+	case "inconclusive":
+		return "insufficient"
+	default:
+		return "path-difference"
+	}
 }

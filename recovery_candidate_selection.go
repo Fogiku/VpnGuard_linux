@@ -39,7 +39,6 @@ func selectApplicationCandidate(req RecoveryApplicationSearchRequest, saved []zS
 	activeTokens, _ := scopedZapretTokens(req.Target, active)
 	seen := map[string]bool{}
 	var best zStrategy
-	var bestQuality *applicationSearchQuality
 	highest := -1.0
 	for _, candidate := range candidates {
 		tokens, err := scopedZapretTokens(req.Target, candidate.Args)
@@ -56,7 +55,7 @@ func selectApplicationCandidate(req RecoveryApplicationSearchRequest, saved []zS
 			entry.Attempts > 0 && entry.Attempts == entry.Failed {
 			continue
 		}
-		if prior.Outcome != "topology-changed" && (key == prior.Strategy || family == prior.Family) && now-prior.At < int64((30*time.Minute)/time.Second) {
+		if prior.Outcome != "topology-changed" && (prior.Deployment == nil || prior.Deployment.State != "deferred") && (key == prior.Strategy || family == prior.Family) && now-prior.At < int64((30*time.Minute)/time.Second) {
 			continue
 		}
 		var cross applicationStrategyResult
@@ -67,8 +66,9 @@ func selectApplicationCandidate(req RecoveryApplicationSearchRequest, saved []zS
 		// starting probability. Separate IPs influence rank only.
 		score := (2.0 + 2*float64(entry.Passed) + float64(cross.Passed)) /
 			(4.0 + 2*float64(entry.Attempts) + float64(cross.Attempts))
-		if score > highest || score == highest && betterApplicationQuality(entry.Quality, bestQuality) {
-			best, highest, bestQuality = candidate, score, entry.Quality
+		score += 0.12 * (applicationQualityUtility(entry.Quality) - 0.5)
+		if score > highest {
+			best, highest = candidate, score
 		}
 	}
 	return best, highest >= 0
@@ -106,14 +106,18 @@ func appProfileTargets(profiles []zapretApplicationProfile) []RecoveryProbeTarge
 	return targets
 }
 
-// Availability is compared before quality. Compare measurements only within
-// the same application context and only where both variants have data.
-func betterApplicationQuality(a, b *applicationSearchQuality) bool {
-	if a == nil || b == nil || a.Passed < 2 || b.Passed < 2 || a.MedianMS == 0 || b.MedianMS == 0 {
-		return false
+// Quality adjusts ranking within a small portion of the availability score.
+// Unmeasured speed is neutral for a small response or a datagram protocol.
+func applicationQualityUtility(q *applicationSearchQuality) float64 {
+	if q == nil || q.Passed < 2 || q.MedianMS <= 0 {
+		return 0.5
 	}
-	if a.MedianMS+a.SpreadMS != b.MedianMS+b.SpreadMS {
-		return a.MedianMS+a.SpreadMS < b.MedianMS+b.SpreadMS
+	latency := 100 / (100 + float64(q.MedianMS))
+	stability := 50 / (50 + float64(max(q.SpreadMS, 0)))
+	throughput := 0.5
+	if q.MedianBPS > 0 {
+		bps := float64(q.MedianBPS)
+		throughput = bps / (bps + 5_000_000)
 	}
-	return a.MedianBPS > 0 && b.MedianBPS > 0 && a.MedianBPS > b.MedianBPS
+	return 0.40*latency + 0.30*stability + 0.30*throughput
 }

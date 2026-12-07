@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 )
 
-const zapretApplicationProfileLimit = 4
-const zapretApplicationEndpointLimit = 8
+const zapretApplicationProfileLimit = 12
+const zapretApplicationEndpointLimit = 32
+const zapretApplicationListDir = "/etc/vpnguard/nfqws2-ipsets"
 const zapretProfileHeader = "--qnum=200 --lua-init=@lua/zapret-lib.lua --lua-init=@lua/zapret-antidpi.lua"
 
 type zapretApplicationProfile struct {
@@ -66,6 +70,10 @@ func zapretMechanism(tokens string) string {
 }
 
 func composeZapretApplicationProfiles(base string, profiles []zapretApplicationProfile) (string, error) {
+	return composeZapretProfiles(base, profiles, "", nil)
+}
+
+func composeZapretProfiles(base string, profiles []zapretApplicationProfile, listDir string, lists map[string]string) (string, error) {
 	if len(profiles) == 0 {
 		return base, nil
 	}
@@ -74,21 +82,22 @@ func composeZapretApplicationProfiles(base string, profiles []zapretApplicationP
 		return "", errors.New("базовая стратегия не совместима с профилями приложений")
 	}
 	type group struct {
-		first, address string
-		addresses      []string
+		first, address, key string
+		addresses           []string
 	}
 	var groups []group
 	positions := make(map[string]int)
-	for i, profile := range profiles {
+	seen := make(map[struct{ host, transport, address string }]bool)
+	for _, profile := range profiles {
 		scoped, err := scopedZapretTokens(profile.Target, profile.args)
 		if err != nil {
 			return "", err
 		}
-		for _, other := range profiles[:i] {
-			if sameZapretApplicationScope(profile.Target, other.Target) {
-				return "", errors.New("два профиля на одном IPv4, транспорте и имени")
-			}
+		scope := struct{ host, transport, address string }{profile.Target.Host, profile.Target.Transport, profile.Target.Address.String()}
+		if seen[scope] {
+			return "", errors.New("два профиля на одном IPv4, транспорте и имени")
 		}
+		seen[scope] = true
 		address := profile.Target.Address.Addr().String()
 		key := zapretGroupKey(profile.Target, scoped)
 		index, exists := positions[key]
@@ -98,14 +107,29 @@ func composeZapretApplicationProfiles(base string, profiles []zapretApplicationP
 			}
 			index = len(groups)
 			positions[key] = index
-			groups = append(groups, group{first: scoped, address: address})
+			groups = append(groups, group{first: scoped, address: address, key: key})
 		}
 		groups[index].addresses = append(groups[index].addresses, address)
+	}
+	var layout string
+	if listDir != "" {
+		slices.SortFunc(groups, func(a, b group) int { return strings.Compare(a.key, b.key) })
+		keys := []string{base}
+		for _, entry := range groups {
+			keys = append(keys, entry.key)
+		}
+		layout = draftHash(strings.Join(keys, "\x00"))
 	}
 	parts := []string{zapretProfileHeader}
 	for i, entry := range groups {
 		slices.Sort(entry.addresses)
-		scoped := strings.Replace(entry.first, " --ipset-ip="+entry.address, " --ipset-ip="+strings.Join(entry.addresses, ","), 1)
+		filter := " --ipset-ip=" + strings.Join(entry.addresses, ",")
+		if listDir != "" {
+			path := filepath.Join(listDir, fmt.Sprintf("%s-%02d.list", layout, i+1))
+			filter = " --ipset=" + path
+			lists[path] = strings.Join(entry.addresses, "\n") + "\n"
+		}
+		scoped := strings.Replace(entry.first, " --ipset-ip="+entry.address, filter, 1)
 		if i == 0 {
 			parts = append(parts, "--name=vg-app-1", scoped)
 		} else {
@@ -123,7 +147,7 @@ func withZapretApplicationProfile(existing []zapretApplicationProfile, profile z
 	next := slices.DeleteFunc(slices.Clone(existing), func(other zapretApplicationProfile) bool {
 		return sameZapretApplicationScope(other.Target, profile.Target)
 	})
-	if len(next) == zapretApplicationEndpointLimit {
+	if len(next) >= zapretApplicationEndpointLimit {
 		return nil
 	}
 	return append(next, profile)
@@ -131,7 +155,7 @@ func withZapretApplicationProfile(existing []zapretApplicationProfile, profile z
 
 func (m *zapret2) applyZapretArgs(name, args string) bool {
 	clearZapretPathProofs()
-	m.running, m.startErr, m.installedArgs = "", "", ""
+	m.running, m.startErr, m.installedArgs, m.scopedRuntimeArgs = "", "", "", ""
 	m.checkedAt = time.Time{}
 	if err := S.WriteFile(zArgs, args+"\n", 0o644); err != nil {
 		m.startErr = "Не удалось записать параметры nfqws2"
@@ -163,12 +187,62 @@ func (m *zapret2) installScopedProfiles(base zStrategy, profiles []zapretApplica
 		m.appProfiles = profiles
 		return true
 	}
-	if !m.applyZapretArgs(base.Name, args) {
-		if previous == "" || !m.applyZapretArgs(base.Name, previous) {
-			m.appProfiles = nil
+
+	runtimeArgs := args
+	lists := make(map[string]string)
+	previousRuntime := m.scopedRuntimeArgs
+	if !Sim && len(profiles) > 0 {
+		runtimeArgs, err = composeZapretProfiles(base.Args, profiles, zapretApplicationListDir, lists)
+		if err != nil {
+			return false
 		}
-		return false
 	}
+	if runtimeArgs == previousRuntime && m.running == base.Name {
+		raw, err := S.ReadFile(zArgs)
+		owner := zapretQueueOwner()
+		if err != nil || strings.TrimSpace(raw) != runtimeArgs || owner == "" || !active(zUnit) {
+			return false
+		}
+		// Each address list is independent and is published with atomic rename.
+		// Move a scope to a new strategy only after withdrawing it from the old list.
+		before := make(map[string]string)
+		for path := range lists {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return false
+			}
+			before[path] = string(data)
+		}
+		if err := updateZapretLists(before, lists); err != nil {
+			return false
+		}
+		if owner != zapretQueueOwner() {
+			_ = updateZapretLists(lists, before)
+			return false
+		}
+		clearZapretPathProofs()
+		m.checkedAt = time.Time{}
+	} else {
+		if len(lists) > 0 {
+			if err := os.MkdirAll(zapretApplicationListDir, 0o700); err != nil || updateZapretLists(nil, lists) != nil {
+				return false
+			}
+		}
+		if !m.applyZapretArgs(base.Name, runtimeArgs) {
+			if previousRuntime == "" {
+				previousRuntime = previous
+			}
+			if previous == "" || !m.applyZapretArgs(base.Name, previousRuntime) {
+				m.appProfiles = nil
+			} else {
+				m.installedArgs, m.scopedRuntimeArgs = previous, previousRuntime
+				pruneZapretLists(previousRuntime)
+			}
+			return false
+		}
+		pruneZapretLists(runtimeArgs)
+	}
+	m.installedArgs, m.scopedRuntimeArgs = args, runtimeArgs
 	m.appProfiles = profiles
 	m.lastScopedReload = time.Now()
 	return true
@@ -232,4 +306,74 @@ func scopedZapretProfilesView() []map[string]any {
 			"checked": p.Checked.Unix(), "failures": p.Failures})
 	}
 	return rows
+}
+
+// nfqws2 monitors file-backed ipsets on use. Atomically replace each file so
+// the worker can retain its PID, queue and connection tracking state.
+func updateZapretLists(before, next map[string]string) error {
+	written := make(map[string]bool)
+	write := func(path, data string) error {
+		if err := savePrivateFile(path, []byte(data)); err != nil {
+			for restored := range written {
+				if old, exists := before[restored]; exists {
+					if restoreErr := savePrivateFile(restored, []byte(old)); restoreErr != nil {
+						Log("ERROR", "Восстановление списка nfqws2: %v", restoreErr)
+					}
+				} else {
+					_ = os.Remove(restored)
+				}
+			}
+			return err
+		}
+		written[path] = true
+		return nil
+	}
+	current := maps.Clone(before)
+	if current == nil {
+		current = make(map[string]string)
+	}
+	for path, data := range next {
+		nextAddrs := strings.Fields(data)
+		old := strings.Fields(before[path])
+		kept := slices.DeleteFunc(slices.Clone(old), func(addr string) bool { return !slices.Contains(nextAddrs, addr) })
+		if len(kept) == len(old) {
+			continue
+		}
+		// In nfqws2 an empty include file matches all addresses. A
+		// loopback placeholder cannot match an approved application IPv4.
+		if len(kept) == 0 {
+			kept = []string{"127.0.0.1"}
+		}
+		data := strings.Join(kept, "\n") + "\n"
+		if err := write(path, data); err != nil {
+			return err
+		}
+		current[path] = data
+	}
+	for path, data := range next {
+		if data != current[path] {
+			if err := write(path, data); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func pruneZapretLists(args string) {
+	entries, err := os.ReadDir(zapretApplicationListDir)
+	if err != nil {
+		return
+	}
+	used := make(map[string]bool)
+	for _, token := range strings.Fields(args) {
+		if path, ok := strings.CutPrefix(token, "--ipset="+zapretApplicationListDir+"/"); ok {
+			used[path] = true
+		}
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".list") && !used[entry.Name()] {
+			_ = os.Remove(filepath.Join(zapretApplicationListDir, entry.Name()))
+		}
+	}
 }

@@ -1043,11 +1043,11 @@ function recoveryQuality(q) {
 }
 function applicationRecoveryHistory(history) {
   return blockHtml({title:'Испытания приложений', empty:'Прикладных испытаний пока нет.',
-    cols:['Выход','Транспорт','Напрямую','Кандидат','Замер напрямую','Замер кандидата','Итог','Когда'],
+    cols:['Выход','Транспорт','Напрямую','Кандидат','Замер напрямую','Замер кандидата','Испытание','Применение','Когда'],
     rows:Object.values(history || {}).sort((a,b) => b.at - a.at).map(item =>
       [exitLabel(item.provider),item.transport,(item.direct || []).join(' / ') || '—',(item.candidate || []).join(' / ') || '—',
         item.directQuality ? recoveryQuality(item.directQuality) : (item.comparable ? `${item.directPassed}/2` : '—'),
-        item.candidateQuality ? recoveryQuality(item.candidateQuality) : (item.comparable ? `${item.candidatePassed}/3` : '—'),item.detail,displayDate(item.at * 1000)])});
+        item.candidateQuality ? recoveryQuality(item.candidateQuality) : (item.comparable ? `${item.candidatePassed}/3` : '—'),item.detail,item.deployment?.detail || (item.outcome === 'applied' ? 'Профиль применён' : '—'),displayDate(item.at * 1000)])});
 }
 
 function pProblemTraffic() {
@@ -1061,12 +1061,15 @@ function pProblemTraffic() {
   const diagnoses = {reachable:'Доступно','http-451':'Ответ HTTP 451','local-probe-error':'Локальный сбой пробы',
     inconclusive:'Причина не определена','invalid-certificate':'Сертификат не прошёл проверку',
     'tcp-reset-on-path':'TCP-сброс','tls-timeout':'Тайм-аут TLS','udp-path-selective':'Избирательно недоступен UDP','dns-discrepancy' :'Расхождение DNS','tls-name-selective':'Различаются TLS-имена на том же IP и порту',
-    'ip-path-suspected':'Подозрение на IP-фильтрацию или отказ маршрута','tcp-path-selective':'Сбой на этапе TCP',
+    'address-selective':'То же имя отвечает с другого IPv4','tcp-port-selective':'TCP отвечает на другом порту того же IPv4',
+    'udp-port-selective':'UDP отвечает на другом порту того же IPv4','ip-path-suspected':'Подозрение на IP-фильтрацию или отказ маршрута','tcp-path-selective':'Сбой на этапе TCP',
     'quic-failed-tcp-responded':'QUIC недоступен, HTTPS на том же адресе отвечает','quic-path-selective':'Избирательно недоступен QUIC','tls-path-selective':'Сбой TLS','application-timeout':'Тайм-аут приложения'};
+  const diagnosisBasis = {observed:'Наблюдаемый результат','matched-controls':'Сопоставимые контрольные пробы',
+    'path-difference':'Различие между выходами',insufficient:'Недостаточно данных'};
   const observations = Object.entries(S.applicationEvidence || {}).sort((a,b) => b[1].at - a[1].at);
   const registry = blockHtml({title:'Реестр проблемного трафика', empty:'Нет сохранённых парных проб.',
-    cols:['Политика и выходы','Транспорт','Вывод','Основной','Резерв','Стабильные пробы','Когда'],
-    rows:observations.map(([id,row]) => [id,row.transport || row.source || 'https',diagnoses[row.diagnosis] || '—',row.cause,row.control,
+    cols:['Политика и выходы','Транспорт','Вывод','Основание','Основной','Резерв','Стабильные пробы','Когда'],
+    rows:observations.map(([id,row]) => [id,row.transport || row.source || 'https',diagnoses[row.diagnosis] || '—',diagnosisBasis[row.diagnosisBasis] || '—',row.cause,row.control,
       row.stableProbes ? `${row.stableProbes} за ${row.at - row.stableSince} с` : '—',displayDate(row.at * 1000)])});
   const eligible = observations.filter(([,row]) => row.active && row.endpoint && Date.now() / 1000 - row.at < 240);
   const searchForm = eligible.length ? `<div class="card"><form id="app-recovery-search">

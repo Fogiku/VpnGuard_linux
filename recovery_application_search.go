@@ -34,6 +34,13 @@ type RecoveryApplicationSearchResult struct {
 	CandidatePassed  int                       `json:"candidatePassed"`
 	DirectQuality    *applicationSearchQuality `json:"directQuality,omitempty"`
 	CandidateQuality *applicationSearchQuality `json:"candidateQuality,omitempty"`
+	Deployment       *applicationDeployment    `json:"deployment,omitempty"`
+	pathProof        *RecoveryProof
+}
+
+type applicationDeployment struct {
+	State  string `json:"state"`
+	Detail string `json:"detail"`
 }
 
 type RecoveryApplicationSearchAdapter interface {
@@ -64,6 +71,7 @@ type applicationSearchJob struct {
 	queuedAt                   time.Time
 	priority                   int
 	generation                 uint64
+	automatic                  bool
 }
 
 var applicationSearch struct {
@@ -114,16 +122,25 @@ func startRecoveryApplicationSearch(ctx context.Context) {
 				index := recoverySearchNext(applicationSearch.pending, time.Now())
 				job := applicationSearch.pending[index]
 				jobCtx, cancel := context.WithCancel(ctx)
-				if job.req.AllowLive {
+				if job.automatic {
 					applicationSearch.cancelAutomatic = cancel
 				}
 				applicationSearch.running = job.provider
 				applicationSearch.pending = append(applicationSearch.pending[:index], applicationSearch.pending[index+1:]...)
 				applicationSearch.Unlock()
 				result := executeApplicationSearch(jobCtx, job)
-				cancelled := jobCtx.Err() != nil && result.Outcome != "applied"
+				cancelled := jobCtx.Err() != nil
+				if cancelled && result.Outcome == "qualified" {
+					if result.Deployment == nil {
+						result.Deployment = &applicationDeployment{"cancelled", "Сессия изменена после испытания"}
+					}
+					cancelled = false
+				}
 				cancel()
 				finishApplicationSearch(job, result, cancelled)
+				if !cancelled && job.automatic && !job.req.AllowLive && result.Outcome == "qualified" {
+					recordQualifiedReserve(job, result)
+				}
 			}
 		}
 	}()
@@ -242,13 +259,17 @@ func enqueueApplicationSearch(provider string, plan applicationProbePlan, row ap
 		(target.Address.Port() != 443 || target.Transport != "https" && target.Transport != "quic") {
 		return "", errors.New("для zapret2 доступны профили TLS и QUIC на порту 443")
 	}
-	if auto && provider != plan.primary {
-		return "", errors.New("автозамена разрешена только для основного выхода политики")
+	if auto && provider != plan.primary && (provider != plan.reserve || p.Exit().Queue || p.ID() == "direct") {
+		return "", errors.New("испытательный выход должен входить в прикладную политику")
 	}
 	observation := applicationTargetKey(plan.name, plan.primary, plan.reserve, plan.target)
 	network := wanIface() + "\x00" + cfg("zapret.componentNetwork", "")
 	familyContext := draftHash(provider + "\x00" + target.Host + "\x00" + target.Transport + "\x00" + row.Diagnosis + "\x00" + network)
-	key := draftHash(provider + "\x00" + row.Revision + "\x00" + row.Diagnosis + "\x00" + network)
+	contextParts := []string{provider, row.Revision, row.Diagnosis, network}
+	if provider != plan.primary {
+		contextParts = append(contextParts, observation)
+	}
+	key := draftHash(strings.Join(contextParts, "\x00"))
 	applicationSearch.Lock()
 	defer applicationSearch.Unlock()
 	generation := applicationSearch.optimizer.Generation
@@ -263,14 +284,7 @@ func enqueueApplicationSearch(provider string, plan applicationProbePlan, row ap
 	}
 	now := time.Now()
 	previous := applicationSearch.history[key]
-	retryDelay := 15 * time.Minute
-	if previous.Outcome == "topology-changed" {
-		retryDelay = 45 * time.Second
-	} else if previous.Outcome == "deferred" {
-		retryDelay = 2 * time.Minute
-	} else if previous.Outcome == "exhausted" {
-		retryDelay = 12 * time.Hour
-	}
+	retryDelay := applicationSearchRetry(provider, previous)
 	if auto && now.Sub(time.Unix(previous.At, 0)) < retryDelay {
 		return key, nil
 	}
@@ -285,7 +299,7 @@ func enqueueApplicationSearch(provider string, plan applicationProbePlan, row ap
 		return ok && allowed && current.primary == provider && current.target.policy.Country == "" &&
 			recoveryTarget(current.target) == target && (provider != "zapret" || zapretScopedHostAllowed(target.Host))
 	}
-	req := RecoveryApplicationSearchRequest{Target: target, Diagnosis: row.Diagnosis, Context: key, FamilyContext: familyContext, AllowLive: auto,
+	req := RecoveryApplicationSearchRequest{Target: target, Diagnosis: row.Diagnosis, Context: key, FamilyContext: familyContext, AllowLive: auto && provider == plan.primary,
 		scopeAllowed: scopeAllowed, sessionCurrent: func() bool { return currentOptimizerGeneration(generation) }, stillNeeded: func() bool {
 			saved, ok := currentSearchObservation(observation, target)
 			return currentOptimizerGeneration(generation) && ok && saved.Revision == row.Revision && saved.Diagnosis != "ip-path-suspected" && scopeAllowed()
@@ -297,7 +311,7 @@ func enqueueApplicationSearch(provider string, plan applicationProbePlan, row ap
 	if row.Diagnosis == "ip-path-suspected" || plan.priority {
 		priority += 2
 	}
-	applicationSearch.pending = append(applicationSearch.pending, applicationSearchJob{key, provider, observation, req, now, priority, generation})
+	applicationSearch.pending = append(applicationSearch.pending, applicationSearchJob{key, provider, observation, req, now, priority, generation, auto})
 	applicationSearch.inUse[key] = true
 	select {
 	case applicationSearch.wake <- struct{}{}:
@@ -312,26 +326,62 @@ func queueAutomaticRecoverySearch(plan applicationProbePlan, row applicationObse
 		enabled = cfgBool("net.selfHealEgress", false)
 	}
 	if enabled || optimizerView().Mode == "running" {
-		_, _ = enqueueApplicationSearch(plan.primary, plan, row, true)
+		queueRecoveryPlan(plan, row)
 	}
 }
 
+func queueRecoveryPlan(plan applicationProbePlan, row applicationObservation) {
+	if row.Diagnosis == "ip-path-suspected" || plan.primary == "zapret" || plan.target.policy.network() != "udp" {
+		_, _ = enqueueApplicationSearch(plan.primary, plan, row, true)
+	}
+	if row.Control == "responding" && row.Diagnosis != "ip-path-suspected" {
+		_, _ = enqueueApplicationSearch(plan.reserve, plan, row, true)
+	}
+}
+
+func applicationSearchRetry(provider string, previous applicationSearchRecord) time.Duration {
+	if previous.Deployment != nil {
+		switch previous.Deployment.State {
+		case "deferred":
+			return 45 * time.Second
+		case "rejected", "capacity", "disabled":
+			return 20 * time.Second
+		}
+	}
+	if previous.Outcome == "topology-changed" {
+		return 45 * time.Second
+	}
+	switch previous.Outcome {
+	case "deferred":
+		return 30 * time.Second
+	case "exhausted":
+		return time.Hour
+	case "qualified", "applied", "direct-responding":
+		return 10 * time.Minute
+	case "no-improvement", "matrix-failed":
+		if provider == "zapret" {
+			return 15 * time.Second
+		}
+	}
+	return 2 * time.Minute
+}
+
 func scheduleRecoveryApplicationSearch(ctx context.Context) {
-	tick := time.NewTicker(20 * time.Second)
+	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-tick.C:
-			if optimizerView().Mode != "running" {
+			if mode := optimizerView().Mode; mode != "running" && (mode != "auto" || !cfgBool("zapret.reservePool", false) && !cfgBool("net.selfHealEgress", false)) {
 				continue
 			}
 			rows := applicationEvidenceView()
 			for _, plan := range currentApplicationSearchPlans() {
 				row := rows[applicationTargetKey(plan.name, plan.primary, plan.reserve, plan.target)]
 				if row.Active && row.StableProbes >= 3 && row.At-row.StableSince >= 30 && recoveryDiagnosisTTL(row, now) {
-					_, _ = enqueueApplicationSearch(plan.primary, plan, row, true)
+					queueAutomaticRecoverySearch(plan, row)
 				}
 			}
 		}
@@ -339,7 +389,7 @@ func scheduleRecoveryApplicationSearch(ctx context.Context) {
 }
 
 func executeApplicationSearch(ctx context.Context, job applicationSearchJob) RecoveryApplicationSearchResult {
-	if ctx.Err() != nil || job.req.AllowLive && !currentOptimizerGeneration(job.generation) || requireNoNetplanChange() != nil || requireNoRelease() != nil {
+	if ctx.Err() != nil || job.automatic && !currentOptimizerGeneration(job.generation) || requireNoNetplanChange() != nil || requireNoRelease() != nil {
 		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: "Сетевые изменения или остановка агента"}
 	}
 	plan, planOK := resolveApplicationSearchPlan(job.observation)
@@ -347,7 +397,8 @@ func executeApplicationSearch(ctx context.Context, job applicationSearchJob) Rec
 	rtMu.Lock()
 	allowed := !rt.Global.strictGeo() && !rt.Policy[job.provider].Disabled
 	rtMu.Unlock()
-	if !planOK || !proofOK || !allowed || plan.target.policy.Country != "" {
+	if !planOK || !proofOK || !allowed || plan.target.policy.Country != "" ||
+		job.automatic && job.provider != plan.primary && job.provider != plan.reserve {
 		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: "Прикладное наблюдение или политика изменились"}
 	}
 	budget := currentResourceBudget()
@@ -356,7 +407,7 @@ func executeApplicationSearch(ctx context.Context, job applicationSearchJob) Rec
 		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: "Лимит диагностической нагрузки"}
 	}
 	defer finish()
-	if observation.Diagnosis == "ip-path-suspected" {
+	if observation.Diagnosis == "ip-path-suspected" && job.provider == plan.primary {
 		return verifyRecoveryIPHypothesis(ctx, plan, observation)
 	}
 	p := findEgress(job.provider)
@@ -372,7 +423,9 @@ func executeApplicationSearch(ctx context.Context, job applicationSearchJob) Rec
 		result, err = measureRecoveryTunnelApplication(ctx, job.provider, plan.target)
 	}
 	if err != nil {
-		result.Outcome, result.Detail = "deferred", err.Error()
+		if result.Outcome == "" || result.Outcome == "inconclusive" {
+			result.Outcome, result.Detail = "deferred", err.Error()
+		}
 	}
 	return result
 }

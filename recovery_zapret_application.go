@@ -95,7 +95,8 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 	if len(proposed) > 1 {
 		delete(job, "application")
 		job["applications"] = appProfileTargets(proposed)
-		stability := runIsolatedReserveJobContext(ctx, job, 3*time.Minute)
+		job["matrixRepeat"] = appProfileTargets(regressionProfiles(proposed, req.Target))
+		stability := runIsolatedReserveJobContext(ctx, job, 7*time.Minute)
 		if !stability.Measured || !stability.Passed {
 			result.Outcome = "matrix-failed"
 			result.Detail += " · " + stability.Detail
@@ -103,23 +104,33 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 		}
 		result.Detail += " · " + stability.Detail
 	}
-	if len(proposed) == 0 || !req.AllowLive || ctx.Err() != nil || !req.stillNeeded() || !zapretApplicationAutoEnabled() {
+	if !req.AllowLive {
+		return result, nil
+	}
+	if len(proposed) == 0 {
+		result.Deployment = &applicationDeployment{"capacity", "Набор действующих профилей заполнен"}
+		return result, nil
+	}
+	if !zapretApplicationAutoEnabled() {
+		result.Deployment = &applicationDeployment{"disabled", "Автоматическое применение профилей выключено"}
+		return result, nil
+	}
+	if ctx.Err() != nil || !req.stillNeeded() {
+		result.Deployment = &applicationDeployment{"deferred", "Причина испытания изменилась или сессия остановлена"}
 		return result, nil
 	}
 	// Confirm general services and sustained transfer with the combined
 	// configuration before opening a short live verification window.
 	regression := isolatedJobContext(ctx, args, targets, video, false, original.Args, "", false, "")
 	if !regression.Measured || !regression.Passed {
-		result.Detail += " · Контрольные сервисы или длительная проверка не подтвердили замену"
+		result.Deployment = &applicationDeployment{"rejected", "Контрольные сервисы или длительная проверка не подтвердили замену"}
 		return result, nil
 	}
 	if ctx.Err() != nil || !m.commitApplicationProfile(ctx, req, original, activeProfiles, proposed, network, deployed) {
-		result.Outcome = "topology-changed"
-		result.Detail += " · Для установки требуется свежая проверка профилей и маршрута"
+		result.Deployment = &applicationDeployment{"deferred", "Для установки требуется свежая проверка профилей и маршрута"}
 		return result, nil
 	}
-	result.Outcome = "applied"
-	result.Detail += " · Прикладной профиль проверен на шлюзе"
+	result.Deployment = &applicationDeployment{"applied", "Прикладной профиль проверен на шлюзе"}
 	return result, nil
 }
 
@@ -155,7 +166,7 @@ func (m *zapret2) commitApplicationProfile(ctx context.Context, req RecoveryAppl
 
 func (m *zapret2) commitApplicationProfileLocked(ctx context.Context, req RecoveryApplicationSearchRequest, original zStrategy, baseline, proposed []zapretApplicationProfile, network, deployed string) bool {
 	current := m.index(m.running)
-	if current < 0 || time.Since(m.lastScopedReload) < 2*time.Minute || m.nfqDiagnosticPressure(time.Now()) ||
+	if current < 0 || m.nfqDiagnosticPressure(time.Now()) ||
 		m.strat[current].Args != original.Args || m.poolKey("") != network ||
 		m.stopping.Load() || !zapretApplicationAutoEnabled() || !req.stillNeeded() ||
 		requireNoNetplanChange() != nil || requireNoRelease() != nil {
@@ -178,7 +189,12 @@ func (m *zapret2) commitApplicationProfileLocked(ctx context.Context, req Recove
 			proposed[i].Expires = now.Add(30 * time.Minute)
 		}
 	}
-	if !allow("zapret.pick", cfgInt("zapret.recoveryLimit", 3), time.Hour) {
+	operation, limit, interval := "zapret.pick", cfgInt("zapret.recoveryLimit", 3), 2*time.Minute
+	runtime, err := composeZapretProfiles(original.Args, proposed, zapretApplicationListDir, make(map[string]string))
+	if err == nil && runtime == m.scopedRuntimeArgs {
+		operation, limit, interval = "zapret.app-addresses", 12, 30*time.Second
+	}
+	if now.Sub(m.lastScopedReload) < interval || !allow(operation, limit, time.Hour) {
 		return false
 	}
 	previous := m.appProfiles
@@ -196,8 +212,11 @@ func (m *zapret2) commitApplicationProfileLocked(ctx context.Context, req Recove
 	if general.setupError != "" || general.total == 0 || general.passed != general.total || !zapretApplicationAutoEnabled() {
 		return rollback()
 	}
-	for i := range m.appProfiles {
-		target := zapretRecoveryTarget(m.appProfiles[i].Target)
+	for _, selected := range regressionProfiles(m.appProfiles, req.Target) {
+		i := slices.IndexFunc(m.appProfiles, func(profile zapretApplicationProfile) bool {
+			return sameZapretApplicationScope(profile.Target, selected.Target)
+		})
+		target := zapretRecoveryTarget(selected.Target)
 		if !m.probeRecoveryApplicationLocked(ctx, target, wanIface()) ||
 			currentZapretPathProof(target, wanIface(), time.Now()).Cause != "responding" {
 			return rollback()
@@ -234,4 +253,23 @@ func rebaseAfterScopedRetirement(before, live, proposed []zapretApplicationProfi
 	return slices.DeleteFunc(slices.Clone(proposed), func(profile zapretApplicationProfile) bool {
 		return !profile.Expires.IsZero() && !present(live, profile)
 	}), true
+}
+
+// Repeat the changed endpoint and rotate checks through the oldest evidence.
+// The isolated matrix still verifies every active endpoint at least once.
+func regressionProfiles(profiles []zapretApplicationProfile, changed RecoveryProbeTarget) []zapretApplicationProfile {
+	ordered := slices.Clone(profiles)
+	slices.SortStableFunc(ordered, func(a, b zapretApplicationProfile) int {
+		switch {
+		case sameZapretApplicationScope(a.Target, b.Target):
+			return 0
+		case sameZapretApplicationScope(a.Target, changed):
+			return -1
+		case sameZapretApplicationScope(b.Target, changed):
+			return 1
+		default:
+			return a.Checked.Compare(b.Checked)
+		}
+	})
+	return ordered[:min(len(ordered), 4)]
 }

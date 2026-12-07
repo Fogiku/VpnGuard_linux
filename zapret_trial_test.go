@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,6 +85,7 @@ func TestZapretTrialLinux(t *testing.T) {
 	}
 	t.Run("bound-UDP-queue-window", testBoundApplicationQueueWindow)
 	t.Run("restart-and-throughput", func(t *testing.T) { testNFQueueRestartAndThroughput(t, stop) })
+	t.Run("qualification-live-address-reload", testNFQueueLiveAddressReload)
 
 }
 
@@ -135,9 +137,9 @@ func testBoundApplicationQueueWindow(t *testing.T) {
 	t.Logf("%d of 16 marked datagrams entered NFQUEUE, all reached the receiver", queued)
 }
 
-func startFixtureQueue(t *testing.T) (*exec.Cmd, func()) {
+func startFixtureQueue(t *testing.T, args ...string) (*exec.Cmd, func()) {
 	t.Helper()
-	c := exec.Command("/opt/zapret2/nfq2/nfqws2", "--qnum=200")
+	c := exec.Command("/opt/zapret2/nfq2/nfqws2", append([]string{"--qnum=200"}, args...)...)
 	c.Dir, c.Stderr = "/opt/zapret2", os.Stderr
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
@@ -268,4 +270,94 @@ func testNFQueueRestartAndThroughput(t *testing.T, stop func()) {
 		t.Fatalf("NFQUEUE counters: %s depth=%d drops=%d err=%v", out, depth, drops, err)
 	}
 	t.Logf("UDP, 256 × 512 bytes: plain %.0f packets/s, NFQUEUE %.0f packets/s, queue drops %d", 256/plain.Seconds(), 256/queued.Seconds(), drops)
+}
+
+func testNFQueueLiveAddressReload(t *testing.T) {
+	kernelCommand(t, "ip", "addr", "add", "192.0.2.6/32", "dev", "lo")
+	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.LocalAddr().(*net.UDPAddr).Port
+	dir := t.TempDir()
+	path, debug := filepath.Join(dir, "addresses"), filepath.Join(dir, "nfqws2.log")
+	addresses := []string{"192.0.2.5", "192.0.2.6"}
+	lists := map[string]string{path: addresses[0] + "\n"}
+	if err := updateZapretLists(nil, lists); err != nil {
+		t.Fatal(err)
+	}
+	worker, stop := startFixtureQueue(t, "--debug=@"+debug, "--filter-l3=ipv4", "--filter-udp="+strconv.Itoa(port), "--ipset="+path)
+	defer stop()
+	rules := fmt.Sprintf(`table inet vg_nfq_reload {
+ chain sample { type filter hook output priority mangle; policy accept;
+   ip daddr {192.0.2.5, 192.0.2.6} udp dport %d counter queue num 200
+ }
+}`, port)
+	if out, code := S.Run(4*time.Second, rules, "nft", "-f", "-"); code != 0 {
+		t.Fatal(out)
+	}
+	defer run("nft", "delete", "table", "inet", "vg_nfq_reload")
+
+	var sockets [2]*net.UDPConn
+	for i, ip := range addresses {
+		socket, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.ParseIP(ip), Port: port})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer socket.Close()
+		sockets[i] = socket
+	}
+	seconds := 20
+	if setting := os.Getenv("VPNGUARD_NFQUEUE_SOAK_SECONDS"); setting != "" {
+		seconds, err = strconv.Atoi(setting)
+		if err != nil || seconds < 5 || seconds > 1800 {
+			t.Fatal("VPNGUARD_NFQUEUE_SOAK_SECONDS must be an integer from 5 to 1800")
+		}
+	}
+	started := time.Now()
+	changes, packets := 0, 0
+	var maxDelay time.Duration
+	var received [1]byte
+	for time.Since(started) < time.Duration(seconds)*time.Second {
+		nextChange := started.Add(time.Duration(changes+1) * time.Second)
+		if time.Now().After(nextChange) {
+			changes++
+			next := map[string]string{path: addresses[changes%2] + "\n"}
+			if err := updateZapretLists(lists, next); err != nil {
+				t.Fatal(err)
+			}
+			lists = next
+		}
+		for _, socket := range sockets {
+			sent := time.Now()
+			_ = listener.SetReadDeadline(sent.Add(time.Second))
+			if _, err := socket.Write([]byte{byte(packets)}); err != nil {
+				t.Fatal(err)
+			}
+			if n, _, err := listener.ReadFromUDP(received[:]); err != nil || n != 1 || received[0] != byte(packets) {
+				t.Fatalf("canary %d was lost during list publication: %v", packets, err)
+			}
+			packets++
+			maxDelay = max(maxDelay, time.Since(sent))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	queueStats, err := os.ReadFile("/proc/net/netfilter/nfnetlink_queue")
+	depth, drops, ok := nfqLoad(string(queueStats))
+	if err != nil || !ok || drops != 0 || zapretQueueOwner() != strconv.Itoa(worker.Process.Pid) {
+		t.Fatalf("queue changed or dropped packets: owner=%s depth=%d drops=%d err=%v", zapretQueueOwner(), depth, drops, err)
+	}
+	output, code := run("nft", "list", "chain", "inet", "vg_nfq_reload", "sample")
+	if code != 0 || queuedProbePackets(output) != packets {
+		t.Fatalf("packet counter mismatch, sent %d: %s", packets, output)
+	}
+	stop()
+	log, err := os.ReadFile(debug)
+	if err != nil || strings.Count(string(log), "Loaded 1 ip/subnets") < changes ||
+		!strings.Contains(string(log), "ipset check for 192.0.2.6 : positive") {
+		t.Fatalf("no proof that nfqws2 consumed the replacement list: changes=%d reads=%d err=%v", changes, strings.Count(string(log), "Loaded 1 ip/subnets"), err)
+	}
+	t.Logf("LAB QUALIFICATION: %v, %d ipset changes, %d UDP canaries, %d queue drops, max round trip %v, queue owner stayed %d",
+		time.Since(started).Round(time.Millisecond), changes, packets, drops, maxDelay.Round(time.Microsecond), worker.Process.Pid)
 }

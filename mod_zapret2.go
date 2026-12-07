@@ -72,6 +72,7 @@ type zapret2 struct {
 	retryAt            time.Time
 	startErr           string
 	installedArgs      string
+	scopedRuntimeArgs  string
 	appProfiles        []zapretApplicationProfile
 	lastScopedReload   time.Time
 	queuePressureUntil time.Time
@@ -152,7 +153,13 @@ func zapretWait(delay time.Duration) {
 
 func (m *zapret2) apply(i int) bool {
 	m.appProfiles = nil
-	return m.applyZapretArgs(m.strat[i].Name, m.strat[i].Args)
+	if m.applyZapretArgs(m.strat[i].Name, m.strat[i].Args) {
+		if !Sim {
+			pruneZapretLists(m.strat[i].Args)
+		}
+		return true
+	}
+	return false
 }
 
 type siteCheck struct {
@@ -758,13 +765,21 @@ func (m *zapret2) setLocked(k, v string) error {
 	}
 	m.fails = 0
 	if k == "zapret.hosts" || k == "zapret.exclude" {
-		if err := S.WriteFile("/etc/vpnguard/zapret-"+strings.TrimPrefix(k, "zapret.")+".txt", v+"\n", 0o644); err != nil {
+		path := "/etc/vpnguard/zapret-" + strings.TrimPrefix(k, "zapret.") + ".txt"
+		var err error
+		if _, ok := S.(realSys); ok {
+			err = savePrivateFile(path, []byte(v+"\n"))
+		} else {
+			err = S.WriteFile(path, v+"\n", 0o644)
+		}
+		if err != nil {
 			return fmt.Errorf("настройка сохранена, запись списка доменов: %w", err)
 		}
-		if cfgBool("zapret.enabled", true) {
-			if output, code := run("systemctl", "restart", zUnit); code != 0 {
-				return fmt.Errorf("список сохранён, ошибка перезапуска %s (%d): %s", zUnit, code, strings.TrimSpace(output))
+		if cfgBool("zapret.enabled", true) && active(zUnit) {
+			if output, code := run("systemctl", "kill", "--signal=HUP", "--kill-who=main", zUnit); code != 0 {
+				return fmt.Errorf("список сохранён, ошибка обновления %s (%d): %s", zUnit, code, strings.TrimSpace(output))
 			}
+			clearZapretPathProofs()
 		}
 		Emit("routes.changed", "zapret")
 	}

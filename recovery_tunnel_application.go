@@ -59,6 +59,7 @@ func measureRecoveryTunnelApplication(ctx context.Context, id string, target app
 	result.Outcome = "no-improvement"
 	if result.Candidate[0] == "responding" && result.Candidate[1] == "responding" && result.Candidate[2] == "responding" {
 		result.Outcome = "qualified"
+		result.pathProof = previous
 	}
 	result.Detail = "Три независимые пробы через назначенный интерфейс за 30 секунд"
 	return result, nil

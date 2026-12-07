@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,7 +51,7 @@ func TestRecoveryQualityAndCDNRetirement(t *testing.T) {
 		{Outcome: "timeout"},
 	}, time.Second)
 	if quality.Samples != 3 || quality.Passed != 2 || quality.SpreadMS != 10 ||
-		!betterApplicationQuality(quality, &applicationSearchQuality{Passed: 2, MedianMS: 60, SpreadMS: 10}) {
+		applicationQualityUtility(quality) <= applicationQualityUtility(&applicationSearchQuality{Passed: 2, MedianMS: 180, SpreadMS: 80}) {
 		t.Fatalf("unexpected quality: %#v", quality)
 	}
 
@@ -81,5 +84,64 @@ func TestNTPValidatesOrigin(t *testing.T) {
 	reply[31]++
 	if validNTPReply(reply, request) {
 		t.Fatal("unrelated response accepted")
+	}
+}
+
+func TestHotScopedListsAndDeploymentHistory(t *testing.T) {
+	profiles := testScopedProfiles()
+	base := builtinZapretStrategies()[0].Args
+	oldLists, nextLists := make(map[string]string), make(map[string]string)
+	dir := t.TempDir()
+	before, err := composeZapretProfiles(base, profiles, dir, oldLists)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles[0].Target.Address = netip.MustParseAddrPort("192.0.2.6:443")
+	after, err := composeZapretProfiles(base, profiles, dir, nextLists)
+	if err != nil || before != after || strings.Contains(after, "--ipset-ip") {
+		t.Fatalf("address change altered live arguments: %v %q %q", err, before, after)
+	}
+	if err := updateZapretLists(nil, oldLists); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateZapretLists(oldLists, nextLists); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range nextLists {
+		data, err := os.ReadFile(path)
+		if string(data) != content || err != nil {
+			t.Fatalf("loaded %q want %q: %v", data, content, err)
+		}
+	}
+	for ip := 7; ip <= 22; ip++ {
+		profile := profiles[0]
+		profile.Target.Address = netip.MustParseAddrPort(fmt.Sprintf("192.0.2.%d:443", ip))
+		profiles = append(profiles, profile)
+	}
+	if _, err := composeZapretApplicationProfiles(base, profiles); err != nil {
+		t.Fatalf("expanded CDN group was rejected: %v", err)
+	}
+
+	result := RecoveryApplicationSearchResult{Outcome: "qualified", Family: "only", Deployment: &applicationDeployment{State: "rejected"}}
+	record := recordApplicationSearch(applicationSearchRecord{}, applicationSearchJob{}, result, 1000)
+	if record.Trials["only"].Passed != 1 || record.Deployment.State != "rejected" || applicationSearchRetry("zapret", record) > 30*time.Second {
+		t.Fatalf("deployment failure changed qualification: %+v", record)
+	}
+}
+
+func TestRecoveryDiagnosticsEvidenceAcrossEndpoints(t *testing.T) {
+	proof := &RecoveryProof{Source: "https", Strategy: "generation", ExpiresAt: 190}
+	row := applicationObservation{At: 120, Primary: "direct", Host: "app.example", Endpoint: "192.0.2.5:443",
+		Transport: "https", PrimaryProof: proof, Cause: "tcp-reset", Control: "responding"}
+	other := row
+	other.Endpoint, other.Cause = "192.0.2.6:443", "responding"
+	evidence := map[string]applicationObservation{"control": other}
+	if d := diagnoseRecoveryApplication(row, evidence); d != "address-selective" || recoveryDiagnosisBasis(d) != "matched-controls" {
+		t.Fatal(d)
+	}
+	other.PrimaryPath = "different-path"
+	evidence["control"] = other
+	if d := diagnoseRecoveryApplication(row, evidence); d != "tcp-reset-on-path" || recoveryDiagnosisBasis(d) != "path-difference" {
+		t.Fatal(d)
 	}
 }

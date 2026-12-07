@@ -126,7 +126,7 @@ def verify(job):
     app = job.get('application')
     matrix = job.get('applications')
     endpoints = matrix or ([app] if app else [])
-    if len(endpoints) > 8:
+    if len(endpoints) > 32:
         raise ValueError('слишком много прикладных целей')
     for host in (() if endpoints else ('www.youtube.com', 'gateway.discord.gg', 'example.com')):
         try:
@@ -213,7 +213,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                         AppOutcome=outcome, AppSample=sample)
 
                         if matrix:
-                            return qualify_matrix(matrix, sample, time.sleep)
+                            return qualify_matrix(matrix, sample, time.sleep, job.get("matrixRepeat"))
                         return sample(app)
                     if job.get('enduranceOnly'):
                         progress(job, phase + ' · 90 секунд видео, CDN и Discord')
@@ -351,15 +351,19 @@ APPLICATION_FAILURES = {'http-451', 'timeout', 'connect-timeout', 'connect', 'tl
 APPLICATION_OUTCOMES = APPLICATION_FAILURES | {'responding', 'http-other', 'tls-certificate'}
 
 
-def qualify_matrix(targets, sample, wait):
+def qualify_matrix(targets, sample, wait, repeated=None):
+    if repeated is not None and (not repeated or len(repeated) > 4 or any(target not in targets for target in repeated)):
+        raise ValueError('неверный список повторных прикладных проб')
     for round_index in range(3):
         if round_index:
             wait(15)
-        for target in targets:
+        for target in (targets if not round_index or repeated is None else repeated):
             observed = sample(target)
             if not observed['Measured'] or not observed['Passed']:
                 return result(False, observed['Measured'], 'Совместная серия профилей прервана')
-    return result(True, True, 'Все профили прошли три совместные серии за 30 секунд')
+    if repeated is None or len(repeated) == len(targets):
+        return result(True, True, 'Все профили прошли три совместные серии за 30 секунд')
+    return result(True, True, f'Проверено профилей: {len(targets)} · ещё две серии для {len(repeated)} целей')
 
 
 def qualify_application(job, probe, wait):
