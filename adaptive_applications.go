@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -69,6 +72,15 @@ func (p ApplicationPolicy) target() (applicationTarget, error) {
 		if !reDomain.MatchString(dnsName(strings.TrimPrefix(u.Path, "/"))) || u.RawQuery != "" || u.ForceQuery {
 			return applicationTarget{}, errors.New("для DNS/UDP укажите dns://резолвер/контрольный-домен")
 		}
+	case "udp-echo", "source-a2s":
+		scheme = p.Transport
+		port = 0
+		if p.Transport == "source-a2s" {
+			port = 27015
+		}
+		if u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.ForceQuery {
+			return applicationTarget{}, errors.New("для UDP укажите только имя сервера и порт")
+		}
 	default:
 		return applicationTarget{}, errors.New("неизвестный транспорт приложения")
 	}
@@ -81,6 +93,9 @@ func (p ApplicationPolicy) target() (applicationTarget, error) {
 			return applicationTarget{}, errors.New("некорректный порт HTTPS")
 		}
 	}
+	if port == 0 {
+		return applicationTarget{}, errors.New("для UDP echo укажите явный порт")
+	}
 	return applicationTarget{p, dnsName(u.Hostname()), netip.AddrPortFrom(ip, uint16(port))}, nil
 }
 
@@ -90,7 +105,7 @@ func safeApplicationIPv4(ip netip.Addr) bool {
 }
 
 func (p ApplicationPolicy) network() string {
-	if p.Transport == "quic" || p.Transport == "dns-udp" {
+	if p.Transport == "quic" || p.Transport == "dns-udp" || p.Transport == "udp-echo" || p.Transport == "source-a2s" {
 		return "udp"
 	}
 	return "tcp"
@@ -213,7 +228,7 @@ func recordApplicationProbe(previous, row applicationObservation) applicationObs
 	}
 	row.Recoveries = 0
 	switch row.Cause {
-	case "connect", "connect-timeout", "tls", "http-451", "timeout", "dns-error":
+	case "connect", "connect-timeout", "tcp-refused", "tcp-reset", "tls", "tls-timeout", "response-timeout", "http-451", "timeout", "dns-error":
 		row.Failures = min(2, row.Failures+1)
 	default:
 		row.Failures, row.Active = 0, false
@@ -230,6 +245,8 @@ func probeApplication(ctx context.Context, target applicationTarget, binding dns
 		return probeQUICApplication(ctx, target, binding)
 	case "dns-udp":
 		return probeUDPApplication(ctx, target, binding)
+	case "udp-echo", "source-a2s":
+		return probeGameUDP(ctx, target, binding)
 	}
 	dialer, err := dnsUpstreamDialer(binding)
 	if err != nil {
@@ -241,9 +258,10 @@ func probeApplication(ctx context.Context, target applicationTarget, binding dns
 		}}
 	client := http.Client{Timeout: 4 * time.Second, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	var tcpConnected atomic.Bool
+	var tcpConnected, tlsConnected atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		ConnectDone: func(_, _ string, err error) { tcpConnected.Store(err == nil) },
+		ConnectDone:      func(_, _ string, err error) { tcpConnected.Store(err == nil) },
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) { tlsConnected.Store(err == nil) },
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target.policy.URL, nil)
 	if err != nil {
@@ -251,14 +269,33 @@ func probeApplication(ctx context.Context, target applicationTarget, binding dns
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		outcome := applicationNetworkOutcome(err)
-		if outcome == "timeout" && !tcpConnected.Load() {
-			return "connect-timeout"
-		}
-		return outcome
+		return applicationTCPOutcome(err, tcpConnected.Load(), tlsConnected.Load())
 	}
 	defer resp.Body.Close()
 	return applicationHTTPOutcome(resp.StatusCode)
+}
+
+func applicationTCPOutcome(err error, tcpConnected, tlsConnected bool) string {
+	var certificate *tls.CertificateVerificationError
+	var unknownCA x509.UnknownAuthorityError
+	switch {
+	case errors.As(err, &certificate) || errors.As(err, &unknownCA):
+		return "tls-certificate"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "tcp-reset"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "tcp-refused"
+	case applicationNetworkOutcome(err) == "timeout":
+		if !tcpConnected {
+			return "connect-timeout"
+		}
+		if !tlsConnected {
+			return "tls-timeout"
+		}
+		return "response-timeout"
+	default:
+		return applicationNetworkOutcome(err)
+	}
 }
 
 type applicationProbePlan struct {
@@ -494,8 +531,7 @@ func collectApplicationEvidence(ctx context.Context, cursor int, attempted map[s
 	if row.Active && !previous.Active {
 		requestRecoverySearch(p.primary)
 	}
-	if row.Active && row.StableProbes >= 3 && row.At-row.StableSince >= 30 &&
-		(row.Transport == "https" || row.Transport == "quic") && row.Diagnosis != "ip-path-suspected" {
+	if row.Active && row.StableProbes >= 3 && row.At-row.StableSince >= 30 {
 		queueAutomaticRecoverySearch(p, row)
 	}
 	flushApplicationEvidence(time.Now(), previous.Active != row.Active)

@@ -268,6 +268,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		out["pathDiagnostics"] = recentPathDiagnostics(now.Unix())
 		out["applicationEvidence"] = applicationEvidenceView()
 		out["applicationRecovery"] = recoveryApplicationSearchView()
+		out["applicationProfiles"] = scopedZapretProfilesView()
 		out["applicationSummary"] = summarizeApplications(now)
 	}
 	if page == "modules" {
@@ -284,7 +285,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		}
 	}
 	if page == "experience" {
-		out["experience"] = map[string]any{"exits": egressExperienceView(), "strategies": strategyExperienceView(), "trials": recoveryExperienceView()}
+		out["experience"] = unifiedRecoveryExperience()
 	}
 	if page == "recovery" || page == "adaptive" {
 		out["recovery"] = map[string]any{"attempts": egressRecoveryAttempts.Load(), "selfHeal": cfgBool("net.selfHealEgress", false),
@@ -607,6 +608,9 @@ func webHandler(addr string) http.Handler {
 	api("recovery/catalog", false, func(map[string]json.RawMessage) (any, error) {
 		return map[string]any{"schemaVersion": 1, "providers": recoveryProvidersView(), "experience": recoveryExperienceView()}, nil
 	})
+	api("recovery/experience", false, func(map[string]json.RawMessage) (any, error) {
+		return unifiedRecoveryExperience(), nil
+	})
 	api("recovery/search", false, func(map[string]json.RawMessage) (any, error) {
 		return map[string]any{"schemaVersion": 1, "results": recoveryApplicationSearchView()}, nil
 	})
@@ -894,4 +898,9 @@ func webHandler(addr string) http.Handler {
 		return "Имитация: состояние изменено", nil
 	})
 	return mux
+}
+
+func unifiedRecoveryExperience() map[string]any {
+	return map[string]any{"schemaVersion": 1, "exits": egressExperienceView(), "strategies": strategyExperienceView(),
+		"trials": recoveryExperienceView(), "applications": recoveryApplicationSearchView(), "applicationProfiles": scopedZapretProfilesView()}
 }

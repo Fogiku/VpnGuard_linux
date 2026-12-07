@@ -39,7 +39,7 @@ def replay(binary, executable):
         token = "navigation-test-panel-token"
         (root / "config.json").write_text(json.dumps({"web.token": token, "zapret.enabled": "false", "net.wan": "eth0"}))
         (root / "bootstrap.json").write_text(json.dumps({
-            "version": "1.9.139", "ubuntu": "24.04", "arch": "amd64", "state": "ready",
+            "version": "1.9.140", "ubuntu": "24.04", "arch": "amd64", "state": "ready",
             "modules": {"ndpi": {"state": "failed", "message": "Пакет недоступен в текущих репозиториях"}},
         }))
         (root / "zapret-experience.json").write_text(json.dumps({
@@ -206,6 +206,9 @@ def replay(binary, executable):
                     page.keyboard.press("Escape")
 
                     visit("База опыта")
+                    experience = context.request.get(f"{url}/api/recovery/experience")
+                    assert experience.ok and experience.json()["result"]["schemaVersion"] == 1
+                    expect(content.get_by_text("Действующие профили приложений zapret2")).to_be_visible()
                     expect(content.get_by_text("fixture-strategy", exact=True)).to_be_visible()
                     expect(content.get_by_text("Наблюдения за выходами", exact=True)).to_be_visible()
 

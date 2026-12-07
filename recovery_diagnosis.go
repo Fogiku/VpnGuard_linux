@@ -6,7 +6,7 @@ import (
 )
 
 func tcpReachabilityFailure(outcome string) bool {
-	return outcome == "connect" || outcome == "connect-timeout"
+	return outcome == "connect" || outcome == "connect-timeout" || outcome == "tcp-refused"
 }
 
 func comparableApplicationObservation(row, control applicationObservation) bool {
@@ -21,6 +21,8 @@ func diagnoseRecoveryApplication(row applicationObservation, observed map[string
 	switch {
 	case row.Cause == "responding":
 		return "reachable"
+	case row.Cause == "tls-certificate":
+		return "invalid-certificate"
 	case row.Cause == "http-451":
 		return "http-451"
 	case row.Cause == "binding" || row.Cause == "request":
@@ -31,7 +33,7 @@ func diagnoseRecoveryApplication(row applicationObservation, observed map[string
 		return "dns-discrepancy"
 	}
 	endpoint, _ := netip.ParseAddrPort(row.Endpoint)
-	if endpoint.IsValid() && row.Transport == "https" && (row.Cause == "tls" || row.Cause == "timeout" || tcpReachabilityFailure(row.Cause)) {
+	if endpoint.IsValid() && row.Transport == "https" && (row.Cause == "tls" || row.Cause == "tls-timeout" || row.Cause == "tcp-reset" || tcpReachabilityFailure(row.Cause)) {
 		otherPortFails, sameIPResponds := false, false
 		for _, other := range observed {
 			if !comparableApplicationObservation(row, other) || other.Transport != "https" {
@@ -63,7 +65,13 @@ func diagnoseRecoveryApplication(row applicationObservation, observed map[string
 		return "quic-path-selective"
 	case row.Cause == "tls":
 		return "tls-path-selective"
-	case row.Cause == "timeout":
+	case row.Cause == "tls-timeout":
+		return "tls-timeout"
+	case row.Cause == "tcp-reset":
+		return "tcp-reset-on-path"
+	case (row.Transport == "udp-echo" || row.Transport == "source-a2s") && (row.Cause == "connect" || row.Cause == "timeout"):
+		return "udp-path-selective"
+	case row.Cause == "timeout" || row.Cause == "response-timeout":
 		return "application-timeout"
 	default:
 		return "inconclusive"

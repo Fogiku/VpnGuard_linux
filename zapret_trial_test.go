@@ -80,6 +80,18 @@ func TestZapretTrialLinux(t *testing.T) {
 		t.Fatalf("failed candidate: %d %s", code, out)
 	}
 
+	t.Run("composed-TLS-and-QUIC-profiles", func(t *testing.T) {
+		profiles := testScopedProfiles()
+		args, err := composeZapretApplicationProfiles(builtinZapretStrategies()[0].Args, profiles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report, err := trialZapretArgs("TLS + QUIC in one queue", args, "http"); err != nil || !ownsQueue() {
+			t.Fatal(report, err)
+		} else {
+			t.Log(report)
+		}
+	})
 	t.Run("bound-UDP-queue-window", testBoundApplicationQueueWindow)
 
 }

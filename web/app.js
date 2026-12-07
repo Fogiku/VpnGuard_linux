@@ -715,7 +715,7 @@ function pExperience() {
     cols:['Выход и стратегия','Попыток','Успешных','Последнее испытание','Длительность, мс'],
     rows:Object.entries(view.trials || {}).sort((a,b) => b[1].last - a[1].last).map(([id,row]) =>
       [id,row.trials,row.passed,displayDate(row.last * 1000),row.lastMs])});
-  setHtml(history + trials + recovery);
+  setHtml(history + trials + recovery + applicationProfileHistory(view.applicationProfiles) + applicationRecoveryHistory(view.applications));
 }
 
 function routeEventsHtml(events, title, empty) {
@@ -901,6 +901,20 @@ function pGlobal() {
     <a href="#routes">Правила маршрутизации</a></div>`)) $('global-edit').onclick = () => editGlobalEgress(R, profile.id, false);
 }
 
+function applicationProfileHistory(profiles) {
+  return blockHtml({title:'Действующие профили приложений zapret2', empty:'Прикладных профилей пока нет.',
+    cols:['Хост','Адрес','Транспорт','Ревизия','Проверен','Действует до','Сбоев подряд'],
+    rows:(profiles || []).map(p => [p.host,p.address,p.transport,p.strategy.slice(0,12),displayDate(p.checked * 1000),
+      displayDate(p.expires * 1000),p.failures])});
+}
+function applicationRecoveryHistory(history) {
+  return blockHtml({title:'Испытания приложений', empty:'Прикладных испытаний пока нет.',
+    cols:['Выход','Транспорт','Напрямую','Кандидат','Успешные пробы','Итог','Когда'],
+    rows:Object.values(history || {}).sort((a,b) => b.at - a.at).map(item =>
+      [exitLabel(item.provider),item.transport,(item.direct || []).join(' / ') || '—',(item.candidate || []).join(' / ') || '—',
+        item.comparable ? `${item.directPassed}/2 → ${item.candidatePassed}/3` : '—',item.detail,displayDate(item.at * 1000)])});
+}
+
 function pProblemTraffic() {
   const problem = S.routes.problemTraffic;
   const detail = problem ? `<div class="card"><p>HTTPS ${esc(problem.target)} · ${esc(problem.cause)} · резерв ${esc(exitLabel(problem.reserve))} · ${esc(displayDate(problem.observedAt * 1000))}</p></div>` :
@@ -910,7 +924,8 @@ function pProblemTraffic() {
     cols:['ID','Цель','Транспорт','Адреса','nDPI','Страна'], rows:Object.entries(R.configuration?.applications || {}).map(([id, app]) =>
       [id,app.url,app.transport || 'https',app.ipv4 || 'По DNS клиента',app.dpi || '—',app.country || '—'])});
   const diagnoses = {reachable:'Доступно','http-451':'Ответ HTTP 451','local-probe-error':'Локальный сбой пробы',
-    inconclusive:'Причина не определена','dns-discrepancy':'Расхождение DNS','tls-name-selective':'Различаются TLS-имена на том же IP и порту',
+    inconclusive:'Причина не определена','invalid-certificate':'Сертификат не прошёл проверку',
+    'tcp-reset-on-path':'TCP-сброс','tls-timeout':'Тайм-аут TLS','udp-path-selective':'Избирательно недоступен UDP','dns-discrepancy' :'Расхождение DNS','tls-name-selective':'Различаются TLS-имена на том же IP и порту',
     'ip-path-suspected':'Подозрение на IP-фильтрацию или отказ маршрута','tcp-path-selective':'Сбой на этапе TCP',
     'quic-path-selective':'Избирательно недоступен QUIC','tls-path-selective':'Сбой TLS','application-timeout':'Тайм-аут приложения'};
   const observations = Object.entries(S.applicationEvidence || {}).sort((a,b) => b[1].at - a[1].at);
@@ -918,22 +933,17 @@ function pProblemTraffic() {
     cols:['Политика и выходы','Транспорт','Вывод','Основной','Резерв','Стабильные пробы','Когда'],
     rows:observations.map(([id,row]) => [id,row.transport || row.source || 'https',diagnoses[row.diagnosis] || '—',row.cause,row.control,
       row.stableProbes ? `${row.stableProbes} за ${row.at - row.stableSince} с` : '—',displayDate(row.at * 1000)])});
-  const eligible = observations.filter(([,row]) => row.active && row.diagnosis !== 'ip-path-suspected' &&
-    ['https','quic'].includes(row.transport) && row.endpoint?.endsWith(':443') && Date.now() / 1000 - row.at < 240);
+  const eligible = observations.filter(([,row]) => row.active && row.endpoint && Date.now() / 1000 - row.at < 240);
   const searchForm = eligible.length ? `<div class="card"><form id="app-recovery-search">
     <label for="app-recovery-observation">Подтверждённая проблема</label>
     <select id="app-recovery-observation" name="observation">${eligible.map(([id]) => `<option value="${esc(id)}">${esc(id)}</option>`).join('')}</select>
     <label for="app-recovery-provider">Испытательный выход</label>
     <select id="app-recovery-provider" name="provider">${R.exits.filter(e => e.id !== 'direct' && e.id !== 'block' && e.up && !e.disabled).map(e => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('')}</select>
     <button type="submit">Испытать решение</button></form></div>` : '';
-  const searchHistory = blockHtml({title:'Испытания приложений', empty:'Прикладных испытаний пока нет.',
-    cols:['Выход','Транспорт','Напрямую','Кандидат','Итог','Когда'],
-    rows:Object.values(S.applicationRecovery || {}).sort((a,b) => b.at - a.at).map(item =>
-      [exitLabel(item.provider),item.transport,(item.direct || []).join(' / ') || '—',(item.candidate || []).join(' / ') || '—',item.detail,displayDate(item.at * 1000)])});
   const summary = S.applicationSummary || {};
   renderInetFields(applications + `<div class="card row"><button id="edit-applications">Изменить прикладные политики</button><a href="#routes">Правила маршрутизации</a>
     <a href="#global">Автовыявление ${R.configuration?.global?.autoApps ? 'включено' : 'выключено'}</a>
-    <span>Подозрительных адресов ${esc(summary.suspectedEndpoints || 0)} · подтверждённых резервов ${esc(summary.confirmedReserves || 0)}</span></div>` + registry + searchForm + searchHistory + detail +
+    <span>Подозрительных адресов ${esc(summary.suspectedEndpoints || 0)} · подтверждённых резервов ${esc(summary.confirmedReserves || 0)}</span></div>` + registry + searchForm + applicationProfileHistory(S.applicationProfiles) + applicationRecoveryHistory(S.applicationRecovery) + detail +
     blockHtml({title:'Недавние проверки HTTPS', empty:'Нет свежих результатов диагностики HTTPS.',
     cols:['Выход','Результат','Область','Код HTTP','Время'], rows:(S.pathDiagnostics || []).map(r =>
       [exitLabel(r.exit),r.cause,r.scope,r.httpStatus || '—',displayDate(r.observedAt * 1000)])}) +
@@ -952,7 +962,7 @@ function pProblemTraffic() {
     const draft = RT(R);
     modal(`<form id="application-policies"><label for="application-json">Прикладные политики JSON</label>
       <textarea id="application-json" rows="12" spellcheck="false" required>${esc(JSON.stringify(draft.applications || {}, null, 2))}</textarea>
-      <p>Укажите ID и <code>url</code>. Пустое поле <code>ipv4</code> включает адреса из DNS-ответов клиентам. Поле <code>transport</code> принимает <code>https</code>, <code>quic</code> или <code>dns-udp</code>. В правилах используйте отдельное условие <code>app:ID</code>.</p>
+      <p>Укажите ID и <code>url</code>. Пустое поле <code>ipv4</code> включает адреса из DNS-ответов клиентам. Поле <code>transport</code> принимает <code>https</code>, <code>quic</code>, <code>dns-udp</code>, <code>udp-echo</code> или <code>source-a2s</code>. В правилах используйте отдельное условие <code>app:ID</code>.</p>
       <button class="p" type="submit">Сохранить</button></form>`);
     $('application-policies').onsubmit = async ev => {
       ev.preventDefault();

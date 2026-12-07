@@ -375,7 +375,7 @@ func isolatedJob(args string, targets []string, video string, compare bool, base
 func runIsolatedReserveJob(job map[string]any, timeout time.Duration) isolatedResult {
 	command := "ip"
 	cmdArgs := []string{"netns", "exec", "vpnguard-reserve", "unshare", "--pid", "--fork", "--kill-child=KILL", "--mount-proc", "--", "python3", "-I", "-c", reservePoolWorker}
-	if _, err := os.Stat("/run/netns/vpnguard-reserve"); os.IsNotExist(err) || job["application"] != nil {
+	if _, err := os.Stat("/run/netns/vpnguard-reserve"); os.IsNotExist(err) || job["application"] != nil || job["applications"] != nil {
 		job["worker"] = reservePoolWorker
 		job["wan"] = wanIface()
 		job["dns"] = cfg("zapret.reserveDNS", "")

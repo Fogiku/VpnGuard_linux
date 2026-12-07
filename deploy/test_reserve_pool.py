@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from reserve_pool_probe import endurance_probe, qualify, qualify_application, sample_ok
+from reserve_pool_probe import endurance_probe, qualify, qualify_application, qualify_matrix, sample_ok
 
 
 
@@ -22,9 +22,35 @@ class ApplicationQualificationTests(unittest.TestCase):
 
             result = qualify_application({'application': True}, probe, waits.append)
             self.assertEqual(passed, result['Passed'])
-            self.assertEqual(roles, [True, False, False, False, True])
-            self.assertEqual(waits, [15, 15])
-            self.assertEqual(result['Candidate'], outcomes[1:4])
+            early = outcomes[2] == 'timeout'
+            self.assertEqual(roles, [True, False, False] if early else [True, False, False, False, True])
+            self.assertEqual(waits, [15] if early else [15, 15])
+            self.assertEqual(result['Candidate'], outcomes[1:3] if early else outcomes[1:4])
+
+    def test_matrix_requires_all_profiles_for_three_rounds(self):
+        for fail_at in (0, 4):
+            observed, waits = [], []
+
+            def sample(endpoint):
+                observed.append(endpoint)
+                return dict(Measured=True, Passed=len(observed) != fail_at)
+
+            result = qualify_matrix(['tls', 'quic'], sample, waits.append)
+            self.assertEqual(result['Passed'], not fail_at)
+            self.assertEqual(observed, ['tls', 'quic'] * (2 if fail_at else 3))
+            self.assertEqual(waits, [15] if fail_at else [15, 15])
+
+    def test_direct_recovery_does_not_spend_a_candidate(self):
+        observed = []
+
+        def probe(job):
+            observed.append(job['plain'])
+            return dict(Measured=True, AppOutcome='responding')
+
+        result = qualify_application({'application': True}, probe, self.fail)
+        self.assertEqual(observed, [True])
+        self.assertFalse(result['Passed'])
+        self.assertEqual(result['Candidate'], [])
 
     def test_missing_queue_evidence_cannot_qualify(self):
         answer = qualify_application({'application': True},

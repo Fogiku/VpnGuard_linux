@@ -42,8 +42,10 @@ func measureRecoveryTunnelApplication(ctx context.Context, id string, target app
 			return result, errors.New("поколение VPN изменилось или отсутствует свежая проба")
 		}
 		previous = &proof
+		result.Strategy = draftHash(id + "\x00" + proof.Strategy + "\x00" + path.binding.iface)
 		result.Candidate = append(result.Candidate, proof.Outcome)
 	}
+	result.CandidatePassed = countReachable(result.Candidate)
 	result.Outcome = "no-improvement"
 	if result.Candidate[0] == "responding" && result.Candidate[1] == "responding" && result.Candidate[2] == "responding" {
 		result.Outcome = "qualified"

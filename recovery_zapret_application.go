@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -15,38 +14,39 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 		return RecoveryApplicationSearchResult{}, errors.New("zapret2 недоступен или занят")
 	}
 	current := m.index(m.running)
-	if current < 0 || m.poolBusy || m.poolSetupBusy || m.compareBusy || m.stopping.Load() {
+	if current < 0 || m.poolBusy || m.poolSetupBusy || m.compareBusy || m.stopping.Load() || m.nfqDiagnosticPressure(time.Now()) {
 		m.tk.Unlock()
 		return RecoveryApplicationSearchResult{}, errors.New("испытательный ресурс zapret2 занят")
 	}
 	original := m.strat[current]
-	network := m.poolKey("")
+	network, deployed := m.poolKey(""), m.installedArgs
+	activeProfiles := slices.Clone(m.appProfiles)
+	activeArgs := original.Args
+	for _, p := range activeProfiles {
+		if sameZapretApplicationScope(p.Target, req.Target) {
+			activeArgs = p.args
+			break
+		}
+	}
 	previous := recoveryApplicationSearchView()[req.Context]
-	var candidates []zStrategy
-	for _, strategy := range searchCatalog(m.strat) {
-		if strategy.Args != original.Args && eligiblePoolArgs(strategy.Args) &&
-			(req.Target.Transport != "quic" || strings.Contains(strategy.Args, "--payload=quic_initial")) {
-			candidates = append(candidates, strategy)
-		}
-	}
-	if len(candidates) == 0 {
+	candidate, ok := selectApplicationCandidate(req, m.strat, previous, time.Now().Unix(), activeArgs)
+	if !ok {
 		m.tk.Unlock()
-		return RecoveryApplicationSearchResult{}, errors.New("нет совместимых профилей в каталоге")
+		return RecoveryApplicationSearchResult{Outcome: "exhausted", Detail: "Совместимые варианты уже проверены в этом контексте"}, nil
 	}
-	now := time.Now().Unix()
-	sort.SliceStable(candidates, func(i, j int) bool {
-		score := func(s zStrategy) float64 {
-			past := previous.Trials[draftHash(s.Args)]
-			if now-past.At > 86400 || now < past.At {
-				return 0.5
-			}
-			return float64(past.Passed+1) / float64(past.Attempts+2)
-		}
-		return score(candidates[i]) > score(candidates[j])
-	})
-	candidate := candidates[0]
-	if len(candidates) > 1 && draftHash(candidate.Args) == previous.Strategy && previous.Outcome != "applied" {
-		candidate = candidates[1]
+	tokens, _ := scopedZapretTokens(req.Target, candidate.Args)
+	profile := zapretApplicationProfile{Target: req.Target, Revision: draftHash(tokens), args: candidate.Args, allowed: req.scopeAllowed}
+	// The measurement always uses the same scoped dispatcher the gateway
+	// will run. A full table may still be measured without committing.
+	proposed := withZapretApplicationProfile(activeProfiles, profile)
+	matrix := proposed
+	if len(matrix) == 0 {
+		matrix = []zapretApplicationProfile{profile}
+	}
+	args, err := composeZapretApplicationProfiles(original.Args, matrix)
+	if err != nil {
+		m.tk.Unlock()
+		return RecoveryApplicationSearchResult{}, err
 	}
 	m.poolBusy = true
 	targets := m.targets()
@@ -66,35 +66,62 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 	if err != nil {
 		return RecoveryApplicationSearchResult{}, err
 	}
-	trial := runIsolatedReserveJob(map[string]any{
-		"args": strings.Fields(candidate.Args), "parent": parent, "exe": exe, "video": video, "application": req.Target,
-	}, 2*time.Minute)
-	result := RecoveryApplicationSearchResult{Strategy: draftHash(candidate.Args), Direct: trial.Direct, Candidate: trial.Candidate,
+	job := map[string]any{"args": strings.Fields(args), "parent": parent, "exe": exe, "video": video}
+	job["application"] = req.Target
+	trial := runIsolatedReserveJob(job, 2*time.Minute)
+	result := RecoveryApplicationSearchResult{Strategy: profile.Revision, Direct: trial.Direct, Candidate: trial.Candidate,
 		Outcome: "inconclusive", Detail: trial.Detail}
-	if trial.Measured {
+	if trial.Measured && len(trial.Candidate) > 0 {
 		result.Outcome = "no-improvement"
+	} else if len(trial.Direct) == 1 && trial.Direct[0] == "responding" {
+		result.Outcome = "direct-responding"
+	}
+	if len(trial.Direct) == 2 && len(trial.Candidate) == 3 {
+		result.DirectPassed, result.CandidatePassed = countReachable(trial.Direct), countReachable(trial.Candidate)
+		result.Comparable = true
 	}
 	if !trial.Passed || !trial.Measured {
 		return result, nil
 	}
 	result.Outcome = "qualified"
-	if !req.AllowLive || ctx.Err() != nil || !req.stillNeeded() || !zapretApplicationAutoEnabled() {
+	if len(proposed) > 1 {
+		delete(job, "application")
+		job["applications"] = appProfileTargets(proposed)
+		stability := runIsolatedReserveJob(job, 2*time.Minute)
+		if !stability.Measured || !stability.Passed {
+			result.Outcome = "matrix-failed"
+			result.Detail += " · " + stability.Detail
+			return result, nil
+		}
+		result.Detail += " · " + stability.Detail
+	}
+	if len(proposed) == 0 || !req.AllowLive || ctx.Err() != nil || !req.stillNeeded() || !zapretApplicationAutoEnabled() {
 		return result, nil
 	}
-	// The protocol-specific pass is necessary, then the general service and
-	// endurance checks guard other applications before changing the live profile.
-	regression := isolatedProbe(candidate.Args, targets, video, false, original.Args)
+	// Confirm general services and sustained transfer with the combined
+	// configuration before opening a short live verification window.
+	regression := isolatedProbe(args, targets, video, false, original.Args)
 	if !regression.Measured || !regression.Passed {
 		result.Detail += " · Контрольные сервисы или длительная проверка не подтвердили замену"
 		return result, nil
 	}
-	if ctx.Err() != nil || !m.commitApplicationProfile(ctx, req, original, candidate, network) {
-		result.Detail += " · Рабочий профиль не изменён"
+	if ctx.Err() != nil || !m.commitApplicationProfile(ctx, req, original, proposed, network, deployed) {
+		result.Detail += " · Набор стратегий остался прежним"
 		return result, nil
 	}
 	result.Outcome = "applied"
-	result.Detail += " · Профиль проверен на шлюзе"
+	result.Detail += " · Прикладной профиль проверен на шлюзе"
 	return result, nil
+}
+
+func countReachable(outcomes []string) int {
+	count := 0
+	for _, outcome := range outcomes {
+		if outcome == "responding" {
+			count++
+		}
+	}
+	return count
 }
 
 func zapretApplicationAutoEnabled() bool {
@@ -102,68 +129,63 @@ func zapretApplicationAutoEnabled() bool {
 		cfg("zapret.recoveryMode", "any") == "any" && cfg("zapret.strategy", "") == "" && cfgBool("net.pinFlows", false)
 }
 
-func (m *zapret2) commitApplicationProfile(ctx context.Context, req RecoveryApplicationSearchRequest, original, candidate zStrategy, network string) bool {
+func (m *zapret2) commitApplicationProfile(ctx context.Context, req RecoveryApplicationSearchRequest, original zStrategy, proposed []zapretApplicationProfile, network, deployed string) bool {
 	if !applyMu.TryLock() {
 		return false
 	}
 	defer applyMu.Unlock()
-	return routeOperation("смена прикладного профиля zapret2", false, false, func() error {
-		if !m.commitApplicationProfileLocked(ctx, req, original, candidate, network) {
-			return errors.New("проверка профиля не завершилась")
+	return routeOperation("смена прикладных профилей zapret2", false, false, func() error {
+		m.tk.Lock()
+		defer m.tk.Unlock()
+		if !m.commitApplicationProfileLocked(ctx, req, original, proposed, network, deployed) {
+			return errors.New("проверка профилей не завершилась")
 		}
 		return nil
 	}) == nil
 }
 
-func (m *zapret2) commitApplicationProfileLocked(ctx context.Context, req RecoveryApplicationSearchRequest, original, candidate zStrategy, network string) bool {
-	m.tk.Lock()
-	defer m.tk.Unlock()
+func (m *zapret2) commitApplicationProfileLocked(ctx context.Context, req RecoveryApplicationSearchRequest, original zStrategy, proposed []zapretApplicationProfile, network, deployed string) bool {
 	current := m.index(m.running)
-	if current < 0 || m.strat[current].Args != original.Args || m.poolKey("") != network ||
+	if current < 0 || m.strat[current].Args != original.Args || m.installedArgs != deployed || m.poolKey("") != network ||
 		m.stopping.Load() || !zapretApplicationAutoEnabled() || !req.stillNeeded() ||
 		requireNoNetplanChange() != nil || requireNoRelease() != nil ||
 		!allow("zapret.pick", cfgInt("zapret.recoveryLimit", 3), time.Hour) {
 		return false
 	}
-	target := zapretRecoveryTarget(req.Target)
-	i := slices.IndexFunc(m.strat, func(s zStrategy) bool { return s.Args == candidate.Args })
-	added := i < 0
-	if added {
-		candidate.Name = "App " + draftHash(candidate.Args)[:16]
-		i = len(m.strat)
-		m.strat = append(m.strat, candidate)
+	now := time.Now()
+	for i := range proposed {
+		if !proposed[i].allowed() || (!proposed[i].Expires.IsZero() && !proposed[i].Expires.After(now)) {
+			return false
+		}
+		if proposed[i].Expires.IsZero() {
+			proposed[i].Expires = now.Add(30 * time.Minute)
+		}
+	}
+	previous := m.appProfiles
+	if !m.installScopedProfiles(original, proposed) {
+		return false
 	}
 	rollback := func() bool {
-		if !m.apply(current) {
-			m.setSt(2, false, "Не восстановлено", "Исходный профиль zapret2 не запустился")
+		if !m.installScopedProfiles(original, previous) {
+			m.setSt(2, false, "Не восстановлено", "Исходный набор профилей zapret2 не запустился")
 			applySoonWithHistory("ошибка восстановления zapret2", true)
-		}
-		if added {
-			m.strat = m.strat[:i]
-			if err := saveJSON("zapret2.json", m.strat); err != nil {
-				Log("ERROR", "zapret2: %v", err)
-			}
 		}
 		return false
 	}
-	if !m.apply(i) {
-		return rollback()
-	}
 	general := m.check()
-	if general.setupError != "" || general.total == 0 || general.passed != general.total ||
-		!m.probeRecoveryApplicationLocked(ctx, target, wanIface()) ||
-		currentZapretPathProof(target, wanIface(), time.Now()).Cause != "responding" ||
-		!zapretApplicationAutoEnabled() {
+	if general.setupError != "" || general.total == 0 || general.passed != general.total || !zapretApplicationAutoEnabled() {
 		return rollback()
 	}
-	if err := saveJSON("zapret2.json", m.strat); err != nil {
-		return rollback()
-	}
-	if err := setCfg("zapret.picked", m.strat[i].Name); err != nil {
-		return rollback()
+	for i := range m.appProfiles {
+		target := zapretRecoveryTarget(m.appProfiles[i].Target)
+		if !m.probeRecoveryApplicationLocked(ctx, target, wanIface()) ||
+			currentZapretPathProof(target, wanIface(), time.Now()).Cause != "responding" {
+			return rollback()
+		}
+		m.appProfiles[i].Checked, m.appProfiles[i].Failures = time.Now(), 0
 	}
 	m.checkedAt = time.Now()
-	m.recordHealth(general, "Прикладная стратегия проверена")
-	applySoonWithHistory("подтверждена прикладная стратегия zapret2", false)
+	m.recordHealth(general, "Прикладные профили проверены")
+	applySoonWithHistory("подтверждены прикладные профили zapret2", false)
 	return true
 }

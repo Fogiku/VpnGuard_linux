@@ -24,6 +24,36 @@ func zapretQueueOwner() string {
 	return ""
 }
 
+func nfqLoad(raw string) (depth, drops uint64, ok bool) {
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 8 || fields[0] != "200" || fields[1] == "0" {
+			continue
+		}
+		depth, firstErr := strconv.ParseUint(fields[2], 10, 64)
+		kernel, secondErr := strconv.ParseUint(fields[5], 10, 64)
+		userspace, thirdErr := strconv.ParseUint(fields[6], 10, 64)
+		if firstErr == nil && secondErr == nil && thirdErr == nil {
+			return depth, kernel + userspace, true
+		}
+	}
+	return 0, 0, false
+}
+
+// Only optional checks are paused. No production queue rule is changed here.
+func (m *zapret2) nfqDiagnosticPressure(now time.Time) bool {
+	raw, err := S.ReadFile("/proc/net/netfilter/nfnetlink_queue")
+	if err == nil {
+		if depth, drops, ok := nfqLoad(raw); ok {
+			if depth >= 64 || m.queueSampled && drops > m.queueDropTotal {
+				m.queuePressureUntil = now.Add(time.Minute)
+			}
+			m.queueSampled, m.queueDropTotal = true, drops
+		}
+	}
+	return now.Before(m.queuePressureUntil)
+}
+
 func zapretAppProbeRules(target applicationTarget, iface string) string {
 	return fmt.Sprintf(`create table inet %[1]s
 table inet %[1]s {
@@ -73,12 +103,12 @@ func (m *zapret2) probeRecoveryApplication(ctx context.Context, target applicati
 }
 
 func (m *zapret2) probeRecoveryApplicationLocked(ctx context.Context, target applicationTarget, iface string) bool {
-	if m.stopping.Load() || !cfgBool("zapret.enabled", true) || !m.probeMu.TryLock() {
+	if m.stopping.Load() || !cfgBool("zapret.enabled", true) || m.nfqDiagnosticPressure(time.Now()) || !m.probeMu.TryLock() {
 		return false
 	}
 	defer m.probeMu.Unlock()
 	i := m.index(m.running)
-	if i < 0 || target.policy.Transport == "quic" && !strings.Contains(m.strat[i].Args, "--payload=quic_initial") {
+	if i < 0 || target.policy.Transport == "quic" && !strings.Contains(m.installedArgs, "--payload=quic_initial") {
 		return false
 	}
 	owner := zapretQueueOwner()

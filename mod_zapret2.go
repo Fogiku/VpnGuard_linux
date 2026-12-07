@@ -66,11 +66,16 @@ type zapret2 struct {
 	videoHost, videoJS    string
 	videoAt, videoAttempt time.Time
 	base
-	strat    []zStrategy
-	running  string
-	fails    int
-	retryAt  time.Time
-	startErr string
+	strat              []zStrategy
+	running            string
+	fails              int
+	retryAt            time.Time
+	startErr           string
+	installedArgs      string
+	appProfiles        []zapretApplicationProfile
+	queuePressureUntil time.Time
+	queueDropTotal     uint64
+	queueSampled       bool
 }
 
 const zUnit, zArgs = "vpnguard-nfqws2", "/etc/vpnguard/nfqws2.args"
@@ -90,7 +95,7 @@ func (m *zapret2) load() {
 	}
 }
 
-const zapretBaseArgs = "--qnum=200 --lua-init=@lua/zapret-lib.lua --lua-init=@lua/zapret-antidpi.lua --payload=tls_client_hello"
+const zapretBaseArgs = zapretProfileHeader + " --payload=tls_client_hello"
 
 const quicStepArgs = "--new --filter-udp=443 --payload=quic_initial --lua-desync=fake:blob=fake_default_quic:repeats=2"
 
@@ -145,25 +150,8 @@ func zapretWait(delay time.Duration) {
 }
 
 func (m *zapret2) apply(i int) bool {
-	clearZapretPathProofs()
-	m.running, m.startErr = "", ""
-	m.checkedAt = time.Time{}
-	if err := S.WriteFile(zArgs, m.strat[i].Args+"\n", 0o644); err != nil {
-		m.startErr = "Не удалось записать параметры nfqws2"
-		return false
-	}
-	out, code := run("systemctl", "restart", zUnit)
-	if code != 0 {
-		m.startErr = "Запуск nfqws2: " + firstLine(out)
-		return false
-	}
-	zapretWait(200 * time.Millisecond)
-	if !active(zUnit) {
-		m.startErr = "nfqws2 завершился при запуске — проверьте журнал службы"
-		return false
-	}
-	m.running = m.strat[i].Name
-	return true
+	m.appProfiles = nil
+	return m.applyZapretArgs(m.strat[i].Name, m.strat[i].Args)
 }
 
 type siteCheck struct {
@@ -533,6 +521,7 @@ func (m *zapret2) Tick() {
 			return
 		}
 	}
+	m.reviewScopedProfiles(time.Now())
 	if request := cfg("zapret.compareRequest", ""); request != "" && cfg("zapret.strategy", "") == "" {
 		m.startComparison(request)
 		return
@@ -652,7 +641,7 @@ func (m *zapret2) adoptRunning(i int) bool {
 	if err != nil || strings.TrimSpace(args) != strings.TrimSpace(m.strat[i].Args) {
 		return false
 	}
-	m.running = m.strat[i].Name
+	m.running, m.installedArgs = m.strat[i].Name, strings.TrimSpace(args)
 	Log("INFO", "zapret2: работающий nfqws2 принят без перезапуска (%s)", m.running)
 	return true
 }

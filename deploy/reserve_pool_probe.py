@@ -124,7 +124,11 @@ def verify(job):
     if not re.fullmatch(r'[A-Za-z0-9_-]{11}', job['video']):
         raise ValueError('неверный ID контрольного ролика')
     app = job.get('application')
-    for host in (() if app else ('www.youtube.com', 'gateway.discord.gg', 'example.com')):
+    matrix = job.get('applications')
+    endpoints = matrix or ([app] if app else [])
+    if len(endpoints) > 4:
+        raise ValueError('слишком много прикладных целей')
+    for host in (() if endpoints else ('www.youtube.com', 'gateway.discord.gg', 'example.com')):
         try:
             socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
         except socket.gaierror:
@@ -144,11 +148,15 @@ add rule inet {table} test meta skuid @users meta nfproto ipv6 reject
 add rule inet {table} test meta skuid @users tcp dport {{ 80,443 }} ct original packets 1-9 queue num 200
 add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1-9 queue num 200
 '''
-    if app:
-        destination = ipaddress.IPv4Address(app['Address'].split(':', 1)[0])
-        transport = {'quic': 'udp', 'https': 'tcp'}[app['Transport']]
-        rules = '\n'.join(line for line in rules.splitlines() if 'queue num' not in line)
-        rules += f'\nadd rule inet {table} test meta skuid @users ip daddr {destination} {transport} dport 443 ct original packets 1-9 queue num 200\n'
+    if endpoints:
+        rules = '\n'.join(line for line in rules.splitlines() if 'queue num' not in line) + '\n'
+        scoped = set()
+        for target in endpoints:
+            destination = ipaddress.IPv4Address(target['Address'].split(':', 1)[0])
+            transport = {'quic': 'udp', 'https': 'tcp'}[target['Transport']]
+            scoped.add((str(destination), transport))
+        for destination, transport in sorted(scoped):
+            rules += f'add rule inet {table} test meta skuid @users ip daddr {destination} {transport} dport 443 ct direction original ct original packets 1-9 queue num 200\n'
     if Path('/proc/sys/net/netfilter/nf_conntrack_acct').read_text().strip() != '1':
         raise ValueError('в испытательной сети требуется nf_conntrack_acct=1')
     with tempfile.TemporaryDirectory() as home:
@@ -161,7 +169,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
         def client(cmd, data, timeout, **options):
             return subprocess.run(cmd, input=data, text=True, capture_output=True, timeout=timeout,
                                   user=user.pw_uid, group=user.pw_gid, extra_groups=[], env=env, cwd=home, **options)
-        if not app and not job.get('compare'):
+        if not endpoints and not job.get('compare'):
             ready = client([python, '-c', 'from playwright.sync_api import sync_playwright\n'
                             'with sync_playwright() as p: p.chromium.launch(chromium_sandbox=True).close()'], '', 35)
             if ready.returncode:
@@ -189,16 +197,22 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         raise ValueError('нет подтверждения владения испытательной очередью')
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
-                    if app:
-                        run = client([job['exe'], '--reserve-application-probe'],
-                                     json.dumps({'Target': app, 'Parent': job['parent']}), 8)
-                        after = queue(proc.pid) if proc else None
-                        if (run.returncode or (not plain and
-                                (not after or after[:2] != initial[:2] or after[2] == initial[2]))):
-                            return result(False, False, 'Прикладная проба или очередь не подтверждена')
-                        outcome = json.loads(run.stdout)
-                        measured = outcome in ('responding', 'http-451', 'timeout', 'connect-timeout', 'connect', 'tls', 'http-other')
-                        return dict(result(outcome == 'responding', measured, 'Измерение приложения'), AppOutcome=outcome)
+                    if endpoints:
+                        def sample(target):
+                            before = queue(proc.pid) if proc else None
+                            run = client([job['exe'], '--reserve-application-probe'],
+                                         json.dumps({'Target': target, 'Parent': job['parent']}), 8)
+                            after = queue(proc.pid) if proc else None
+                            if (run.returncode or (not plain and (not before or not after
+                                    or after[:2] != before[:2] or after[2] == before[2]))):
+                                return result(False, False, 'Прикладная проба или очередь не подтверждена')
+                            outcome = json.loads(run.stdout)
+                            measured = outcome in APPLICATION_OUTCOMES
+                            return dict(result(outcome == 'responding', measured, 'Измерение приложения'), AppOutcome=outcome)
+
+                        if matrix:
+                            return qualify_matrix(matrix, sample, time.sleep)
+                        return sample(app)
                     if job.get('enduranceOnly'):
                         progress(job, phase + ' · 90 секунд видео, CDN и Discord')
                         return endurance_probe(job, python, client, proc, initial)
@@ -330,16 +344,37 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         proc.kill()
 
 
+APPLICATION_FAILURES = {'http-451', 'timeout', 'connect-timeout', 'connect', 'tls',
+                        'tcp-reset', 'tcp-refused', 'tls-timeout', 'response-timeout'}
+APPLICATION_OUTCOMES = APPLICATION_FAILURES | {'responding', 'http-other', 'tls-certificate'}
+
+
+def qualify_matrix(targets, sample, wait):
+    for round_index in range(3):
+        if round_index:
+            wait(15)
+        for target in targets:
+            observed = sample(target)
+            if not observed['Measured'] or not observed['Passed']:
+                return result(False, observed['Measured'], 'Совместная серия профилей прервана')
+    return result(True, True, 'Все профили прошли три совместные серии за 30 секунд')
+
+
 def qualify_application(job, probe, wait):
     direct, candidate = [], []
     for path in ('direct', 'candidate', 'candidate', 'candidate', 'direct'):
+        if path == 'candidate' and direct in (['responding'], ['tls-certificate']):
+            detail = 'Прямой контроль уже отвечает' if direct[0] == 'responding' else 'Прямой контроль: ошибка сертификата'
+            return dict(result(False, True, detail), Direct=direct, Candidate=candidate)
+        if path == 'candidate' and len(candidate) in (1, 2) and candidate[-1] != 'responding':
+            return dict(result(False, True, 'Кандидат не прошёл прикладную пробу'), Direct=direct, Candidate=candidate)
         if len(candidate) in (1, 2):
             wait(15)
         trial = probe(dict(job, plain=path == 'direct'))
         if not trial['Measured']:
             return dict(result(False, False, trial['Detail']), Direct=direct, Candidate=candidate)
         (direct if path == 'direct' else candidate).append(trial['AppOutcome'])
-    blocked = all(value in ('http-451', 'timeout', 'connect-timeout', 'connect', 'tls') for value in direct)
+    blocked = all(value in APPLICATION_FAILURES for value in direct)
     sustained = candidate == ['responding'] * 3
     return dict(result(blocked and sustained, True, 'Две прямые пробы и три пробы профиля за 30 секунд'),
                 Direct=direct, Candidate=candidate)
@@ -349,6 +384,8 @@ def qualify(job, probe=verify):
     started = time.monotonic()
     if job.get('application'):
         return qualify_application(job, probe, time.sleep)
+    if job.get('applications'):
+        return probe(job)
     if job.get('component'):
         candidate = dict(job, phase='Кандидат')
         reference = dict(job, args=job['baseline'], phase='Сравнение')
