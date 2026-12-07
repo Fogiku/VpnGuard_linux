@@ -139,6 +139,9 @@ func startRepositoryUpdate(version, requester string) error {
 	if Sim || runtime.GOOS != "linux" || DataDir != "/var/lib/vpnguard" {
 		return errors.New("установка доступна на штатном Linux-шлюзе")
 	}
+	if err := requireNoNetplanChange(); err != nil {
+		return err
+	}
 	r, err := fetchRelease()
 	if err != nil {
 		return err

@@ -57,7 +57,7 @@ func (p InterfacePlan) preview() ([]byte, error) {
 			return nil, fmt.Errorf("DHCP требует пустых статических полей")
 		}
 		options["dhcp4"] = true
-		if p.Role != "wan" && p.Role != "management" {
+		if p.Role != "wan" {
 			options["dhcp4-overrides"] = map[string]bool{"use-routes": false}
 			if p.IPv6 == "auto" {
 				options["dhcp6-overrides"] = map[string]bool{"use-routes": false}

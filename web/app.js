@@ -640,16 +640,26 @@ function pGateway() {
   const view = S.gateway;
   if (!view) return;
   const rows = view.interfaces || [], clients = S.routes.clients || [];
+  const network = S.netplan || {}, change = network.change;
+  const phase = {prepared:'Подготовка',applying:'Применение',trial:'Ожидает подтверждения',committing:'Сохранение',confirmed:'Подтверждено',rolled_back:'Восстановлено'};
   const usage = S.networkTelemetry?.countersCurrent ? S.networkTelemetry.counters?.ingress || {} : {};
   const bytes = (kind, iface) => usage[kind + '.' + iface]?.bytes?.toLocaleString() ?? '—';
   const content = `<div class="sec">Физические и виртуальные интерфейсы</div><div class="card"><button type="button" id="network-preview">Предпросмотр Netplan</button>
+    ${change ? `<div class="note"><b>${esc(phase[change.state] || change.state)} · ${esc(change.interface)}</b>
+      <p>Прежний IPv4 · ${esc(change.oldIPv4?.join(', ') || '—')}<br>IPv4 пробы · ${esc(change.newIPv4?.join(', ') || '—')}</p>
+      ${change.canSettle ? `<p>Подтвердите до ${esc(new Date(change.deadline * 1000).toLocaleTimeString())} после проверки доступа к шлюзу.</p><div class="row"><button id="netplan-confirm" type="button" class="p">Подтвердить</button><button id="netplan-cancel" type="button">Откатить</button></div>` : ''}</div>` : ''}
     ${view.inventoryError ? `<p class="err">${esc(view.inventoryError)}</p>` : ''}
     ${rows.length ? `<table><tr><th>Интерфейс</th><th>Роль</th><th>Адреса</th><th>MTU</th><th>Состояние</th></tr>${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.role || '—')}</td><td>${esc(r.addresses?.join(', ') || '—')}</td><td>${r.mtu}</td><td>${r.up ? 'Поднят' : 'Опущен'}</td></tr>`).join('')}</table>` : '<p>Нет данных об интерфейсах</p>'}</div>
     <div class="sec">Входящие сервисы</div><div class="card"><table><tr><th>Сервис</th><th>Интерфейс</th><th>Разрешённые сети</th><th>От клиентов, байт</th><th>К клиентам, байт</th></tr>${view.ingress.map(r => `<tr><td>${esc(r.kind)}</td><td>${esc(r.interface)}</td><td>${esc(r.sources.join(', '))}</td><td>${bytes('upload', r.interface)}</td><td>${bytes('download', r.interface)}</td></tr>`).join('')}</table></div>
     <div class="sec">Клиенты политик</div><div class="card">${clients.length ? `<table><tr><th>Клиент</th><th>IP</th><th>Вход</th><th>Профиль</th></tr>${clients.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.ip)}</td><td>${esc(c.ingress || 'WireGuard')}</td><td>${esc(S.routes.profiles.find(p => p.id === c.profile)?.name || '')}</td></tr>`).join('')}</table>` : '<p>Клиенты не назначены</p>'}<p><a href="#routes">Открыть правила клиентов</a></p></div>`;
-  if (setHtml(content, 'gateway' + JSON.stringify([view, usage, clients.map(c => [c.ip,c.name,c.profile,c.ingress])]))) $('network-preview').onclick = () => networkPreview(rows);
+  if (!setHtml(content, 'gateway' + JSON.stringify([view, network, usage, clients.map(c => [c.ip,c.name,c.profile,c.ingress])]))) return;
+  $('network-preview').onclick = () => networkPreview(rows, network.enabled);
+  if (change?.canSettle) {
+    $('netplan-confirm').onclick = () => post('network/settle', {id: change.id, confirm: true});
+    $('netplan-cancel').onclick = () => post('network/settle', {id: change.id, confirm: false});
+  }
 }
-function networkPreview(rows) {
+function networkPreview(rows, enabled) {
   modal(`<div class="sec">Предпросмотр Netplan</div><form id="preview-network">
     <div class="row"><label>Интерфейс <input name="interface" list="known-interface" required></label><datalist id="known-interface">${rows.map(r => `<option value="${esc(r.name)}"></option>`).join('')}</datalist>
     <label>Роль <select name="role"><option value="wan">WAN</option><option value="lan">LAN</option><option value="management">Management</option><option value="transit">Transit</option></select></label></div>
@@ -658,15 +668,33 @@ function networkPreview(rows) {
     <div class="row"><label>DNS через запятую <input name="dns"></label><label>MTU <input type="number" name="mtu" min="576" max="9216"></label>
     <label>IPv6 <select name="ipv6"><option value="off">Выключен</option><option value="link-local">Link-local</option><option value="auto">Авто</option></select></label></div>
     <div class="row"><label>Родитель VLAN <input name="parent" list="known-interface"></label><label>VLAN <input type="number" name="vlan" min="1" max="4094"></label></div>
-    <button class="p" type="submit">Проверить и показать конфигурацию</button>
+    <div class="row"><button class="p" type="submit">Проверить и показать конфигурацию</button>
+    ${enabled ? '<button id="try-netplan" type="button" disabled>Начать двухминутную пробу</button>' : ''}</div>
     <pre id="preview-output" aria-live="polite"></pre></form>`);
-  $('preview-network').onsubmit = async ev => {
-    ev.preventDefault();
-    const plan = Object.fromEntries(new FormData(ev.currentTarget));
+  let checked;
+  const form = $('preview-network'), button = $('try-netplan');
+  const currentPlan = () => {
+    const plan = Object.fromEntries(new FormData(form));
     plan.dns = plan.dns.split(',').map(value => value.trim()).filter(Boolean);
     plan.mtu = Number(plan.mtu); plan.vlan = Number(plan.vlan);
+    return plan;
+  };
+  form.oninput = () => { checked = undefined; if (button) button.disabled = true; };
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    const plan = currentPlan();
     const result = await post('network/preview', {plan}, true);
-    if (result && $('preview-output')) $('preview-output').textContent = result.netplan;
+    if (result && form.isConnected && JSON.stringify(plan) === JSON.stringify(currentPlan())) {
+      $('preview-output').textContent = result.netplan;
+      checked = plan;
+      if (button) button.disabled = false;
+    }
+  };
+  if (button) button.onclick = async () => {
+    if (!checked) return;
+    button.disabled = true;
+    if (await post('network/try', {plan:checked}, true)) closeModal();
+    else if (button.isConnected) button.disabled = !checked;
   };
 }
 function pRoutes() {

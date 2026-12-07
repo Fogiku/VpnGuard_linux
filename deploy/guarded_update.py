@@ -346,7 +346,7 @@ WantedBy=multi-user.target
         with (DATA / 'routes.lock').open('a') as lease, (DATA / 'config.lock').open('a') as config_lease:
             fcntl.flock(lease, fcntl.LOCK_EX)
             fcntl.flock(config_lease, fcntl.LOCK_EX)
-            for name in ('routes-pending.json', 'wg-pending.json', 'release-pending.json'):
+            for name in ('routes-pending.json', 'wg-pending.json', 'release-pending.json', 'netplan-pending.json'):
                 if (DATA / name).exists():
                     raise RuntimeError('unfinished operation: ' + name)
             atomic_json(directory / 'job.json', job)

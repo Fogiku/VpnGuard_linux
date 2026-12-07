@@ -35,6 +35,7 @@ func main() {
 	version := flag.Bool("version", false, "показать версию и выйти")
 	networkCheck := flag.Bool("check-network-settings", false, "проверить сетевые настройки без запуска служб")
 	ingressGuard := flag.Bool("ingress-guard", false, "загрузить ранний сетевой guard для доверенных входов LAN")
+	netplanRollback := flag.String("netplan-rollback", "", "восстановить пробу Netplan из независимого таймера")
 	reserveAddr := flag.String("reserve-target-check", "", "проверка целей из испытательной сети")
 	scoreTargets := flag.Bool("reserve-score", false, "вернуть результаты проверки каждой цели")
 	videoID := flag.String("reserve-video", "jNQXAC9IVRw", "контрольный ролик")
@@ -105,6 +106,16 @@ func main() {
 		fmt.Println("не удалось создать папку данных:", err)
 		os.Exit(1)
 	}
+	if *netplanRollback != "" {
+		if Sim {
+			os.Exit(2)
+		}
+		if err := runNetplanRecovery(*netplanRollback, false); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if !*networkCheck && !*ingressGuard {
 		unlock, err := lockGatewayInstance()
 		if err != nil {
@@ -112,6 +123,12 @@ func main() {
 			os.Exit(1)
 		}
 		defer unlock()
+	}
+	if !Sim && !*networkCheck && !*ingressGuard && *imp == "" {
+		if err := runNetplanRecovery("", true); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 	if err := loadCfg(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

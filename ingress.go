@@ -48,8 +48,13 @@ func parseIngress(raw, wgInterface, wgSubnet string) ([]IngressZone, error) {
 			return nil, fmt.Errorf("повторный или недопустимый интерфейс входа %q", zone.Interface)
 		}
 		names[zone.Interface] = true
-		if (zone.Role != "lan" && zone.Role != "transit") || len(zone.Sources) == 0 || len(zone.Sources) > 16 {
-			return nil, fmt.Errorf("%s: нужно назначение lan или transit и список разрешённых сетей", zone.Interface)
+		switch zone.Role {
+		case "lan", "transit", "wireguard-server", "amneziawg-server":
+		default:
+			return nil, fmt.Errorf("%s: неизвестный тип доверенного входа %q", zone.Interface, zone.Role)
+		}
+		if len(zone.Sources) == 0 || len(zone.Sources) > 16 {
+			return nil, fmt.Errorf("%s: нужно от одной до 16 разрешённых сетей", zone.Interface)
 		}
 		for _, raw := range zone.Sources {
 			prefix, err := netip.ParsePrefix(raw)

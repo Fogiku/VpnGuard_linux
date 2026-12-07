@@ -296,6 +296,9 @@ func routeOperation(reason string, awaitAck, keepLast bool, fn func() error) err
 	if err := requireNoRelease(); err != nil {
 		return err
 	}
+	if err := requireNoNetplanChange(); err != nil {
+		return err
+	}
 	if err := requireNoWGJournal(); err != nil {
 		return err
 	}

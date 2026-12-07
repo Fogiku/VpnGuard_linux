@@ -64,7 +64,7 @@ jobs:
       - name: Install core network test dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wireguard-tools nftables iproute2 iputils-ping ca-certificates curl python3 procps util-linux conntrack
+          sudo apt-get install -y --no-install-recommends wireguard-tools nftables iproute2 iputils-ping ca-certificates curl python3 procps util-linux conntrack netplan.io
           sudo systemd-analyze security --offline=yes "$PWD/deploy/vpnguard.service"
       - name: Verify client tuple on an isolated Linux kernel network stack
         shell: bash
@@ -96,6 +96,7 @@ jobs:
           kernel_test sudo unshare --net env VPNGUARD_TEST_ROUTE_TRIAL=1 python3 -m unittest discover -s deploy -p test_route_trial.py
           kernel_test sudo unshare --net env VPNGUARD_TEST_ROUTE_TRIAL=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestRouteTrialCompiledKernel$' -test.v
           kernel_test sudo env VPNGUARD_TEST_PROFILE_NETNS=1 python3 -m unittest discover -s deploy -p test_compare_client_profiles.py
+          kernel_test sudo env VPNGUARD_NETPLAN_GENERATE=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestNetplanPreflightWithUbuntuBackend$' -test.v
       - name: Verify the boot guard and DNS egress in isolated namespaces
         shell: bash
         run: |

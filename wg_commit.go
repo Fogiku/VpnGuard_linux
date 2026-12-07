@@ -171,6 +171,9 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 	if err = requireNoRelease(); err != nil {
 		return err
 	}
+	if err = requireNoNetplanChange(); err != nil {
+		return err
+	}
 	if hasRoutePending() {
 		return errRoutePending
 	}

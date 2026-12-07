@@ -232,6 +232,9 @@ func pollModuleOnce(m Module) (success bool) {
 		}
 	}()
 	if olcVisible(m) {
+		if requireNoNetplanChange() != nil && (m.ID() == "wg" || m.Exit() != nil) {
+			return true
+		}
 		m.Tick()
 	}
 	return true

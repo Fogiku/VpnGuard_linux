@@ -72,6 +72,19 @@ func TestIngressRejectsAmbiguousAndUnboundedTrust(t *testing.T) {
 	}
 }
 
+func TestIngressAttachesIndependentProvisionedTunnels(t *testing.T) {
+	zones, err := parseIngress(`[
+	 {"interface":"wg_customer","role":"wireguard-server","sources":["192.168.80.0/24"]},
+	 {"interface":"awg_customer","role":"amneziawg-server","sources":["192.168.81.0/24"]}
+	]`, "wg_server", "10.253.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zones) != 2 || ingressZoneFor(zones, "192.168.81.25") != "awg_customer" || ingressZoneFor(zones, "192.168.80.25") != "wg_customer" {
+		t.Fatalf("incoming tunnel definitions were not kept distinct: %+v", zones)
+	}
+}
+
 func TestPolicyLANIngressIsolatedKernel(t *testing.T) {
 	if os.Getenv("VPNGUARD_NETNS_TEST") != "1" {
 		t.Skip("requires isolated Linux network namespace")

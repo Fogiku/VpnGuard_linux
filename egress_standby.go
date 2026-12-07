@@ -315,7 +315,7 @@ func wakeStandby() {
 		return
 	}
 	defer unlock()
-	if hasRoutePending() || requireNoRelease() != nil || requireNoWGJournal() != nil {
+	if hasRoutePending() || requireNoRelease() != nil || requireNoNetplanChange() != nil || requireNoWGJournal() != nil {
 		return
 	}
 	rtMu.Lock()

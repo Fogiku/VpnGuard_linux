@@ -95,6 +95,10 @@ func lockConfigWrite() (func(), error) {
 		release()
 		return nil, err
 	}
+	if err = requireNoNetplanChange(); err != nil {
+		release()
+		return nil, err
+	}
 	return release, nil
 }
 func setCfg(key, val string) error {

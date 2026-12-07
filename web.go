@@ -10,6 +10,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -486,6 +487,9 @@ func webHandler(addr string) http.Handler {
 		offset, _ := strconv.Atoi(str(body, "_offset"))
 		state := buildPageState(str(body, "_page"), offset, str(body, "_flowClient"))
 		state["clientIP"] = str(body, "_remoteIP")
+		if str(body, "_page") == "gateway" {
+			state["netplan"] = map[string]any{"enabled": netplanChangesEnabled(), "change": netplanState(str(body, "_remoteIP"))}
+		}
 		if !Sim {
 			if receipt, err := readInstallReceipt(); err == nil {
 				state["repositoryInstall"] = map[string]any{"status": receipt.Status, "version": receipt.Version, "job": receipt.Job, "message": receipt.Message, "canConfirm": receipt.Job != "" && receipt.Version == Version && receipt.Status == "installed" && receipt.Requester == state["clientIP"]}
@@ -610,6 +614,9 @@ func webHandler(addr string) http.Handler {
 		return trialZapretArgs("ИИ-черновик", args, "http")
 	})
 	api("do", true, func(b map[string]json.RawMessage) (any, error) {
+		if err := requireNoNetplanChange(); err != nil {
+			return nil, err
+		}
 		if str(b, "module") == "olcrtc-server" {
 			olcControl.RLock()
 			defer olcControl.RUnlock()
@@ -686,6 +693,24 @@ func webHandler(addr string) http.Handler {
 			return nil, err
 		}
 		return map[string]string{"interface": plan.Interface, "role": plan.Role, "netplan": string(preview)}, nil
+	})
+	api("network/try", true, func(b map[string]json.RawMessage) (any, error) {
+		var plan InterfacePlan
+		if err := json.Unmarshal(b["plan"], &plan); err != nil {
+			return nil, err
+		}
+		return startNetplanChange(plan, str(b, "_remoteIP"))
+	})
+	api("network/settle", true, func(b map[string]json.RawMessage) (any, error) {
+		var confirm *bool
+		if err := json.Unmarshal(b["confirm"], &confirm); err != nil || confirm == nil {
+			return nil, errors.New("укажите подтверждение или отмену пробы")
+		}
+		if err := settleNetplanChange(str(b, "id"), str(b, "_remoteIP"), *confirm); err != nil {
+			return nil, err
+		}
+		applySoonWithHistory("завершена проба Netplan", false)
+		return "Проба Netplan завершена", nil
 	})
 	api("sim", true, func(b map[string]json.RawMessage) (any, error) {
 		sim, ok := S.(*simSys)
