@@ -43,7 +43,11 @@ func (m *tunnelExit) Name() string {
 func (m *tunnelExit) Color() string { return "#68a8d6" }
 func (m *tunnelExit) Exit() *Exit   { return &Exit{Iface: m.iface, AutoRoutes: true, TCPOnly: m.olcRTC} }
 func (m *tunnelExit) Ready() bool {
-	return (m.prewarmedAt.Load() == 0 || !m.standbyManaged()) && m.Status().Up
+	return m.eligible(m.Status().Up)
+}
+
+func (m *tunnelExit) eligible(up bool) bool {
+	return up && (m.prewarmedAt.Load() == 0 || !m.standbyManaged())
 }
 func (m *tunnelExit) Tick() {
 	m.tk.Lock()

@@ -119,7 +119,10 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			"actions": acts, "tables": tables, "role": moduleRole(m, exit), "exit": exit != nil, "metrics": metrics, "page": visible, "fieldsTop": fieldsFirst(m), "aux": isAux(m)})
 		if exit != nil {
 			p := moduleProvider(m)
-			st.Up = p.Ready()
+			st.Up = st.Up && moduleDesiredReady(m.ID())
+			if tunnel, ok := m.(*tunnelExit); ok {
+				st.Up = tunnel.eligible(st.Up)
+			}
 			addExit(m.ID(), m.Name(), m.Color(), st, *exit, egressDescriptor(p))
 		}
 	}
