@@ -14,19 +14,21 @@
   <main>
     <header>
       <div class="row"><button class="menu-btn" type="button" onclick="nav.classList.toggle('open')" aria-label="Меню">☰</button><h1 id="title">Главная</h1></div>
-      <div class="row"><span class="stub" id="simnote" hidden>Режим имитации: система не затрагивается</span><span class="dot" id="adot"></span><span class="sub" id="agent">загрузка…</span></div>
+      <div class="row header-controls"><label class="row interface-mode">Режим интерфейса
+        <select id="interface-mode"><option value="basic">Базовый</option><option value="advanced" selected>Расширенный</option></select>
+      </label><span class="stub" id="simnote" hidden>Режим имитации: система не затрагивается</span><span class="dot" id="adot"></span><span class="sub" id="agent">загрузка…</span></div>
     </header>
     <section class="resources" aria-label="Ресурсы шлюза">
       <div><span>CPU</span><strong id="res-cpu">—</strong></div>
       <div><span>RAM</span><strong id="res-ram">—</strong></div>
       <div title="Файловая система каталога данных VpnGuard"><span>Диск</span><strong id="res-disk">—</strong></div>
-      <div title="Состояние ИИ VpnGuard и потребление службы Ollama"><span>ИИ</span><strong id="res-ai">—</strong><small id="res-ai-use"></small></div>
+      <div data-advanced-ui title="Состояние ИИ VpnGuard и потребление службы Ollama"><span>ИИ</span><strong id="res-ai">—</strong><small id="res-ai-use"></small></div>
     </section>
-    <details class="card" id="process-resources"><summary>Нагрузка по процессам</summary>
+    <details class="card" id="process-resources" data-advanced-ui><summary>Нагрузка по процессам</summary>
       <label>Сортировать по <select id="process-sort"><option value="cpu">CPU</option><option value="rss">RAM</option><option value="read">Чтению с диска</option><option value="write">Записи на диск</option></select></label>
       <p class="sub">CPU — доля мощности всего шлюза. RAM — резидентная память процесса, включая общие страницы. Скорости рассчитываются по двум замерам.</p>
       <div id="process-table" style="overflow-x:auto"></div></details>
-    <section id="flow-watch" class="card" hidden><b>Автоматика zapret2</b><p id="flow-watch-state" role="status"></p><div class="sub" id="flow-watch-detail"></div><button hidden type="button" id="flow-watch-enable">Включить автоматический анализ</button>
+    <section id="flow-watch" class="card" data-advanced-ui hidden><b>Автоматика zapret2</b><p id="flow-watch-state" role="status"></p><div class="sub" id="flow-watch-detail"></div><button hidden type="button" id="flow-watch-enable">Включить автоматический анализ</button>
     <p><button type="button" id="video-trace">Записать путь HTTPS этого ПК · 60 с</button>
     <button type="button" hidden id="video-stall">Отметить остановку ролика</button>
     <a hidden id="video-report" download="vpnguard-video-path.jsonl">Скачать запись пути</a></p>

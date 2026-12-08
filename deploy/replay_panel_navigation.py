@@ -120,6 +120,24 @@ def replay(binary, executable):
                         expect(page.locator("#title")).to_have_text(name)
                         expect(nav.locator('[aria-current="page"]')).to_have_text(name)
 
+                    visit("Клиенты и сети")
+                    mode = page.get_by_label("Режим интерфейса")
+                    expect(mode).to_have_value("advanced")
+                    mode.select_option("basic")
+                    expect(page.locator("#title")).to_have_text("Главная")
+                    expect(nav.get_by_role("link")).to_have_count(1)
+                    expect(nav.get_by_role("link", name="Главная")).to_be_attached()
+                    expect(content.get_by_text("Трафик клиентов", exact=True)).to_be_visible()
+                    expect(content.locator('a[href^="#"]:not([href="#home"])')).to_have_count(0)
+                    expect(page.locator("#process-resources")).to_be_hidden()
+                    page.evaluate("window.location.hash = '#routes'")
+                    expect(page).to_have_url(url + "/#home")
+                    page.reload()
+                    expect(mode).to_have_value("basic")
+                    expect(nav.get_by_role("link")).to_have_count(1)
+                    mode.select_option("advanced")
+                    expect(nav.get_by_role("link", name="Клиенты и сети")).to_be_visible()
+
                     for name, anchor in [
                         ("Главная", "table"),
                         ("Сетевые интерфейсы", "#network-preview"),

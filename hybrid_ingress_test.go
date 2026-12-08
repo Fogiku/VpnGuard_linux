@@ -211,6 +211,29 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 		remotePing("192.168.100.199", true)
 		remotePing("192.168.100.200", false)
 		ping("192.168.90.50", true)
+		kernelCommand(t, "nsenter", "-t", client, "-n", "ping", "-4", "-c", "1", "-W", "1", "-I", addr.String(), "192.168.90.2")
+		connections := func() string {
+			t.Helper()
+			out, code := run("conntrack", "-L", "-f", "ipv4", "-p", "icmp", "-s", addr.String())
+			if code != 0 {
+				t.Fatal(out)
+			}
+			return out
+		}
+		before := connections()
+		if !strings.Contains(before, "dst=198.18.93.2") || !strings.Contains(before, "dst=192.168.90.2") {
+			t.Fatalf("expected transit and gateway connections: %s", before)
+		}
+		reset, err := resetManagedFlows()
+		if err != nil {
+			t.Fatal(reset, err)
+		}
+		after := connections()
+		if strings.Contains(after, "dst=198.18.93.2") || !strings.Contains(after, "dst=192.168.90.2") {
+			t.Fatalf("reset must remove transit and keep gateway connections: %s", after)
+		}
+		t.Log(reset)
+
 		kernelCommand(t, "ip", "route", "del", "192.168.100.0/24", "via", "192.168.90.1", "dev", "shared0")
 		model.LAN["192.168.90.50"] = lanObject{Type: "device", Interface: "shared0", MAC: "02:1a:2b:3c:4d:5e"}
 		load(compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")

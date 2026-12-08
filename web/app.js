@@ -2,6 +2,44 @@
 // VpnGuard для Linux. Страницы модулей используют поля, действия и таблицы, которые присылает агент.
 let DIAGNEW = true, S = null, PAGE = location.hash.slice(1) || 'home', DRAG = null, WIRE = null, SELP = '', SELC = '', OPENX = '', LASTKEY = '', MODAL = null;
 const $ = id => document.getElementById(id);
+const interfaceModeKey = 'vpnguard.interface-mode';
+let interfaceMode;
+try { interfaceMode = localStorage.getItem(interfaceModeKey); }
+catch (_) { /* A browser may disable storage. */ }
+const basicInterface = () => interfaceMode === 'basic';
+const requestedPage = () => location.hash.slice(1) || 'home';
+function effectivePage() {
+  const page = requestedPage();
+  if (basicInterface() && page !== 'home') {
+    history.replaceState(null, '', '#home');
+    return 'home';
+  }
+  return page;
+}
+function updateInterfaceMode() {
+  $('interface-mode').value = basicInterface() ? 'basic' : 'advanced';
+  document.body.dataset.interfaceMode = $('interface-mode').value;
+  PAGE = effectivePage();
+}
+updateInterfaceMode();
+$('interface-mode').onchange = ev => {
+  interfaceMode = ev.target.value;
+  try { localStorage.setItem(interfaceModeKey, interfaceMode); }
+  catch (_) { /* Keep the choice in this page when storage is disabled. */ }
+  updateInterfaceMode();
+  $('nav').classList.remove('open');
+  if (basicInterface()) {
+    closeWebTerminal();
+    $('process-resources').open = false;
+  }
+  LASTKEY = ''; LASTPAGE = ''; DIAGNEW = true;
+  if (S) {
+    renderNavigation();
+    render();
+  }
+  refresh(true);
+};
+
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const rate = b => b >= 1e6 ? (b / 1e6).toFixed(1).replace('.', ',') + ' Мбит/с' : b > 0 && b < 1000 ? (b < 1 ? 'менее 1' : Math.round(b)) + ' бит/с' : Math.round((b || 0) / 1e3) + ' кбит/с';
 const NAVIGATION = [
@@ -462,9 +500,17 @@ async function refreshState(force, signal) {
   $('ver').textContent = 'Linux · ' + S.version; $('simnote').hidden = !S.sim;
   $('adot').className = 'dot l' + S.hero.level; $('agent').textContent = 'агент на связи · ' + S.time;
   notifyChanges(S);
+  if (force || !busyUI()) {
+    renderNavigation();
+    render();
+  }
+}
+
+function renderNavigation() {
   const knownAdapters = new Set(['direct','block','packet-queue','meduza','wireguard','amnezia-wireguard','olcrtc','external-tun']);
   const adapters = S.routes.exits.filter(e => !NAV_NAMES.has(e.id) && !knownAdapters.has(e.provider?.adapter)).map(e => [e.id,e.name]);
-  const navHtml = NAVIGATION.map(([title, configured]) => {
+  const sections = basicInterface() ? NAVIGATION.slice(0, 1) : NAVIGATION;
+  const navHtml = sections.map(([title, configured]) => {
     const items = configured.some(([id]) => id === 'add-egress') ? [...configured.slice(0,-1),...adapters,configured.at(-1)] : configured;
     const visible = items.filter(([id]) => featureVisible(id));
     return (title && visible.length ? `<hr><div class="n3 nav-heading">${title}</div>` : '') +
@@ -473,10 +519,16 @@ async function refreshState(force, signal) {
       return `<a href="#${esc(id)}"${id === PAGE ? ' class="sel" aria-current="page"' : ''}>${menuIcon(id)}<span class="nav-label">${esc(name)}</span>${level >= 0 ? ` <span class="dot l${level}" aria-hidden="true"></span>` : ''}</a>`;
     }).join('');
   }).join('');
-  if ($('navitems').dataset.html !== navHtml && (force || !busyUI())) { $('navitems').innerHTML = navHtml; $('navitems').dataset.html = navHtml; }
-  if (force || !busyUI()) render();
+  if ($('navitems').dataset.html !== navHtml) {
+    $('navitems').innerHTML = navHtml;
+    $('navitems').dataset.html = navHtml;
+  }
 }
-window.addEventListener('hashchange', () => { PAGE = location.hash.slice(1) || 'home'; LASTKEY = ''; LASTPAGE = ''; DIAGNEW = true; $('nav').classList.remove('open'); if (S) refresh(true); });
+window.addEventListener('hashchange', () => {
+  PAGE = effectivePage(); LASTKEY = ''; LASTPAGE = ''; DIAGNEW = true;
+  $('nav').classList.remove('open');
+  if (S) refresh(true);
+});
 function render() {
   if (!S) return;
   const provider = S.routes.exits.find(e => e.id === PAGE);
@@ -511,13 +563,14 @@ function clientTrafficCell(bps, total) {
 }
 function pHome() {
   const cl = S.routes.clients, on = cl.filter(c => c.on).length, inet = M('inet');
-  const prov = inet ? `<div class="card row"><span class="dot l${inet.status.level}"></span><b>Провайдер: ${esc(inet.status.state)}</b>${inet.status.kv.map(k => `<span class="sub">${esc(k[0])}: ${esc(k[1])}</span>`).join('')}${inet.status.why ? `<span class="sub">${esc(inet.status.why)}</span>` : ''}<a href="#diag" class="sub" style="margin-left:auto">проверки системы →</a></div>` : '';
+  const basic = basicInterface();
+  const prov = inet ? `<div class="card row"><span class="dot l${inet.status.level}"></span><b>Провайдер: ${esc(inet.status.state)}</b>${inet.status.kv.map(k => `<span class="sub">${esc(k[0])}: ${esc(k[1])}</span>`).join('')}${inet.status.why ? `<span class="sub">${esc(inet.status.why)}</span>` : ''}${basic ? '' : '<a href="#diag" class="sub" style="margin-left:auto">проверки системы →</a>'}</div>` : '';
   setHtml(hero(S.hero.level, S.hero.title, S.hero.text || `Клиентов на связи: ${on} из ${cl.length} · профилей: ${S.routes.profiles.length}`) + prov +
-    (S.setupPending ? '<div class="card row"><a href="#setup">Первичная настройка</a><span>Проверьте адрес шлюза, WireGuard и установленные модули.</span></div>' : '') +
-    `<div class="grid">${S.modules.filter(m => m.id !== 'inet' && !m.aux && featureVisible(m.id)).map(m => `<div class="tile" onclick="location.hash='${m.page ? m.id : 'routes'}'" tabindex="0"><div class="t"><span class="dot ${m.status.level >= 0 ? 'l' + m.status.level : ''}"></span>${esc(m.name)}</div><div class="s">${esc(m.status.busy ? '⟳ ' + m.status.busy : m.status.state)}</div><div class="d">${esc(m.status.why || (m.metrics.rx != null ? (m.id === 'meduza' ? 'Из туннеля · ' : m.id === 'wg' ? 'К клиентам · ' : '↓ ') + rate(m.metrics.rx) : ['meduza','wg'].includes(m.id) ? 'Нет замера скорости' : ""))}</div></div>`).join('')}</div>
+    (!basic && S.setupPending ? '<div class="card row"><a href="#setup">Первичная настройка</a><span>Проверьте адрес шлюза, WireGuard и установленные модули.</span></div>' : '') +
+    (basic ? '' : `<div class="grid">${S.modules.filter(m => m.id !== 'inet' && !m.aux && featureVisible(m.id)).map(m => `<div class="tile" onclick="location.hash='${m.page ? m.id : 'routes'}'" tabindex="0"><div class="t"><span class="dot ${m.status.level >= 0 ? 'l' + m.status.level : ''}"></span>${esc(m.name)}</div><div class="s">${esc(m.status.busy ? '⟳ ' + m.status.busy : m.status.state)}</div><div class="d">${esc(m.status.why || (m.metrics.rx != null ? (m.id === 'meduza' ? 'Из туннеля · ' : m.id === 'wg' ? 'К клиентам · ' : '↓ ') + rate(m.metrics.rx) : ['meduza','wg'].includes(m.id) ? 'Нет замера скорости' : ""))}</div></div>`).join('')}</div>`) + `
     <div class="sec">Трафик клиентов</div><div class="card"><p class="sub">${esc(trafficWindowLabel())}</p><table><tr><th>Клиент</th><th>Адрес</th><th>Вход</th><th>Профиль</th><th>Состояние</th><th>От клиента</th><th>К клиенту</th></tr>
     ${cl.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.ip)}</td><td>${esc(c.ingress || 'WireGuard')}</td><td>${esc((S.routes.profiles.find(p => p.id === c.profile) || {}).name)}${c.overrides.length ? ' + свои правила: ' + c.overrides.length : ''}</td><td class="${c.on ? 'c0' : 'c-1'}">${c.off ? 'отключён' : c.on ? 'на связи' : esc(c.seen || (c.observed ? 'наблюдался' : 'ожидается трафик'))}</td><td>${clientTrafficCell(c.rx,c.uploadTotal)}</td><td>${clientTrafficCell(c.tx,c.downloadTotal)}</td></tr>`).join('')}</table></div>
-    <div class="sec">Журнал решений</div><div class="card">${decisions(12)}</div>`);
+    ` + (basic ? '' : `<div class="sec">Журнал решений</div><div class="card">${decisions(12)}</div>`));
 }
 // ---------------------------------------------------------------- страница модуля (строится из описания модуля)
 // блок модуля: таблица, текст (конфигурация, журнал) и/или картинка (QR-код); ti — номер блока в m.tables
