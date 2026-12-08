@@ -156,16 +156,31 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Verify browser egress evidence against a local HTTPS server
+      - name: Set up browser checks
+        timeout-minutes: 5
         run: |
           python3 -m venv "$RUNNER_TEMP/browser-probe"
           "$RUNNER_TEMP/browser-probe/bin/pip" install 'playwright==1.62.0'
-          "$RUNNER_TEMP/browser-probe/bin/playwright" install --with-deps chromium
-          VPNGUARD_TEST_BROWSER=chromium "$RUNNER_TEMP/browser-probe/bin/python" -m unittest discover -s deploy -p test_browser_egress.py
+          if chrome=$(command -v google-chrome); then
+            echo "VPNGUARD_TEST_BROWSER=chrome" >> "$GITHUB_ENV"
+            echo "VPNGUARD_TEST_CHROMIUM=$chrome" >> "$GITHUB_ENV"
+          else
+            "$RUNNER_TEMP/browser-probe/bin/playwright" install --with-deps chromium
+            echo "VPNGUARD_TEST_BROWSER=chromium" >> "$GITHUB_ENV"
+          fi
+      - name: Verify browser egress evidence against a local HTTPS server
+        timeout-minutes: 3
+        run: |
+          "$RUNNER_TEMP/browser-probe/bin/python" -m unittest discover -s deploy -p test_browser_egress.py
       - name: Verify the full panel navigation on the simulator
+        timeout-minutes: 5
         run: |
           go build -o "$RUNNER_TEMP/vpnguard-navigation" .
-          "$RUNNER_TEMP/browser-probe/bin/python" deploy/replay_panel_navigation.py "$RUNNER_TEMP/vpnguard-navigation"
+          browser=()
+          if [[ -n "${VPNGUARD_TEST_CHROMIUM:-}" ]]; then
+            browser=(--chromium "$VPNGUARD_TEST_CHROMIUM")
+          fi
+          "$RUNNER_TEMP/browser-probe/bin/python" deploy/replay_panel_navigation.py "$RUNNER_TEMP/vpnguard-navigation" "${browser[@]}"
   ubuntu-install:
     strategy:
       fail-fast: false
