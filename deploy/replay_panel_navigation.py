@@ -202,6 +202,46 @@ def replay(binary, executable):
                     expect(page.locator("#title")).to_have_text("Клиенты и сети")
                     expect(content.get_by_role("row").filter(has_text="192.168.1.1").filter(has_text="Маршрутизатор")).to_be_visible()
 
+                    content.get_by_role("button", name="Сбросить все потоки клиентов").click()
+                    expect(page.get_by_text("Активные IPv4-соединения клиентов VpnGuard могут оборваться. Продолжить?")).to_be_visible()
+                    with page.expect_response(lambda response: response.url.endswith("/api/flows/reset")) as reset:
+                        page.get_by_role("button", name="Сбросить потоки", exact=True).click()
+                    assert reset.value.json()["result"] == "Имитация сброса потоков клиентов VpnGuard"
+
+                    visit("Настройки")
+                    content.get_by_role("link", name="SSH-консоль").click()
+                    expect(page.locator("#title")).to_have_text("SSH-консоль")
+                    expect(content.get_by_text("SSH-консоль выключена.", exact=False)).to_be_visible()
+
+                    def enable_ssh_for_fixture(route):
+                        response = route.fetch()
+                        state = response.json()
+                        state["result"]["webSSHEnabled"] = True
+                        route.fulfill(response=response, json=state)
+
+                    def terminal_fixture(socket):
+                        def authorize(message):
+                            login = json.loads(message)
+                            if "user" not in login:
+                                return
+                            assert login["user"] == "fixture" and login["password"] == "test-only"
+                            socket.send(json.dumps({"state": "connected", "detail": "Тестовый SSH"}))
+                            socket.send(b"fixture$ ")
+                        socket.on_message(authorize)
+
+                    page.route("**/api/state?page=ssh-console", enable_ssh_for_fixture)
+                    page.route_web_socket("**/api/ssh/terminal", terminal_fixture)
+                    page.reload()
+                    expect(content.get_by_label("Пользователь Linux")).to_be_visible(timeout=9000)
+                    content.get_by_label("Пользователь Linux").fill("fixture")
+                    content.locator('input[name=password]').fill("test-only")
+                    content.get_by_role("button", name="Подключиться").click()
+                    expect(content.locator("#ssh-status")).to_have_text("Тестовый SSH")
+                    expect(content.locator("#ssh-terminal .xterm")).to_be_visible()
+                    expect(content.locator('input[name=password]')).to_have_value("")
+                    content.get_by_role("button", name="Отключиться").click()
+                    expect(content.locator("#ssh-status")).to_have_text("SSH-сеанс закрыт")
+
                     visit("Обзор интернет-выходов")
                     content.get_by_role("button", name="Проверить совместимость").click()
                     expect(content.get_by_text("Результаты проверки совместимости", exact=True)).to_be_visible()

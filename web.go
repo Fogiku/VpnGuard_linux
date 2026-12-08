@@ -259,9 +259,10 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	}
 	title := []string{"Всё работает", "Есть предупреждения", "Сбой"}[level]
 	out := map[string]any{"version": Version, "sim": Sim, "routingReady": !routesStarting.Load(), "time": time.Now().Format("15:04:05"), "modules": mods,
-		"hero":      map[string]any{"level": level, "title": title, "text": strings.Join(problems, " · ")},
-		"routes":    map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
-		"decisions": snapshotLog(&decRing)}
+		"hero":          map[string]any{"level": level, "title": title, "text": strings.Join(problems, " · ")},
+		"webSSHEnabled": webSSHEnabled(),
+		"routes":        map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
+		"decisions":     snapshotLog(&decRing)}
 	if page == "clients" {
 		out["lanClients"] = viewLAN(model, zones, now, traffic)
 	}
@@ -415,12 +416,8 @@ func (g *authThrottle) panelAccess(r *http.Request) (int, int) {
 	if token == "" {
 		return http.StatusUnauthorized, 0
 	}
-	if c, err := r.Cookie("vg"); err == nil {
-		expires, _, ok := strings.Cut(c.Value, ".")
-		unix, err := strconv.ParseInt(expires, 10, 64)
-		if ok && err == nil && time.Now().Unix() < unix && hmac.Equal([]byte(c.Value), []byte(sessionCookie(token, expires))) {
-			return 0, 0
-		}
+	if panelSessionValid(r, token) {
+		return 0, 0
 	}
 	credential := r.Header.Get("X-VG-Token")
 	if credential == "" {
@@ -437,10 +434,25 @@ func (g *authThrottle) panelAccess(r *http.Request) (int, int) {
 	return 0, 0
 }
 
+func panelSessionValid(r *http.Request, token string) bool {
+	if token == "" {
+		return false
+	}
+	if c, err := r.Cookie("vg"); err == nil {
+		expires, _, ok := strings.Cut(c.Value, ".")
+		unix, err := strconv.ParseInt(expires, 10, 64)
+		if ok && err == nil && time.Now().Unix() < unix && hmac.Equal([]byte(c.Value), []byte(sessionCookie(token, expires))) {
+			return true
+		}
+	}
+	return false
+}
+
 func webHandler(addr string) http.Handler {
 	listenAddr = addr
 	mux := http.NewServeMux()
 	var panelAuth, remoteAuth authThrottle
+	mux.HandleFunc("GET /api/ssh/terminal", serveWebSSH)
 	sub, _ := fs.Sub(webFS, "web")
 	files := http.FileServer(http.FS(sub))
 	index, err := fs.ReadFile(sub, "index.html")
@@ -487,6 +499,13 @@ func webHandler(addr string) http.Handler {
 			if code, retry := panelAuth.panelAccess(r); code != 0 {
 				authError(w, r, code, retry, "нужен пароль")
 				return
+			}
+			if path == "flows/reset" {
+				token := webToken()
+				if !panelSessionValid(r, token) && (token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-VG-Token")), []byte(token)) != 1) {
+					authError(w, r, http.StatusUnauthorized, 0, "нужен вход в панель")
+					return
+				}
 			}
 			body := map[string]json.RawMessage{}
 			if post {
@@ -718,6 +737,12 @@ func webHandler(addr string) http.Handler {
 			return nil, err
 		}
 		return mod("zapret").(*zapret2).admitReserve(r)
+	})
+	api("flows/reset", true, func(b map[string]json.RawMessage) (any, error) {
+		if str(b, "confirm") != "managed-ipv4" {
+			return nil, errors.New("подтвердите сброс потоков клиентов")
+		}
+		return resetManagedFlows()
 	})
 	api("session-path", true, func(b map[string]json.RawMessage) (any, error) {
 		var flow flowRow

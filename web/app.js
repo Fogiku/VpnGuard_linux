@@ -480,13 +480,13 @@ window.addEventListener('hashchange', () => { PAGE = location.hash.slice(1) || '
 function render() {
   if (!S) return;
   const provider = S.routes.exits.find(e => e.id === PAGE);
-  $('title').textContent = (PAGE === 'setup' ? 'Первичная настройка' : NAV_NAMES.get(PAGE)) || M(PAGE)?.name || provider?.name || 'Главная';
+  $('title').textContent = (PAGE === 'setup' ? 'Первичная настройка' : PAGE === 'ssh-console' ? 'SSH-консоль' : NAV_NAMES.get(PAGE)) || M(PAGE)?.name || provider?.name || 'Главная';
   const fn = {home: pHome, gateway: pGateway, clients: pClients, 'local-networks': pLocalNetworks,
     ingress: pIngress, lan: pIngress, 'awg-server': pIngress, 'add-ingress': pAddIngress,
     egress: pEgress, direct: pEgress, 'wg-client': pEgress, olc: pEgress, 'external-tun': pEgress, 'add-egress': pAddEgress,
     global: pGlobal, routes: pRoutes, 'problem-traffic': pProblemTraffic, adaptive: pAdaptive,
     strategies: pStrategies, experience: pExperience, recovery: pRecovery, ai: pAIJournal, modules: pModuleLifecycle, mon: pMon, diag: pDiag, logs: pLogs,
-    updates: pUpdates, settings: pSettings, setup: pSetup, 'remote-api': pExternalAPI }[PAGE] || (M(PAGE) ? pModule : provider ? () => setHtml(egressTable([provider], 'Состояние выхода')) : pHome);
+    updates: pUpdates, settings: pSettings, 'ssh-console': pSSHConsole, setup: pSetup, 'remote-api': pExternalAPI }[PAGE] || (M(PAGE) ? pModule : provider ? () => setHtml(egressTable([provider], 'Состояние выхода')) : pHome);
   if (!featureVisible(PAGE) && PAGE !== 'remote-api') {
     setHtml(`<div class="card">${esc($('title').textContent)} · ${featureState(PAGE)}. <a href="#modules">Управление модулями</a></div>`);
     return;
@@ -729,10 +729,12 @@ function pModule() {
     (awgSettings ? `<section id="awg-instances">${instanceControlsHtml(awgInstances)}${fieldsHtml(awgSettings, 'awg-extra', 'Экземпляры AmneziaWG')}</section>` : '');
   const html = m.id === 'zapret' ? zapretPageHtml(m, traffic) : hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why) +
     (st.kv.length ? `<div class="card"><table class="kv">${st.kv.map(k => `<tr><td>${esc(k[0])}</td><td>${esc(k[1])}</td></tr>`).join('')}</table></div>` : '') + traffic + install + top +
+    (m.id === 'flows' ? '<div class="card row"><button type="button" class="bad" data-reset-managed-flows>Сбросить все потоки клиентов</button></div>' : '') +
     (m.actions && m.actions.length ? `<div class="sec">Управление</div><div class="row">${m.actions.map((a, i) => `<button type="button" class="${a.danger ? 'bad' : ''}" data-ma="${i}">${esc(a.title)}</button>`).join('')}</div>` : '') +
     pagination + (m.fieldsTop ? fieldsHtml(m) + rest : rest + fieldsHtml(m)) + olcRoutes;
   if (!setHtml(html + extra, PAGE + JSON.stringify([st, m.tables, m.fields, m.actions, probeProblemsOnly, install, olcRoutes, traffic, extra]))) return;
   bindModule(m);
+  bindManagedFlowReset();
   if (extraIngress.length) bindIngress();
   if (awgSettings) {
     const root = $('awg-instances');
@@ -827,8 +829,133 @@ function pSettings() {
   const fields = modules.map(m => `<section id="settings-${esc(m.id)}">${fieldsHtml(m, 'settings-' + m.id, m.name)}</section>`).join('');
   const serviceLinks = S.modules.filter(m => m.role === 'system' && m.page && m.id !== 'remote').map(m => moduleLink(m.id,m.name)).join('');
   if (!setHtml(fields + `<div class="card"><div class="sec">Другие настройки</div><div class="row">
-    <a href="#setup">Первичная настройка</a><a href="#gateway">Интерфейсы и Netplan</a><a href="#routes">Правила и глобальная политика</a><a href="#remote-api">Доступ к внешнему API${featureVisible('remote-api') ? '' : ' · выключен'}</a>${serviceLinks}</div></div>`)) return;
+    <a href="#setup">Первичная настройка</a><a href="#ssh-console">SSH-консоль</a><a href="#gateway">Интерфейсы и Netplan</a><a href="#routes">Правила и глобальная политика</a><a href="#remote-api">Доступ к внешнему API${featureVisible('remote-api') ? '' : ' · выключен'}</a>${serviceLinks}</div></div>`)) return;
   modules.forEach(m => bindModule(m, $('settings-' + m.id), 'settings-' + m.id));
+}
+
+function bindManagedFlowReset() {
+  $('page').querySelectorAll('[data-reset-managed-flows]').forEach(button => button.onclick = async () => {
+    if (!(await ask('Активные IPv4-соединения клиентов VpnGuard могут оборваться. Продолжить?', 'Сбросить потоки'))) return;
+    button.disabled = true;
+    try { await post('flows/reset', {confirm:'managed-ipv4'}); }
+    finally { if (button.isConnected) button.disabled = false; }
+  });
+}
+
+let terminalAssets, webTerminal;
+function loadWebTerminal() {
+  if (!terminalAssets) {
+    terminalAssets = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = '/vendor/xterm-5.5.0/xterm.js';
+      script.onload = () => resolve(window.Terminal);
+      script.onerror = () => { script.remove(); terminalAssets = null; reject(new Error('Не удалось загрузить терминал')); };
+      document.head.append(script);
+    });
+  }
+  return terminalAssets;
+}
+function closeWebTerminal() {
+  if (!webTerminal) return;
+  const {socket, terminal, observer} = webTerminal;
+  webTerminal = null;
+  observer.disconnect();
+  socket.close();
+  terminal.dispose();
+}
+window.addEventListener('hashchange', () => { if (location.hash !== '#ssh-console') closeWebTerminal(); });
+
+function pSSHConsole() {
+  const local = ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
+  if (!S.webSSHEnabled || !local && location.protocol !== 'https:') {
+    closeWebTerminal();
+    setHtml(`<div class="card"><p>${S.webSSHEnabled ? 'Откройте панель через HTTPS или SSH-переадресацию на localhost.' :
+      'SSH-консоль выключена. Добавьте VPNGUARD_WEB_SSH=1 в окружение службы VpnGuard.'}</p><a href="#settings">Настройки</a></div>`);
+    return;
+  }
+  if (!setHtml(`<div class="card"><form id="web-ssh-form" class="form" autocomplete="off">
+    <label>Пользователь Linux <input name="user" required maxlength="32" autocomplete="off"></label>
+    <label>Вход <select name="method"><option value="password">Пароль SSH</option><option value="privateKey">Приватный ключ SSH</option></select></label>
+    <label id="ssh-password-row">Пароль SSH <input name="password" type="password" required maxlength="1024" autocomplete="new-password"></label>
+    <label id="ssh-private-key-row" hidden>Приватный ключ SSH <textarea name="privateKey" rows="4" maxlength="32768" disabled></textarea></label>
+    <label id="ssh-passphrase-row" hidden>Пароль ключа <input name="passphrase" type="password" maxlength="1024" disabled autocomplete="new-password"></label>
+    <div class="row"><button id="ssh-connect" class="p" type="submit">Подключиться</button><button id="ssh-close" type="button" disabled>Отключиться</button></div>
+    </form><p id="ssh-status" role="status">Локальный SSH-сервер шлюза</p>
+    <div id="ssh-terminal" hidden aria-label="Терминал SSH"></div></div>`)) return;
+  const form = $('web-ssh-form'), target = $('ssh-terminal'), status = $('ssh-status'), connect = $('ssh-connect'), disconnect = $('ssh-close');
+  form.elements.method.onchange = () => {
+    const key = form.elements.method.value === 'privateKey';
+    $('ssh-password-row').hidden = form.elements.password.disabled = key;
+    $('ssh-private-key-row').hidden = $('ssh-passphrase-row').hidden = form.elements.privateKey.disabled = form.elements.passphrase.disabled = !key;
+    form.elements.privateKey.required = key;
+    form.elements.password.value = form.elements.privateKey.value = form.elements.passphrase.value = '';
+  };
+  disconnect.onclick = () => {
+    closeWebTerminal();
+    disconnect.disabled = true;
+    connect.disabled = false;
+    status.textContent = 'SSH-сеанс закрыт';
+  };
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    closeWebTerminal();
+    connect.disabled = true;
+    let credentials = Object.fromEntries(new FormData(form));
+    form.elements.password.value = form.elements.privateKey.value = form.elements.passphrase.value = '';
+    try {
+      const Terminal = await loadWebTerminal();
+      if (!target.isConnected || location.hash !== '#ssh-console') return;
+      const terminal = new Terminal({cursorBlink:true, fontSize:14, scrollback:3000, theme:{background:'#0b141f',foreground:'#d5e4ef'}});
+      target.hidden = false;
+      terminal.open(target);
+      const socket = new WebSocket((location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + '/api/ssh/terminal');
+      socket.binaryType = 'arraybuffer';
+      const size = () => {
+        terminal.resize(Math.max(20, Math.min(320, Math.floor(target.clientWidth / 9))), 24);
+        return {rows:terminal.rows,columns:terminal.cols};
+      };
+      const observer = new ResizeObserver(() => {
+        const dimensions = size();
+        if (credentials === null && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(dimensions));
+      });
+      webTerminal = {socket,terminal,observer};
+      disconnect.disabled = false;
+      status.textContent = 'Подключение к SSH-серверу…';
+      let connected = false;
+      socket.onopen = () => {
+        if (webTerminal?.socket !== socket) return;
+        socket.send(JSON.stringify({...credentials,...size()}));
+        credentials = null;
+      };
+      socket.onmessage = ({data}) => {
+        if (webTerminal?.socket !== socket) return;
+        if (typeof data !== 'string') { terminal.write(new Uint8Array(data)); return; }
+        const update = JSON.parse(data);
+        status.textContent = update.detail;
+        connected = update.state === 'connected';
+        if (connected) { observer.observe(target); terminal.focus(); }
+      };
+      socket.onerror = () => { status.textContent = 'Соединение с SSH-консолью недоступно'; };
+      socket.onclose = () => {
+        credentials = null;
+        if (webTerminal?.socket !== socket) return;
+        observer.disconnect();
+        connect.disabled = false;
+        disconnect.disabled = true;
+        if (connected || status.textContent === 'Подключение к SSH-серверу…') status.textContent = 'SSH-сеанс завершён';
+      };
+      const encode = new TextEncoder();
+      terminal.onData(data => {
+        if (!connected || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > (1 << 20)) return;
+        const bytes = encode.encode(data);
+        for (let i = 0; i < bytes.length; i += 8192) socket.send(bytes.subarray(i,i + 8192));
+      });
+    } catch (error) {
+      credentials = null;
+      status.textContent = error.message;
+      connect.disabled = false;
+    }
+  };
 }
 
 function pSetup() {
@@ -1246,12 +1373,13 @@ function pClients() {
       <td>${size(r.upload)} / ${size(r.download)}</td><td>${displayDate(r.last * 1000)}${r.first ? '<div class="sub">Впервые ' + esc(displayDate(r.first * 1000)) + '</div>' : ''}</td>
       <td><button type="button" data-lan-edit="${i}">${r.registered ? 'Политика' : 'Зарегистрировать'}</button></td></tr>`).join('');
   if (!setHtml(`<div class="card row"><span>Устройства ${devices.length} · Сети ${networks.length} · Активные ${all.filter(r => r.type !== 'network' && r.active).length}</span>
-      <a href="#add-ingress">Добавить устройство или сеть</a></div>
+      <a href="#add-ingress">Добавить устройство или сеть</a><button type="button" class="bad" data-reset-managed-flows>Сбросить все потоки клиентов</button></div>
     <div class="row" aria-label="Реестр LAN">${tabs.map(([key,label]) => `<button type="button" data-lan-tab="${key}" aria-pressed="${key === lanTab}" class="${key === lanTab ? 'p' : ''}">${label}</button>`).join('')}</div>
     <div class="card">${rows.length ? `<div class="lan-table"><table><tr><th>Объект</th><th>Тип и вход</th><th>MAC или роутер</th><th>Профиль</th><th>Транзит</th><th>От / к, байт</th><th>Обращения</th><th></th></tr>${localRows}</table></div>` : '<p class="sub">Записей пока нет.</p>'}</div>` +
     (lanTab === 'devices' ? blockHtml({title:'Клиенты WireGuard', cols:['Клиент','Адрес','Профиль','Состояние'],
       rows:wireguard.map(c => [c.name,c.ip,profileName(c.profile),c.off ? 'Отключён' : c.on ? 'На связи' : c.seen || '—'])}) : '') +
     '<div class="card row"><a href="#wg">Управление клиентами WireGuard</a><a href="#routes">Профили и правила</a><a href="#dns">Настройки DNS</a><a href="#flows">Потоки</a><a href="#problem-traffic">Диагностика блокировок</a></div>')) return;
+  bindManagedFlowReset();
   document.querySelectorAll('[data-lan-tab]').forEach(button => button.onclick = () => { lanTab = button.dataset.lanTab; render(); });
   document.querySelectorAll('[data-lan-edit]').forEach(button => button.onclick = () => editLANPolicy(rows[Number(button.dataset.lanEdit)]));
 }
