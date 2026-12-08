@@ -244,9 +244,9 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	slices.SortFunc(local, func(a, b WgClient) int { return strings.Compare(a.IP, b.IP) })
 	for _, c := range local {
 		sample := traffic[c.IP]
-		clients = append(clients, map[string]any{"ip": c.IP, "name": c.IP, "ingress": ingressZoneFor(zones, c.IP),
+		clients = append(clients, map[string]any{"ip": c.IP, "name": lanClientName(model, c.IP), "ingress": ingressZoneFor(zones, c.IP),
 			"tx": sample.DownloadBPS, "rx": sample.UploadBPS, "on": sample.Active, "observed": sample.Download != nil || sample.Upload != nil,
-			"downloadTotal": sample.Download, "uploadTotal": sample.Upload, "profile": model.profileOf(c.IP),
+			"downloadTotal": sample.Download, "uploadTotal": sample.Upload, "profile": lanProfile(model, zones, c.IP),
 			"overrides": viewRules(model.Overrides[c.IP], model.Policy, controller)})
 	}
 	revision := routeRevision(model)
@@ -262,6 +262,9 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		"hero":      map[string]any{"level": level, "title": title, "text": strings.Join(problems, " · ")},
 		"routes":    map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
 		"decisions": snapshotLog(&decRing)}
+	if page == "clients" {
+		out["lanClients"] = viewLAN(model, zones, now, traffic)
+	}
 	if slices.Contains([]string{"", "routes", "global", "adaptive", "problem-traffic", "egress", "wg-client", "olc", "external-tun", "awg"}, page) {
 		routePage := out["routes"].(map[string]any)
 		routePage["configuration"], routePage["revision"] = model, revision
@@ -873,8 +876,17 @@ func webHandler(addr string) http.Handler {
 		if err := json.Unmarshal(b["entry"], &req); err != nil {
 			return nil, err
 		}
-		if err := registerLocalIngress(req, str(b, "_remoteIP")); err != nil {
+		var policy *lanObject
+		if raw := b["policy"]; len(raw) != 0 {
+			if err := json.Unmarshal(raw, &policy); err != nil || policy == nil {
+				return nil, errors.New("неверная политика LAN")
+			}
+		}
+		if err := saveLANEnrollment(req, policy, str(b, "_remoteIP")); err != nil {
 			return nil, err
+		}
+		if req.Type == "router" {
+			return "Маршрутизатор зарегистрирован", nil
 		}
 		if req.Type == "device" {
 			return "Устройство добавлено", nil

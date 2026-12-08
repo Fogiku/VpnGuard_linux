@@ -25,7 +25,7 @@ func enrollmentInterfaces(zones []IngressZone) ([]gatewayInterface, error) {
 		return nil, err
 	}
 	if Sim {
-		interfaces = []gatewayInterface{{Name: "lan0", Up: true}, {Name: "lan1", Up: true},
+		interfaces = []gatewayInterface{{Name: "lan0", Up: true, Addresses: []string{"192.168.201.1/24"}}, {Name: "lan1", Up: true, Addresses: []string{"192.168.202.1/24"}},
 			{Name: wanIface(), Up: true, Addresses: []string{"192.168.1.50/24"}}}
 	}
 	providers := egressProviders()
@@ -56,7 +56,7 @@ func enrollmentInterfaces(zones []IngressZone) ([]gatewayInterface, error) {
 func (r ingressEnrollment) prefix() (netip.Prefix, error) {
 	source := strings.TrimSpace(r.Source)
 	switch r.Type {
-	case "device":
+	case "device", "router":
 		addr, err := netip.ParseAddr(source)
 		if err == nil && addr.Is4() {
 			prefix := netip.PrefixFrom(addr, 32)
@@ -100,6 +100,13 @@ func enrollIngressPrefix(zones []IngressZone, iface string, prefix netip.Prefix,
 }
 
 func registerLocalIngress(req ingressEnrollment, requester string) error {
+	return saveLANEnrollment(req, nil, requester)
+}
+
+func saveLANEnrollment(req ingressEnrollment, policy *lanObject, requester string) error {
+	if req.Type == "router" && policy == nil {
+		return errors.New("для регистрации маршрутизатора используйте «Клиенты и сети»")
+	}
 	prefix, err := req.prefix()
 	if err != nil {
 		return err
@@ -124,16 +131,34 @@ func registerLocalIngress(req ingressEnrollment, requester string) error {
 		if req.Shared && !iface.Shared {
 			return errors.New("выбранный интерфейс больше не является общим портом WAN/LAN. Обновите список")
 		}
-		if iface.Shared {
+		var via string
+		if policy != nil {
+			topo := currentLANTopology(zones)
+			var proved bool
+			via, proved = topo.path(iface.Name, prefix)
+			if !proved || req.Type == "router" && via != "" {
+				return fmt.Errorf("%s: для %s нужен явный обратный IPv4-маршрут через этот интерфейс", iface.Name, prefix)
+			}
+			if policy.MAC != "" && !iface.Ethernet && !Sim {
+				return errors.New("этот интерфейс не передаёт Ethernet MAC")
+			}
+			if req.Type == "router" && !connectedLANPrefix(iface, prefix) {
+				return errors.New("маршрутизатор должен быть непосредственно доступен на выбранном интерфейсе")
+			}
+		} else if iface.Shared {
 			if req.Type != "device" {
-				return errors.New("на общем порту добавьте конкретное устройство по его IPv4")
+				return errors.New("для регистрации сети на общем порту используйте «Клиенты и сети»")
 			}
 			if !sharedPortContainsDevice(iface, prefix.Addr()) && !sharedPortRoutesDevice(iface, prefix.Addr()) {
 				return fmt.Errorf("%s: укажите IPv4 устройства в подсети порта или настройте явный обратный IPv4-маршрут к %s через роутер на этом интерфейсе",
 					iface.Name, prefix.Addr())
 			}
 		}
-		nextZones, changed := enrollIngressPrefix(zones, iface.Name, prefix, iface.Shared)
+		var changed bool
+		nextZones := zones
+		if req.Type != "router" {
+			nextZones, changed = enrollIngressPrefix(zones, iface.Name, prefix, iface.Shared)
+		}
 		encoded, err := json.Marshal(nextZones)
 		if err != nil {
 			return err
@@ -145,11 +170,34 @@ func registerLocalIngress(req ingressEnrollment, requester string) error {
 		model := rt
 		rtMu.Unlock()
 		addr := prefix.Addr().String()
-		assign := req.Type == "device" && model.Clients[addr] == ""
-		if !changed && !assign {
+		update := policy != nil || req.Type == "device" && model.Clients[addr] == ""
+		if !changed && !update {
 			return nil
 		}
-		if assign {
+		if policy != nil {
+			id := addr
+			if req.Type == "network" {
+				id = prefix.String()
+			}
+			object := *policy
+			object.Type, object.Interface, object.Via = req.Type, iface.Name, via
+			object.Name, object.MAC, object.Country = strings.TrimSpace(object.Name), strings.ToLower(strings.TrimSpace(object.MAC)), strings.ToUpper(strings.TrimSpace(object.Country))
+			if old, exists := model.LAN[id]; exists && (old.Interface != iface.Name || old.Type != object.Type) {
+				return fmt.Errorf("%s уже зарегистрирован как %s на %s", id, old.Type, old.Interface)
+			}
+			model.LAN = maps.Clone(model.LAN)
+			if model.LAN == nil {
+				model.LAN = make(map[string]lanObject)
+			}
+			model.LAN[id] = object
+			if req.Type == "device" {
+				model.Clients = maps.Clone(model.Clients)
+				delete(model.Clients, id)
+			}
+			if err := validateRoutes(&model); err != nil {
+				return err
+			}
+		} else if update {
 			if len(model.Profiles) == 0 {
 				return errors.New("профиль маршрутизации ещё не загружен")
 			}
@@ -191,7 +239,7 @@ func registerLocalIngress(req ingressEnrollment, requester string) error {
 				return err
 			}
 		}
-		if assign {
+		if update {
 			rtMu.Lock()
 			rt = model
 			rtMu.Unlock()

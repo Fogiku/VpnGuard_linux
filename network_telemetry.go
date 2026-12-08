@@ -461,6 +461,9 @@ func collectRuleCounts() {
 	if code != 0 {
 		view.Error = "Не удалось прочитать счётчики nft"
 	} else {
+		if !Sim {
+			storeLANObservations(readLANObservations(output), view.Revision, time.Unix(view.At, 0))
+		}
 		view.Ingress = make(map[string]packetTotals)
 		view.Clients = make(map[string]ingressClientTraffic)
 		rows, truncated, err := parsePolicyCounters(output, ruleLabels(), &view.Zapret, view.Ingress, view.Clients)
@@ -527,6 +530,9 @@ func startNetworkTelemetry() {
 	go func() {
 		for {
 			collectRuleCounts()
+			if !Sim && !routesStarting.Load() {
+				checkLANReturnPaths()
+			}
 			time.Sleep(10 * time.Second)
 		}
 	}()

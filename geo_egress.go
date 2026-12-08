@@ -132,10 +132,11 @@ func queryGeoCountry(ctx context.Context, endpoint geoEndpoint, binding dnsEgres
 
 func collectGeoEvidence(ctx context.Context) {
 	rtMu.Lock()
-	policy, exitPolicy, applications := rt.Global, rt.Policy, rt.Applications
+	model := rt
+	policy, exitPolicy, applications := model.Global, model.Policy, model.Applications
 	rtMu.Unlock()
 	endpoint, err := configuredGeoEndpoint()
-	appGeo := applicationGeoEnabled(applications)
+	appGeo := applicationGeoEnabled(applications) || lanGeoEnabled(model)
 	if !policy.strictGeo() && !appGeo || err != nil || routesStarting.Load() || requireNoNetplanChange() != nil {
 		return
 	}

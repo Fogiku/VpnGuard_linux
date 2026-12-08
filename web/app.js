@@ -6,7 +6,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const rate = b => b >= 1e6 ? (b / 1e6).toFixed(1).replace('.', ',') + ' Мбит/с' : b > 0 && b < 1000 ? (b < 1 ? 'менее 1' : Math.round(b)) + ' бит/с' : Math.round((b || 0) / 1e3) + ' кбит/с';
 const NAVIGATION = [
   ['', [['home', 'Главная']]],
-  ['СЕТЕВАЯ ИНФРАСТРУКТУРА', [['gateway', 'Сетевые интерфейсы'], ['clients', 'Клиенты'], ['local-networks', 'Локальные сети']]],
+  ['СЕТЕВАЯ ИНФРАСТРУКТУРА', [['gateway', 'Сетевые интерфейсы'], ['clients', 'Клиенты и сети'], ['local-networks', 'Локальные сети']]],
   ['ВХОДЯЩИЕ СЕРВИСЫ', [['ingress', 'Обзор входящих сервисов'], ['lan', 'LAN Gateway'], ['wg', 'WireGuard Server'],
     ['awg-server', 'AmneziaWG Server'], ['add-ingress', 'Добавить сервис']]],
   ['ИСХОДЯЩИЕ СЕРВИСЫ', [['egress', 'Обзор интернет-выходов'], ['direct', 'Direct'], ['zapret', 'zapret2'], ['meduza', 'MeduzaVPN'],
@@ -878,23 +878,27 @@ function pLocalNetworks() {
 function pAddIngress() {
   const view = S.gateway || {};
   const interfaces = view.ingressChoices || [];
-  const localOptions = omitShared => interfaces.filter(row => !omitShared || !row.shared).map(row =>
+  const localOptions = () => interfaces.map(row =>
     `<option value="${esc(row.name)}">${esc(row.name)}${row.shared ? ' · общий порт WAN/LAN' : ''}
     ${row.addresses?.length ? ' · ' + esc(row.addresses.join(', ')) : ''}${row.up ? '' : ' · выключен'}</option>`).join('');
   if (!setHtml(`<div class="card"><form id="add-ingress-form">
     <div class="field"><label for="ingress-kind">Тип входа</label><select id="ingress-kind" name="kind">
-      <option value="device">Устройство</option><option value="network">Локальная сеть</option>
+      <option value="device">Устройство</option><option value="network">Локальная сеть</option><option value="router">Маршрутизатор</option>
       ${featureVisible('wg') ? '<option value="wireguard-server">WireGuard Server</option>' : ''}
       ${featureVisible('awg-server') ? '<option value="amneziawg-server">AmneziaWG Server</option>' : ''}
     </select></div>
     <div class="field" id="ingress-local-interface"><label for="ingress-iface">Интерфейс</label>
-      <select id="ingress-iface" name="localInterface" required><option value="">Выберите интерфейс</option>${localOptions(false)}</select>
+      <select id="ingress-iface" name="localInterface" required><option value="">Выберите интерфейс</option>${localOptions()}</select>
       ${interfaces.length ? '' : `<p class="sub">${esc(view.inventoryError || 'Доступных LAN-интерфейсов нет. Выделите для входа порт или VLAN.')}</p>`}</div>
     <div class="field" id="ingress-vpn-interface" hidden><label for="ingress-vpn-iface">Интерфейс VPN</label>
       <input id="ingress-vpn-iface" name="vpnInterface" maxlength="15" disabled></div>
     <div class="field"><label for="ingress-source" id="ingress-source-label">IPv4 устройства</label>
       <input id="ingress-source" name="source" placeholder="192.168.10.50" required></div>
-    <p class="sub" id="ingress-network-info" hidden>Для целой подсети нужен отдельный интерфейс или VLAN.</p>
+    <div class="field" id="ingress-policy"><label for="ingress-profile-id">Профиль маршрутизации</label>
+      <select id="ingress-profile-id" name="profile">${lanProfileOptions('')}</select>
+      <label for="ingress-access-mode">Транзит</label>
+      <select id="ingress-access-mode" name="access"><option value="allow">Разрешить</option><option value="block">Запретить</option></select>
+    </div>
     <p class="sub" id="ingress-shared-info" hidden>Если устройство в той же подсети, укажите на нём IPv4 VpnGuard как шлюз. Для другой подсети настройте на роутере перенаправление IPv4 устройства без SNAT и на VpnGuard — явный обратный маршрут через этот роутер.</p>
     <label id="ingress-managed" hidden><input name="managed" type="checkbox"> Управлять службой VPN через VpnGuard</label>
     <div class="row"><button id="ingress-submit" class="p" type="submit"${interfaces.length ? '' : ' disabled'}>Добавить</button></div>
@@ -913,17 +917,17 @@ function pAddIngress() {
     $('ingress-local-interface').hidden = vpn;
     $('ingress-vpn-interface').hidden = $('ingress-managed').hidden = $('ingress-vpn-help').hidden = !vpn;
     const previous = select.value;
-    select.innerHTML = '<option value="">Выберите интерфейс</option>' + localOptions(kind === 'network');
+    select.innerHTML = '<option value="">Выберите интерфейс</option>' + localOptions();
     if (Array.from(select.options).some(option => option.value === previous)) select.value = previous;
     select.onchange();
     $('ingress-shared-info').hidden ||= vpn;
     select.disabled = vpn;
     form.elements.vpnInterface.disabled = !vpn;
     form.elements.vpnInterface.required = vpn;
-    $('ingress-source-label').textContent = vpn ? 'Разрешённые IPv4-сети' : kind === 'device' ? 'IPv4 устройства' : 'IPv4-подсеть';
-    form.elements.source.placeholder = kind === 'device' ? '192.168.10.50' : '192.168.10.0/24';
+    $('ingress-source-label').textContent = vpn ? 'Разрешённые IPv4-сети' : kind === 'network' ? 'IPv4-подсеть' : kind === 'router' ? 'IPv4 маршрутизатора' : 'IPv4 устройства';
+    form.elements.source.placeholder = kind === 'network' ? '192.168.100.0/24' : '192.168.1.50';
     button.textContent = vpn ? 'Проверить конфигурацию входа' : 'Добавить';
-    $('ingress-network-info').hidden = kind !== 'network' || select.options.length > 1;
+    $('ingress-policy').hidden = vpn || kind === 'router';
     button.disabled = !vpn && select.options.length === 1;
   };
   form.onsubmit = async ev => {
@@ -942,7 +946,11 @@ function pAddIngress() {
       }
     } else {
       const entry = {type:kind, interface:select.value, source};
-      if (await post('ingress/enroll', {entry})) location.hash = kind === 'device' ? 'clients' : 'lan';
+      const policy = kind === 'router' ? {} : {profile: form.elements.profile.value, access: form.elements.access.value};
+      if (await post('ingress/enroll', {entry, policy})) {
+        lanTab = kind === 'network' ? 'networks' : 'devices';
+        location.hash = 'clients';
+      }
     }
     if (button.isConnected) button.disabled = false;
   };
@@ -1214,13 +1222,65 @@ function pGateway() {
     $('netplan-cancel').onclick = () => post('network/settle', {id: change.id, confirm: false});
   }
 }
+let lanTab = 'devices';
+const lanTypes = {local:'Локальный',remote:'Удалённый',network:'Сеть',router:'Маршрутизатор'};
+const lanAccess = {allow:'Разрешён',block:'Запрещён','route-missing':'Нет обратного маршрута'};
+function lanProfileOptions(value) {
+  return `<option value="">Наследовать</option>${S.routes.profiles.map(p => `<option value="${esc(p.id)}" ${p.id === value ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}`;
+}
 function pClients() {
-  const clients = S.routes.clients;
-  setHtml(blockHtml({title:'Клиенты политик', empty:'Клиенты пока не назначены.',
-    cols:['Клиент','Адрес','Вход','Профиль','Состояние'],
-    rows:clients.map(c => [c.name,c.ip,c.ingress || 'WireGuard',S.routes.profiles.find(p => p.id === c.profile)?.name,
-      c.off ? 'Отключён' : c.on ? 'На связи' : c.seen || '—'])}) +
-    '<div class="card row"><a href="#wg">Управление клиентами WireGuard</a><a href="#routes">Изменить профили и правила</a></div>');
+  const all = S.lanClients || [];
+  const devices = all.filter(r => r.type !== 'network' && (r.registered || r.access));
+  const networks = all.filter(r => r.type === 'network');
+  const discovered = all.filter(r => !r.registered && r.type !== 'network');
+  const tabs = [['devices','Устройства',devices], ['networks','Сети',networks], ['discovered','Обнаруженные',discovered]];
+  const rows = tabs.find(([key]) => key === lanTab)[2];
+  const wireguard = S.routes.clients.filter(c => !c.ingress);
+  const profileName = value => value === 'global' ? 'Глобальная политика' : S.routes.profiles.find(p => p.id === value)?.name || 'Наследуется';
+  const size = value => value == null ? '—' : value.toLocaleString('ru-RU');
+  const localRows = rows.map((r, i) => `<tr>
+      <td><b>${esc(r.name || r.id)}</b>${r.name ? '<div class="sub">' + esc(r.id) + '</div>' : ''}</td>
+      <td>${esc(lanTypes[r.type])} · ${esc(r.interface)}${r.network ? '<div class="sub">' + esc(r.network) + '</div>' : ''}</td>
+      <td>${esc(r.mac || r.via || '—')}${r.conflict ? '<div class="sub">Смена или конфликт MAC</div>' : ''}</td>
+      <td>${esc(profileName(r.profile))}</td><td>${esc(lanAccess[r.access] || 'Ожидает разрешения')}${r.active ? '<div class="sub">На связи</div>' : ''}</td>
+      <td>${size(r.upload)} / ${size(r.download)}</td><td>${displayDate(r.last * 1000)}${r.first ? '<div class="sub">Впервые ' + esc(displayDate(r.first * 1000)) + '</div>' : ''}</td>
+      <td><button type="button" data-lan-edit="${i}">${r.registered ? 'Политика' : 'Зарегистрировать'}</button></td></tr>`).join('');
+  if (!setHtml(`<div class="card row"><span>Устройства ${devices.length} · Сети ${networks.length} · Активные ${all.filter(r => r.type !== 'network' && r.active).length}</span>
+      <a href="#add-ingress">Добавить устройство или сеть</a></div>
+    <div class="row" aria-label="Реестр LAN">${tabs.map(([key,label]) => `<button type="button" data-lan-tab="${key}" aria-pressed="${key === lanTab}" class="${key === lanTab ? 'p' : ''}">${label}</button>`).join('')}</div>
+    <div class="card">${rows.length ? `<div class="lan-table"><table><tr><th>Объект</th><th>Тип и вход</th><th>MAC или роутер</th><th>Профиль</th><th>Транзит</th><th>От / к, байт</th><th>Обращения</th><th></th></tr>${localRows}</table></div>` : '<p class="sub">Записей пока нет.</p>'}</div>` +
+    (lanTab === 'devices' ? blockHtml({title:'Клиенты WireGuard', cols:['Клиент','Адрес','Профиль','Состояние'],
+      rows:wireguard.map(c => [c.name,c.ip,profileName(c.profile),c.off ? 'Отключён' : c.on ? 'На связи' : c.seen || '—'])}) : '') +
+    '<div class="card row"><a href="#wg">Управление клиентами WireGuard</a><a href="#routes">Профили и правила</a><a href="#dns">Настройки DNS</a><a href="#flows">Потоки</a><a href="#problem-traffic">Диагностика блокировок</a></div>')) return;
+  document.querySelectorAll('[data-lan-tab]').forEach(button => button.onclick = () => { lanTab = button.dataset.lanTab; render(); });
+  document.querySelectorAll('[data-lan-edit]').forEach(button => button.onclick = () => editLANPolicy(rows[Number(button.dataset.lanEdit)]));
+}
+function editLANPolicy(row) {
+  const policy = row.policy || {};
+  const kind = row.type === 'network' || row.type === 'router' ? row.type : 'device';
+  const mode = (name, value, allow, block) => `<select name="${name}"><option value="">Наследовать</option>
+    <option value="allow" ${value === 'allow' ? 'selected' : ''}>${allow}</option>
+    <option value="block" ${value === 'block' ? 'selected' : ''}>${block}</option></select>`;
+  modal(`<div class="sec">${esc(row.name || row.id)} · ${esc(lanTypes[row.type])}</div><form id="lan-policy-editor" class="form">
+      <label>Имя <input name="name" maxlength="80" value="${esc(policy.name || '')}"></label>
+      ${row.type !== 'remote' && kind !== 'network' ? `<label>Закреплённый MAC <input name="mac" maxlength="17" value="${esc(policy.mac || '')}" placeholder="${esc(row.mac || '00:11:22:33:44:55')}"></label>` : ''}
+      ${kind === 'router' ? '' : `<label>Профиль маршрутизации <select name="profile">${lanProfileOptions(policy.profile)}</select></label>
+      <label>Транзит ${mode('access',policy.access || (!row.registered && !row.access ? 'block' : ''),'Разрешить','Запретить')}</label>
+      <label>Доступ к DNS шлюза ${mode('dnsAccess',policy.dnsAccess,'Разрешить в пределах списка DNS','Запретить')}</label>
+      <label>Страна выхода <input name="country" maxlength="2" placeholder="Например, DE" value="${esc(policy.country || '')}"></label>
+      <label>Свой DoH / DoT, JSON <textarea name="dns" rows="3" placeholder='{"transport":"dot","address":"1.1.1.1:853","serverName":"cloudflare-dns.com","egress":"direct"}'>${policy.dns ? esc(JSON.stringify(policy.dns, null, 2)) : ''}</textarea></label>`}
+      <p class="sub" id="lan-policy-error" role="alert"></p><button class="p" type="submit">Сохранить</button>
+    </form>`);
+  $('lan-policy-editor').onsubmit = async ev => {
+    ev.preventDefault();
+    const policy = Object.fromEntries(new FormData(ev.currentTarget));
+    if (policy.dns !== undefined) {
+      try { policy.dns = policy.dns.trim() ? JSON.parse(policy.dns) : null; }
+      catch (_) { $('lan-policy-error').textContent = 'Проверьте JSON настройки DNS'; return; }
+    }
+    const entry = {type:kind, interface:row.interface, source:row.id};
+    if (await post('ingress/enroll', {entry, policy})) closeModal();
+  };
 }
 
 const ingressKinds = {lan:'LAN Gateway',transit:'Транзитная сеть','wireguard-server':'WireGuard Server','amneziawg-server':'AmneziaWG Server'};
@@ -1404,7 +1464,7 @@ function pRoutes() {
   q('[data-del]', b => { b.onclick = () => { const k = +b.dataset.del, rt = RT(R); at(rt, k).splice(list[k].i, 1); if (rt.overrides[SELC] && !rt.overrides[SELC].length) delete rt.overrides[SELC]; saveRT(rt); }; });
   q('[data-mv]', b => { b.onclick = () => { const [k, d] = b.dataset.mv.split(':').map(Number), rt = RT(R), a = at(rt, k), i = list[k].i; a.splice(i + d, 0, a.splice(i, 1)[0]); saveRT(rt, true); }; });
   $('pname').onchange = ev => { const rt = RT(R); rt.profiles.find(p => p.id === P.id).name = ev.target.value.trim(); ev.target.blur(); saveRT(rt); };
-  $('bdelp').onclick = async () => { if (!(await ask(`Удалить профиль «${P.name}»? Его клиенты перейдут в первый из оставшихся профилей.`, 'Удалить'))) return; const rt = RT(R); rt.profiles = rt.profiles.filter(p => p.id !== P.id); Object.keys(rt.clients).forEach(ip => { if (rt.clients[ip] === P.id) rt.clients[ip] = rt.profiles[0].id; }); SELP = ''; saveRT(rt); };
+  $('bdelp').onclick = async () => { if (!(await ask(`Удалить профиль «${P.name}»? Его клиенты перейдут в первый из оставшихся профилей.`, 'Удалить'))) return; const rt = RT(R); rt.profiles = rt.profiles.filter(p => p.id !== P.id); Object.keys(rt.clients).forEach(ip => { if (rt.clients[ip] === P.id) rt.clients[ip] = rt.profiles[0].id; }); Object.values(rt.lan || {}).forEach(row => { if (row.profile === P.id) row.profile = ''; }); SELP = ''; saveRT(rt); };
   $('fprof').onsubmit = ev => { ev.preventDefault(); const name = $('npn').value.trim(); if (!name) return toast('Введите название профиля', true); const rt = RT(R), id = uid('p'); rt.profiles.push({ id: id, name: name, rules: [{ id: uid('r'), title: 'Всё остальное', exit: 'meduza', last: true }] }); SELP = id; document.activeElement.blur(); saveRT(rt); };
   $('nrw').onchange = () => { $('nrbox').hidden = $('nrw').value !== ''; };
   $('frule').onsubmit = ev => { ev.preventDefault(); const pre = $('nrw').value, rt = RT(R), sc = $('nrs').value;
@@ -1500,7 +1560,7 @@ function dropTarget(ev) { if (!DRAG) return null; if (DRAG.type === 'client') re
 document.addEventListener('dragover', ev => { const t = dropTarget(ev); document.querySelectorAll('.over').forEach(e => { if (e !== t) e.classList.remove('over'); }); if (t) { ev.preventDefault(); t.classList.add('over'); } });
 document.addEventListener('drop', ev => {
   const t = dropTarget(ev); if (!t) return; ev.preventDefault(); const rt = RT(), d = DRAG; DRAG = null;
-  if (d.type === 'client') { if (rt.clients[d.ip] === t.dataset.drop) return; rt.clients[d.ip] = t.dataset.drop; SELP = t.dataset.drop; SELC = ''; saveRT(rt); return; }
+  if (d.type === 'client') { const row = rt.lan?.[d.ip]; if (row?.type === 'device') row.profile = t.dataset.drop; else { if (rt.clients[d.ip] === t.dataset.drop) return; rt.clients[d.ip] = t.dataset.drop; } SELP = t.dataset.drop; SELC = ''; saveRT(rt); return; }
   const { P, list } = ruleList(), x = list[d.k], a = x.sc === 'o' ? rt.overrides[SELC] : rt.profiles.find(p => p.id === P.id).rules; let to = list[+t.dataset.rule].i; const r = a.splice(x.i, 1)[0];
   if (x.i < to) to--; if (x.sc === 'p') to = Math.min(to, a.length - 1); a.splice(to, 0, r); saveRT(rt, true);
 });

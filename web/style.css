@@ -272,3 +272,6 @@ td.wrap { overflow-wrap: anywhere; font: 12px Consolas, monospace; color: var(--
 
 .strategy-progress { display: grid; gap: 4px; margin-bottom: 12px; }
 .strategy-progress progress { width: 100%; accent-color: var(--accent); }
+
+.lan-table { overflow-x: auto; }
+.lan-table td { min-width: 7rem; }

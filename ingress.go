@@ -40,7 +40,7 @@ func parseIngress(raw, wgInterface, wgSubnet string) ([]IngressZone, error) {
 		return nil, nil
 	}
 	var zones []IngressZone
-	if len(raw) > 16384 || json.Unmarshal([]byte(raw), &zones) != nil || len(zones) > 16 {
+	if len(raw) > 65536 || json.Unmarshal([]byte(raw), &zones) != nil || len(zones) > 16 {
 		return nil, fmt.Errorf("некорректный список управляемых входов LAN")
 	}
 	var networks []netip.Prefix
@@ -61,8 +61,8 @@ func parseIngress(raw, wgInterface, wgSubnet string) ([]IngressZone, error) {
 		if zone.Shared && zone.Role != "lan" {
 			return nil, fmt.Errorf("%s: общий порт поддерживает только LAN-устройства", zone.Interface)
 		}
-		if len(zone.Sources) == 0 || len(zone.Sources) > 16 {
-			return nil, fmt.Errorf("%s: нужно от одной до 16 разрешённых сетей", zone.Interface)
+		if len(zone.Sources) == 0 || len(zone.Sources) > maxLANObjects {
+			return nil, fmt.Errorf("%s: нужно от одной до %d разрешённых сетей", zone.Interface, maxLANObjects)
 		}
 		if unit, _ := zone.service(); zone.Managed && unit == "" {
 			return nil, fmt.Errorf("%s: управление службой доступно только для входящего VPN", zone.Interface)
@@ -71,9 +71,6 @@ func parseIngress(raw, wgInterface, wgSubnet string) ([]IngressZone, error) {
 			prefix, err := netip.ParsePrefix(raw)
 			if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() || !privateIngressPrefix(prefix) {
 				return nil, fmt.Errorf("%s: нужен канонический IPv4-префикс частной сети", zone.Interface)
-			}
-			if zone.Shared && prefix.Bits() != 32 {
-				return nil, fmt.Errorf("%s: для общего порта укажите отдельные IPv4 устройств", zone.Interface)
 			}
 			for _, other := range networks {
 				if other.Overlaps(prefix) {
@@ -201,6 +198,8 @@ func ingressGuardRules(zones []IngressZone, wgInterface string) string {
 				table, ingressSource(zone), zone.Interface)
 			fmt.Fprintf(&b, "add rule inet %s forward iifname %q oifname %q ip daddr %s oifname @ready ct direction reply ct status snat ct state { established, related } return\n",
 				table, zone.Interface, zone.Interface, ingressAddresses(zone))
+			fmt.Fprintf(&b, "add rule inet %s forward %s oifname %q ip daddr %s oifname @ready ct direction reply ct state { established, related } return\n",
+				table, ingressSource(zone), zone.Interface, ingressAddresses(zone))
 		}
 		fmt.Fprintf(&b, "add rule inet %[1]s forward iifname %[2]q oifname %[2]q counter drop\n", table, zone.Interface)
 	}
@@ -284,6 +283,11 @@ func lanPolicyClients(model Routes, zones []IngressZone) []WgClient {
 	}
 	for addr := range model.Overrides {
 		addresses = append(addresses, addr)
+	}
+	for id, object := range model.LAN {
+		if object.Type == "device" && lanZoneCovers(zones, object.Interface, lanPrefix(id)) {
+			addresses = append(addresses, id)
+		}
 	}
 	slices.Sort(addresses)
 	var clients []WgClient

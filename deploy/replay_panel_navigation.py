@@ -12,7 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 
 
 GROUPS = {
-    "СЕТЕВАЯ ИНФРАСТРУКТУРА": ["Сетевые интерфейсы", "Клиенты", "Локальные сети"],
+    "СЕТЕВАЯ ИНФРАСТРУКТУРА": ["Сетевые интерфейсы", "Клиенты и сети", "Локальные сети"],
     "ВХОДЯЩИЕ СЕРВИСЫ": [
         "Обзор входящих сервисов", "LAN Gateway", "WireGuard Server", "AmneziaWG Server", "Добавить сервис",
     ],
@@ -123,7 +123,7 @@ def replay(binary, executable):
                     for name, anchor in [
                         ("Главная", "table"),
                         ("Сетевые интерфейсы", "#network-preview"),
-                        ("Клиенты", 'a[href="#wg"]'),
+                        ("Клиенты и сети", 'a[href="#wg"]'),
                         ("Локальные сети", 'a[href="#lan"]'),
                         ("Обзор входящих сервисов", "table"),
                         ("LAN Gateway", 'a[href="#add-ingress"]'),
@@ -137,16 +137,16 @@ def replay(binary, executable):
                     kind = content.get_by_label("Тип входа", exact=True)
                     iface = content.get_by_label("Интерфейс", exact=True)
                     assert kind.locator("option").all_text_contents() == [
-                        "Устройство", "Локальная сеть", "WireGuard Server", "AmneziaWG Server",
+                        "Устройство", "Локальная сеть", "Маршрутизатор", "WireGuard Server", "AmneziaWG Server",
                     ]
                     expect(iface.locator("option[value=eth0]")).to_contain_text("общий порт WAN/LAN")
                     iface.select_option("lan0")
                     content.get_by_label("IPv4 устройства", exact=True).fill("192.168.201.50")
                     content.get_by_role("button", name="Добавить", exact=True).click()
-                    expect(page.locator("#title")).to_have_text("Клиенты")
+                    expect(page.locator("#title")).to_have_text("Клиенты и сети")
                     client = content.get_by_role("row").filter(has_text="192.168.201.50")
                     expect(client).to_contain_text("Обычный")
-                    assert json.loads((root / "routes.json").read_text())["clients"]["192.168.201.50"] == "p1"
+                    assert json.loads((root / "routes.json").read_text())["lan"]["192.168.201.50"]["type"] == "device"
 
                     visit("Главная")
                     expect(content.get_by_text("Трафик клиентов", exact=True)).to_be_visible()
@@ -154,12 +154,20 @@ def replay(binary, executable):
 
                     visit("Добавить сервис")
                     kind.select_option("network")
-                    assert iface.locator("option[value=eth0]").count() == 0
+                    expect(iface.locator("option[value=eth0]")).to_contain_text("общий порт WAN/LAN")
                     iface.select_option("lan0")
                     content.get_by_label("IPv4-подсеть", exact=True).fill("192.168.201.0/24")
                     content.get_by_role("button", name="Добавить", exact=True).click()
-                    expect(page.locator("#title")).to_have_text("LAN Gateway")
-                    expect(content.get_by_text("192.168.201.0/24", exact=True)).to_be_visible()
+                    expect(page.locator("#title")).to_have_text("Клиенты и сети")
+                    network = content.get_by_role("row").filter(has_text="192.168.201.0/24")
+                    expect(network).to_be_visible()
+                    network.get_by_role("button", name="Политика").click()
+                    editor = page.locator("#lan-policy-editor")
+                    editor.get_by_label("Транзит").select_option("block")
+                    editor.get_by_role("button", name="Сохранить").click()
+                    expect(network).to_contain_text("Запрещён")
+                    content.get_by_role("button", name="Устройства", exact=True).click()
+                    expect(content.get_by_role("row").filter(has_text="192.168.201.50")).to_contain_text("Разрешён")
                     settings = json.loads((root / "config.json").read_text())
                     assert json.loads(settings["net.trustedIngress"]) == [
                         {"interface": "lan0", "role": "lan", "sources": ["192.168.201.0/24"]},
@@ -170,14 +178,29 @@ def replay(binary, executable):
                     expect(content.locator("#ingress-shared-info")).to_be_visible()
                     content.get_by_label("IPv4 устройства", exact=True).fill("192.168.100.199")
                     content.get_by_role("button", name="Добавить", exact=True).click()
-                    expect(page.locator("#toast")).to_contain_text("обратный IPv4-маршрут к 192.168.100.199")
+                    expect(page.locator("#toast")).to_contain_text("для 192.168.100.199/32 нужен явный обратный IPv4-маршрут")
                     expect(iface).to_have_value("eth0")
                     content.get_by_label("IPv4 устройства", exact=True).fill("192.168.1.55")
                     content.get_by_role("button", name="Добавить", exact=True).click()
-                    expect(page.locator("#title")).to_have_text("Клиенты")
+                    expect(page.locator("#title")).to_have_text("Клиенты и сети")
                     expect(content.get_by_role("row").filter(has_text="192.168.1.55")).to_contain_text("eth0")
                     zones = json.loads(json.loads((root / "config.json").read_text())["net.trustedIngress"])
                     assert any(zone.get("shared") and zone["interface"] == "eth0" for zone in zones)
+
+                    visit("Добавить сервис")
+                    kind.select_option("network")
+                    iface.select_option("eth0")
+                    content.get_by_label("IPv4-подсеть", exact=True).fill("192.168.1.0/24")
+                    content.get_by_role("button", name="Добавить", exact=True).click()
+                    expect(page.locator("#title")).to_have_text("Клиенты и сети")
+                    expect(content.get_by_role("row").filter(has_text="192.168.1.0/24")).to_contain_text("eth0")
+                    visit("Добавить сервис")
+                    kind.select_option("router")
+                    iface.select_option("eth0")
+                    content.get_by_label("IPv4 маршрутизатора", exact=True).fill("192.168.1.1")
+                    content.get_by_role("button", name="Добавить", exact=True).click()
+                    expect(page.locator("#title")).to_have_text("Клиенты и сети")
+                    expect(content.get_by_role("row").filter(has_text="192.168.1.1").filter(has_text="Маршрутизатор")).to_be_visible()
 
                     visit("Обзор интернет-выходов")
                     content.get_by_role("button", name="Проверить совместимость").click()

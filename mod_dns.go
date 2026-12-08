@@ -381,11 +381,41 @@ func (e *dnsEngine) serve(packet []byte, apply func() error) []byte {
 }
 
 func (e *dnsEngine) servePeer(packet []byte, apply func() error, peer net.IP) []byte {
+	return e.servePeerOn(packet, apply, peer, "")
+}
+
+func (e *dnsEngine) servePeerOn(packet []byte, apply func() error, peer net.IP, iface string) []byte {
 	settings, err := currentSecureDNS()
 	if err != nil {
 		return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
 	}
-	if resolver, ok := settings.Clients[peer.String()]; ok {
+	resolver, configured := settings.Clients[peer.String()]
+	access, country := "", ""
+	if iface != "" {
+		rtMu.Lock()
+		model := rt
+		rtMu.Unlock()
+		if len(model.LAN) != 0 {
+			zones, err := configuredIngress()
+			if err != nil {
+				return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
+			}
+			chain := lanObjectChain(model, zones, lanPrefix(peer.String()).Addr(), iface)
+			resolver, configured, access, country = chooseLANDNS(chain, resolver, configured)
+		}
+	}
+	if access == "block" {
+		return dnsErrorReply(packet, dnsmessage.RCodeRefused)
+	}
+	if country != "" {
+		if !configured && settings.Default != nil {
+			resolver, configured = *settings.Default, true
+		}
+		if !configured || !lanDNSCountry(resolver, country) {
+			return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
+		}
+	}
+	if configured {
 		return e.serveWithResolver(packet, nil, func(packet []byte) ([]byte, error) {
 			return exchangeSecureDNS(packet, resolver)
 		}, false)
@@ -510,7 +540,11 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 					if !policy.allows(peer.IP) {
 						return
 					}
-					reply := e.servePeer(packet, apply, peer.IP)
+					dnsIface := ""
+					if kind == "LAN" {
+						dnsIface = iface
+					}
+					reply := e.servePeerOn(packet, apply, peer.IP, dnsIface)
 					if len(reply) > 512 {
 						request, _ := dnsQuestion(packet, false)
 						short := dnsmessage.Message{Header: dnsmessage.Header{ID: request.ID, Response: true, RecursionDesired: request.RecursionDesired, RecursionAvailable: true, Truncated: true}, Questions: request.Questions}
@@ -569,7 +603,11 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 						if !policy.allows(peer.IP) {
 							return
 						}
-						reply := e.servePeer(packet, apply, peer.IP)
+						dnsIface := ""
+						if kind == "LAN" {
+							dnsIface = iface
+						}
+						reply := e.servePeerOn(packet, apply, peer.IP, dnsIface)
 						select {
 						case <-done:
 							return

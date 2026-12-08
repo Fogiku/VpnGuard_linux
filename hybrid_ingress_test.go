@@ -97,6 +97,16 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 	if code != 0 {
 		t.Fatal(out)
 	}
+	observed := readLANObservations(out)
+	for _, ip := range []string{"192.168.90.50", "192.168.90.51"} {
+		var found bool
+		for _, row := range observed {
+			found = found || row.IP == ip && row.Interface == "shared0" && validLANMAC(row.LinkMAC)
+		}
+		if !found {
+			t.Fatalf("no passive Ethernet observation for %s: %+v", ip, observed)
+		}
+	}
 	totals := make(map[string]packetTotals)
 	clients := make(map[string]ingressClientTraffic)
 	_, _, err = parsePolicyCounters(out, nil, &zapretTraffic{}, totals, clients)
@@ -146,7 +156,7 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 		}
 		kernelCommand(t, "nsenter", "-t", upstream, "-n", "sysctl", "-w", "net.ipv4.ip_forward=1")
 		routerIP("route", "add", "198.18.93.2/32", "via", "192.168.90.2", "dev", "node0", "table", "101")
-		routerIP("rule", "add", "from", "192.168.100.199/32", "lookup", "101", "priority", "100")
+		routerIP("rule", "add", "from", "192.168.100.0/24", "lookup", "101", "priority", "100")
 		row := gatewayInterface{Name: "shared0", Addresses: []string{"192.168.90.2/24"}}
 		addr := netip.MustParseAddr("192.168.100.199")
 		if sharedPortRoutesDevice(row, addr) {
@@ -158,13 +168,22 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 			t.Fatalf("explicit host route rejected: %s", path)
 		}
 
-		cfgMap[ingressConfigKey] = `[{"interface":"shared0","role":"lan","sources":["192.168.90.50/32","192.168.100.199/32"],"shared":true}]`
+		kernelCommand(t, "ip", "route", "del", addr.String()+"/32", "via", "192.168.90.1", "dev", "shared0")
+		kernelCommand(t, "ip", "route", "add", "192.168.100.0/24", "via", "192.168.90.1", "dev", "shared0")
+		kernelCommand(t, "nsenter", "-t", client, "-n", "ip", "addr", "add", "192.168.100.200/32", "dev", "peer0")
+
+		cfgMap[ingressConfigKey] = `[{"interface":"shared0","role":"lan","sources":["192.168.90.50/32","192.168.100.0/24"],"shared":true}]`
 		zones, err := configuredIngress()
 		if err != nil {
 			t.Fatal(err)
 		}
 		load(ingressGuardRules(zones, wgMod.iface()), "nft", "-f", "-")
 		model.Profiles[0].Rules[0].Exit = "direct"
+		model.Profiles = append(model.Profiles, Profile{ID: "blocked", Rules: []Rule{{ID: "default", Exit: "block", Last: true}}})
+		model.LAN = map[string]lanObject{
+			"192.168.100.0/24": {Type: "network", Interface: "shared0", Via: "192.168.90.1", Profile: "blocked"},
+			"192.168.100.199":  {Type: "device", Interface: "shared0", Via: "192.168.90.1", Profile: "p1", Access: "allow"},
+		}
 		load(compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
 		if err := markIngressGuardReady(); err != nil {
 			t.Fatal(err)
@@ -176,17 +195,28 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
  }
 }
 `, "nsenter", "-t", target, "-n", "nft", "-f", "-")
-		kernelCommand(t, "nsenter", "-t", client, "-n", "ping", "-4", "-c", "1", "-W", "2", "198.18.93.2")
-		model.Clients = map[string]string{addr.String(): "blocked"}
-		model.Profiles = append(model.Profiles, Profile{ID: "blocked", Rules: []Rule{{ID: "default", Exit: "block", Last: true}}})
-		load(compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
-		cmd := exec.Command("nsenter", "-t", client, "-n", "ping", "-4", "-c", "1", "-W", "1", "198.18.93.2")
-		if output, err := cmd.CombinedOutput(); err == nil {
-			t.Fatalf("routed device bypassed its block policy: %s", output)
-		} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
-			t.Fatalf("routed device canary did not run: %v %s", err, output)
+		remotePing := func(source string, allowed bool) {
+			t.Helper()
+			cmd := exec.Command("nsenter", "-t", client, "-n", "ping", "-4", "-c", "1", "-W", "1", "-I", source, "198.18.93.2")
+			result, err := cmd.CombinedOutput()
+			if (err == nil) != allowed {
+				t.Fatalf("routed source %s expected allowed=%t: %v %s", source, allowed, err, result)
+			}
+			if err != nil {
+				if failure, ok := err.(*exec.ExitError); !ok || failure.ExitCode() != 1 {
+					t.Fatalf("routed canary did not run: %v %s", err, result)
+				}
+			}
 		}
+		remotePing("192.168.100.199", true)
+		remotePing("192.168.100.200", false)
 		ping("192.168.90.50", true)
+		kernelCommand(t, "ip", "route", "del", "192.168.100.0/24", "via", "192.168.90.1", "dev", "shared0")
+		model.LAN["192.168.90.50"] = lanObject{Type: "device", Interface: "shared0", MAC: "02:1a:2b:3c:4d:5e"}
+		load(compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
+		remotePing("192.168.100.199", false)
+		ping("192.168.90.50", false)
+		t.Log("Same-port CIDR policy, device override, explicit return-route withdrawal and MAC pin verified")
 	})
 	t.Log("same-port IPv4 forwarding, SNAT, counters and VPN fail-closed verified")
 }

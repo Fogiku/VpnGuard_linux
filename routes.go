@@ -72,6 +72,7 @@ type Routes struct {
 	Policy       map[string]ExitPolicy        `json:"policy"`
 	Global       *GlobalEgressPolicy          `json:"global,omitempty"`
 	Applications map[string]ApplicationPolicy `json:"applications,omitempty"`
+	LAN          map[string]lanObject         `json:"lan,omitempty"`
 }
 
 var (
@@ -270,6 +271,9 @@ func validateRoutes(r *Routes) error {
 	if len(r.Profiles) == 0 {
 		return errors.New("нужен хотя бы один профиль")
 	}
+	if err := validateLANObjects(r.LAN, ids); err != nil {
+		return err
+	}
 	check := func(where string, rules []Rule) error {
 		for _, x := range rules {
 			if m := findEgress(x.Exit); x.Exit != globalEgressID && (m == nil || m.Exit() == nil) {
@@ -358,6 +362,7 @@ func Compile() (script string, ipCmds [][]string) {
 
 type compiledRoutes struct {
 	nft                 string
+	lanPaths            string
 	beforeNFT, afterNFT [][]string
 }
 
@@ -405,6 +410,14 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	localNetworks, err := parseLocalNetworks(cfg("net.localNetworks", ""))
 	if err != nil {
 		return compiledRoutes{nft: "error_invalid_local_networks\n"}
+	}
+	lanPolicies := orderedLANPolicies(model, zones)
+	var lanGuard, lanAccess, lanGeo string
+	if len(lanPolicies) != 0 {
+		topology := currentLANTopology(zones)
+		plan.lanPaths = lanPathSignature(model, topology)
+		lanGuard, lanAccess, lanGeo = lanPolicyRules(lanPolicies, model, topology)
+		localNetworks = lanLocalDestinations(localNetworks, topology, lanPolicies, zones)
 	}
 	if model.Global.strictGeo() {
 		localNetworks = slices.DeleteFunc(localNetworks, func(network string) bool {
@@ -499,6 +512,17 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 				appGeo[policy.Country] = geoApproved(&GlobalEgressPolicy{Country: policy.Country, Mode: "geo", Order: ids}, controller.now)
 				appCountries = append(appCountries, policy.Country)
 			}
+		}
+	}
+	for _, entry := range lanPolicies {
+		country := entry.Object.Country
+		if _, ok := appGeo[country]; country != "" && !ok {
+			ids := make([]string, 0, len(byOwner))
+			for id := range byOwner {
+				ids = append(ids, id)
+			}
+			appGeo[country] = geoApproved(&GlobalEgressPolicy{Country: country, Mode: "geo", Order: ids}, controller.now)
+			appCountries = append(appCountries, country)
 		}
 	}
 	var sets, lines []string
@@ -650,7 +674,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 				emit("ip saddr "+c.IP, r, "ov_"+c.IP+"_"+r.ID)
 			}
 		}
-		p := model.profileOf(c.IP)
+		p := lanProfile(model, zones, c.IP)
 		members[p] = append(members[p], c.IP)
 	}
 	for _, p := range model.Profiles {
@@ -678,6 +702,34 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			}
 		}
 	}
+	for _, ip := range members[globalEgressID] {
+		src := "ip saddr " + ip
+		for _, r := range model.Overrides[ip] {
+			if r.Last {
+				emit(src, r, "ov_"+ip+"_"+r.ID)
+			}
+		}
+		emit(src, Rule{Exit: globalEgressID, Last: true}, "lan_global_fallback")
+	}
+	for _, network := range lanPolicies {
+		if network.Object.Type != "network" || network.Object.Profile == "" {
+			continue
+		}
+		for _, p := range model.Profiles {
+			if p.ID == network.Object.Profile {
+				for _, rule := range p.Rules {
+					emit(network.match(), rule, "lan_"+network.ID+"_"+rule.ID)
+				}
+			}
+		}
+	}
+	if model.Global != nil {
+		for _, network := range lanPolicies {
+			if network.Object.Type == "network" {
+				emit(network.match(), Rule{Exit: globalEgressID, Last: true}, "lan_global_fallback")
+			}
+		}
+	}
 	if len(zones) != 0 && len(model.Profiles) != 0 {
 		for _, r := range model.Profiles[0].Rules {
 			emit("iifname "+ingressInterfaces(zones), r, "lan/"+model.Profiles[0].ID+"_"+r.ID)
@@ -686,6 +738,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	var b strings.Builder
 	b.WriteString("# VpnGuard: создано автоматически, вручную не править\ntable inet vpnguard\ndelete table inet vpnguard\ntable inet vpnguard {\n")
 	b.WriteString(strings.Join(sets, "\n"))
+	lanPorts := lanEthernetInterfaces(zones)
+	if discovery := lanDiscoveryRules(lanPorts); discovery != "" {
+		b.WriteByte('\n')
+		b.WriteString(discovery)
+	}
 	flowRestore := ""
 	localBypass := ""
 	if len(localNetworks) > 0 {
@@ -714,12 +771,29 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 				fmt.Fprintf(&b, "    %s goto client_policy\n", ingressSource(zone))
 			}
 		}
-		fmt.Fprintf(&b, "  }\n  chain client_policy {\n%s%s%s\n  }\n", localBypass, flowRestore, strings.Join(lines, "\n"))
+		lanPreflight := ""
+		if len(lanPolicies) != 0 {
+			lanPreflight = "    jump lan_verify\n"
+			if lanAccess != "" {
+				lanPreflight += "    jump lan_access\n"
+			}
+		}
+		fmt.Fprintf(&b, "  }\n  chain client_policy {\n%s%s%s%s\n  }\n", lanPreflight, localBypass, flowRestore, strings.Join(lines, "\n"))
+		if len(lanPolicies) != 0 {
+			fmt.Fprintf(&b, "  chain lan_verify {\n    iifname %s fib saddr type local counter drop\n    iifname %s fib saddr . iif oif missing counter drop\n%s  }\n", ingressInterfaces(zones), ingressInterfaces(zones), lanGuard)
+			b.WriteString("  chain lan_services {\n    type filter hook input priority filter; policy accept;\n    ip protocol {tcp, udp} th dport 53 jump lan_verify\n  }\n")
+		}
+		if lanAccess != "" {
+			fmt.Fprintf(&b, "  chain lan_access {\n%s  }\n", lanAccess)
+		}
 	}
 	if len(localNetworks) > 0 {
 		fmt.Fprintf(&b, "  chain management_output {\n    type route hook output priority mangle; policy accept;\n    meta mark & 0x40000000 != 0 return\n    ip daddr { %s } meta mark set 0x14 comment \"local management bypass\"\n  }\n", strings.Join(localNetworks, ", "))
 	}
 	b.WriteString("  chain forward {\n    type filter hook forward priority filter; policy accept;\n")
+	if len(lanPorts) != 0 {
+		fmt.Fprintf(&b, "    iifname { %s } jump lan_admission\n", strings.Join(lanPorts, ", "))
+	}
 	fmt.Fprintf(&b, "    iifname %q meta nfproto ipv6 counter drop\n", wg)
 	fmt.Fprintf(&b, "    oifname %q meta nfproto ipv6 counter drop\n", wg)
 	ingress := fmt.Sprintf("%q", wg)
@@ -742,6 +816,9 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	fmt.Fprintf(&b, "    meta mark 0x%x counter drop\n", byOwner["block"].Mark)
 	if model.Global.strictGeo() {
 		fmt.Fprintf(&b, "    iifname %s ct direction original jump geo_gate\n", ingress)
+	}
+	if lanGeo != "" {
+		b.WriteString("    ct direction original jump lan_geo\n")
 	}
 	// A missing private-table route can fall through to main before the next health check.
 	for _, exit := range exits {
@@ -772,6 +849,12 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 	}
 	b.WriteString("  }\n")
+	if lanGeo != "" {
+		fmt.Fprintf(&b, "  chain lan_geo {\n%s  }\n", lanGeo)
+	}
+	if len(lanPorts) != 0 {
+		b.WriteString(lanAdmissionChain(zones))
+	}
 	for _, country := range appCountries {
 		fmt.Fprintf(&b, "  chain app_geo_%s {\n", country)
 		b.WriteString(geoGateRules(appGeo[country], byOwner, available, interfaces))
@@ -884,6 +967,7 @@ func applyLocked(reason string) error {
 	script := plan.nft
 	ipBytes, _ := json.Marshal(plan.ipCommands())
 	if script == applied && string(ipBytes) == appliedIP {
+		setAppliedLANPaths(plan.lanPaths)
 		return nil
 	}
 	if out, code := S.Run(20*time.Second, script, "nft", "-c", "-f", "-"); code != 0 {
@@ -933,6 +1017,7 @@ func applyLocked(reason string) error {
 	}
 	appliedIP = string(ipBytes)
 	applied = script
+	setAppliedLANPaths(plan.lanPaths)
 	previousState = before
 	applyInfo = time.Now().Format("15:04:05") + " · " + reason
 	Log("INFO", "маршруты применены: %s", reason)
@@ -1049,9 +1134,22 @@ func setRoutesRevision(n Routes, requester, revision string) error {
 	return routeOperation("изменение маршрутов в веб-интерфейсе", true, true, func() error {
 		rtMu.Lock()
 		current := routeRevision(rt)
+		existingLAN := rt.LAN
 		rtMu.Unlock()
 		if revision != "" && current != revision {
 			return errors.New("Маршруты изменились. Обновите страницу и повторите изменение")
+		}
+		if n.LAN == nil && len(existingLAN) != 0 {
+			n.LAN = existingLAN
+			if err := validateRoutes(&n); err != nil {
+				return err
+			}
+		}
+		for id, before := range existingLAN {
+			after, exists := n.LAN[id]
+			if !exists || after.Interface != before.Interface || after.Type != before.Type || after.Via != before.Via {
+				return fmt.Errorf("%s: регистрацию нужно менять в «Клиенты и сети»", id)
+			}
 		}
 		activeRouteChange.Requester = requester
 		change, err := ensureRouteJournal()
@@ -1089,6 +1187,10 @@ func routeFingerprint(r Routes) string {
 		for j := range copy.Profiles[i].Rules {
 			copy.Profiles[i].Rules[j].Title = ""
 		}
+	}
+	for id, object := range copy.LAN {
+		object.Name = ""
+		copy.LAN[id] = object
 	}
 	for ip, rules := range copy.Overrides {
 		for i := range rules {

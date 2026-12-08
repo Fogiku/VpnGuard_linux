@@ -13,6 +13,7 @@ type gatewayInterface struct {
 	MTU       int      `json:"mtu"`
 	Up        bool     `json:"up"`
 	Shared    bool     `json:"shared,omitempty"`
+	Ethernet  bool     `json:"-"`
 }
 
 func moduleRole(m Module, exit *Exit) string {
@@ -48,7 +49,7 @@ func gatewayInventory(zones []IngressZone) ([]gatewayInterface, error) {
 		if iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		row := gatewayInterface{Name: iface.Name, Role: role[iface.Name], MTU: iface.MTU, Up: iface.Flags&net.FlagUp != 0}
+		row := gatewayInterface{Name: iface.Name, Role: role[iface.Name], MTU: iface.MTU, Up: iface.Flags&net.FlagUp != 0, Ethernet: len(iface.HardwareAddr) == 6}
 		if addresses, err := iface.Addrs(); err == nil {
 			row.Addresses = make([]string, 0, len(addresses))
 			for _, addr := range addresses {
