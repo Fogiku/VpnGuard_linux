@@ -327,13 +327,26 @@ class InstalledClassifier:
         self.intervals = {}
         self.observed = time.time()
         self.chains = {}
+        self.hooks = {}
+        relevant = {'classify', 'client_policy', 'lan_verify', 'lan_access'}
         for obj in objects:
+            if 'chain' in obj and obj['chain']['name'] in relevant:
+                chain = obj['chain']
+                self.hooks[chain['name']] = {k: v for k, v in chain.items() if k != 'handle'}
             if 'set' in obj:
                 item = obj['set']
-                self.sets[item['name']] = item.get('elem', [])
-            if 'rule' in obj:
+                if 'dynamic' not in item.get('flags', []):
+                    self.sets[item['name']] = item.get('elem', [])
+            if 'rule' in obj and obj['rule']['chain'] in relevant:
                 rule = obj['rule']
-                self.chains.setdefault(rule['chain'], []).append(rule)
+                data = {k: v for k, v in rule.items() if k != 'handle'}
+                self.chains.setdefault(rule['chain'], []).append(data)
+
+    def signature(self):
+        # Hash sets are unordered across namespaces, rules are ordered.
+        sets = {k: sorted(v, key=str) for k, v in self.sets.items()}
+        raw = json.dumps([self.hooks, self.chains, sets], sort_keys=True)
+        return hashlib.sha256(raw.encode()).hexdigest()
 
     def contains(self, rhs, value):
         if isinstance(rhs, str) and rhs.startswith('@'):
@@ -396,7 +409,15 @@ class InstalledClassifier:
                 mark = None
                 for expr in rule['expr']:
                     if 'match' in expr:
-                        if not self.matches(expr['match'], row, iface):
+                        condition = expr['match']
+                        # The kernel already admitted this flow through unchanged
+                        # reverse-path and MAC guards. Still evaluate lan_access.
+                        if (chain == 'lan_verify' and row.get('verifiedIngress')
+                                and 'drop' in rule['expr'][-1]
+                                and ('fib' in condition['left'] or
+                                     condition['left'] == {'payload': {'protocol': 'ether', 'field': 'saddr'}})):
+                            break
+                        if not self.matches(condition, row, iface):
                             break
                     elif 'goto' in expr:
                         return self.evaluate(row, iface, expr['goto']['target'], depth + 1)
@@ -422,7 +443,7 @@ class InstalledClassifier:
 
 
 def installed_classifier():
-    raw = subprocess.check_output(['nft', '-n', '-j', 'list', 'table', 'inet', 'vpnguard'], timeout=3)
+    raw = subprocess.check_output(['nft', '-s', '-n', '-j', 'list', 'table', 'inet', 'vpnguard'], timeout=3)
     return InstalledClassifier(json.loads(raw)['nftables'])
 
 
@@ -474,21 +495,56 @@ def flow_identity(row):
                                           'destinationPort', 'zone', 'conntrackId'))
 
 
+LOCAL_DESTINATIONS = tuple(map(ipaddress.IPv4Network, (
+    '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16')))
+
+
+def nat_interfaces():
+    # A translated address shared by multiple devices is insufficient proof.
+    result = {}
+    raw = subprocess.check_output(['ip', '-j', '-4', 'addr', 'show'], timeout=3)
+    for dev in json.loads(raw):
+        for addr in dev.get('addr_info', []):
+            result.setdefault(addr['local'], set()).add(dev['ifindex'])
+    return result
+
+
+def uncertain_dns(request, policy, source, old, new):
+    if old == new or old not in (request.get('unresolved') or {}):
+        return False
+    order = request.get('order') or {}
+    if order and (new not in order or order[new] < order[old]):
+        return False  # A higher-priority match or explicit admission verdict wins.
+    members = request.get('dnsMembers', {}).get(old)
+    return not members or policy.contains('@' + members, source)
+
+
 def reconcile_policy(request, baseline=None):
     classifier = installed_classifier()
     previous = None
     if baseline is not None:
+        if baseline.get('expectedPolicy') and classifier.signature() != baseline['expectedPolicy']:
+            raise ValueError('установленный классификатор nft отличается от проверенного плана')
         previous = InstalledClassifier([])
         previous.observed = baseline['observed']
         previous.chains = baseline['chains']
         previous.sets = baseline['sets']
-    unresolved = request.get('unresolved') or {}
     scopes = [(ipaddress.IPv4Network(p), iface) for p, iface in request['sources'].items()]
     local = set(map(ipaddress.IPv4Address, request['local']))
     staged = staged_classifier(request["prospective"]) if request.get("prospective") and baseline is None else None
+    other = previous or staged
+    same_guard = other is None or classifier.chains.get('lan_verify') == other.chains.get('lan_verify')
+    addresses = None
     records, targets, fence = {}, [], []
     seen = set()
     report = {'removed': 0, 'expired': 0, 'unknown': 0, 'rules': {}}
+
+    def count(field, rule):
+        report[field] += 1
+        if rule:
+            counts = report.setdefault(field + 'Rules', {})
+            counts[rule] = counts.get(rule, 0) + 1
+
     with (socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12) as sock,
           socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0) as fib_sock):
         fib_sock.bind((0, 0))
@@ -503,7 +559,9 @@ def reconcile_policy(request, baseline=None):
             if len(interfaces) != 1 or src in local or dst in local:
                 continue
             attrs = attributes(body[4:])
-            original_reply, _ = ipv4_tuple(attrs[2])
+            original_reply, translated = ipv4_tuple(attrs[2])
+            snat = src != translated and bool(int.from_bytes(attrs.get(3, b''), 'big') & 16)
+            row['verifiedIngress'] = same_guard and (row['seenReply'] or snat)
             if original_reply != dst:  # DNAT includes redirects to local services.
                 continue
             key = flow_identity(row)
@@ -514,11 +572,12 @@ def reconcile_policy(request, baseline=None):
             pin = row['mark'] >> 16 & 255
             if baseline is None:
                 old_path = fib.path(row, iface, pin or decision[0]) if decision else None
-                records[key] = [decision[0] if decision else None, pin, attrs[2].hex(), old_path, decision[1] if decision else None]
+                records[key] = [decision[0] if decision else None, pin, attrs[2].hex(), old_path,
+                                decision[1] if decision else None, bool(row['verifiedIngress'])]
                 if staged and decision:
                     desired = staged.decide(row, iface)
                     if (desired and desired[0] != decision[0] and pin in (0, decision[0])
-                            and not (decision[1] in unresolved and desired[1] != decision[1])):
+                            and not uncertain_dns(request, staged, row['source'], decision[1], desired[1])):
                         # All components below are decoded from typed kernel attributes.
                         fence.append([str(row[k]) for k in
                                      ('source', 'destination', 'protocol', 'sourcePort', 'destinationPort', 'conntrackId')])
@@ -533,33 +592,68 @@ def reconcile_policy(request, baseline=None):
                     prior = previous.decide(row, iface)
                     if prior and decision and prior[0] == decision[0]:
                         continue
-                    if not pin or not prior or pin != prior[0]:
-                        report['unknown'] += 1
+                    if not prior or not decision or (pin and pin != prior[0]):
+                        count('unknown', decision[1] if decision else '')
                         continue
-                    known = (prior[0], pin, attrs[2].hex(), None, prior[1])
-                old, previous_pin, previous_reply, old_path, old_rule = known
+                    if not pin:
+                        old_path = fib.path(row, iface, prior[0])
+                        new_path = fib.path(row, iface, decision[0])
+                        if snat and addresses is None:
+                            addresses = nat_interfaces()
+                        owners = addresses.get(str(translated)) if snat else None
+                        if not old_path or not new_path or old_path[0] == new_path[0]:
+                            count('unknown', decision[1])
+                            continue
+                        if owners == {new_path[0]}:
+                            continue  # First packet already used the new route.
+                        if owners != {old_path[0]}:
+                            count('unknown', decision[1])
+                            continue
+                    known = (prior[0], pin, attrs[2].hex(), None, prior[1], row['verifiedIngress'])
+                old, previous_pin, previous_reply, old_path, old_rule, _ = known
                 if previous_reply != attrs[2].hex():
                     continue  # NAT already changed or a socket reused this tuple.
                 if not decision or old is None:
-                    report['unknown'] += 1
+                    count('unknown', decision[1] if decision else old_rule)
                     continue
                 new, rule = decision
-                if old_rule in unresolved and rule != old_rule:
-                    report['unknown'] += 1
+                if uncertain_dns(request, classifier, row['source'], old_rule, rule):
+                    count('unknown', old_rule)
                     continue
+                new_path = fib.path(row, iface, new)
                 if new == old:
-                    new_path = fib.path(row, iface, new)
+                    if old_path and not new_path:
+                        count('unknown', rule)
                     if old_path is None or new_path is None or old_path[0] == new_path[0]:
                         continue
                 elif pin == new:
                     continue
                 if pin != previous_pin or (pin and pin != old):
-                    report['unknown'] += 1
+                    count('unknown', rule)
                     continue
-                attrs = attributes(body[4:])
+                # On rollback the failed policy may never have served this
+                # connection. Preserve a binding already on the restored exit.
+                if (not baseline.get('expectedPolicy') and not pin and snat
+                        and old_path and new_path and old_path[0] != new_path[0]):
+                    if addresses is None:
+                        addresses = nat_interfaces()
+                    if addresses.get(str(translated)) == {new_path[0]}:
+                        continue
+                expected = request.get('expected', {}).get(str(new))
+                # Main-table exits allow local inter-client routes, as in forward.
+                local_route = new in (19, 20) and any(dst in net for net in LOCAL_DESTINATIONS)
+                if expected and not local_route and rule != 'local management bypass':
+                    dev = socket.if_indextoname(new_path[0]) if new_path else None
+                    if dev != expected:
+                        raise ValueError(f'{rule}: FIB: ожидался {expected}, получен {dev}')
+                    devices = report.setdefault('interfaces', {}).setdefault(rule, [])
+                    if dev not in devices:
+                        devices.append(dev)
                 targets.append((rule, body[:4] + attribute(0x8001, attrs[1]) + attribute(12, attrs[12])))
         if baseline is None:
-            return {'flows': records, 'chains': classifier.chains, 'sets': classifier.sets, 'fence': fence, 'observed':classifier.observed}
+            return {'flows': records, 'chains': classifier.chains, 'sets': classifier.sets,
+                    'fence': fence, 'observed': classifier.observed,
+                    'expectedPolicy': staged.signature() if staged else None}
         # A conntrack entry can disappear while nft commits. Count it only when
         # its previously recorded tuple would have chosen a different exit.
         for key in baseline['flows'].keys() - seen:
@@ -567,11 +661,14 @@ def reconcile_policy(request, baseline=None):
             interfaces = {dev for net, dev in scopes if ipaddress.IPv4Address(src) in net}
             if len(interfaces) != 1:
                 continue
-            row = dict(protocol=proto, source=src, destination=dst, destinationPort=int(dport))
+            row = dict(protocol=proto, source=src, destination=dst, destinationPort=int(dport),
+                       verifiedIngress=same_guard and baseline['flows'][key][5])
             decision = classifier.decide(row, interfaces.pop())
             old = baseline['flows'][key][0]
             if decision and old and decision[0] != old:
-                report['expired'] += 1
+                count('expired', decision[1])
+        if targets and baseline.get('expectedPolicy') and installed_classifier().signature() != baseline['expectedPolicy']:
+            raise ValueError('классификатор nft изменился во время сверки соединений')
         deadline = time.monotonic() + 12
         for seq, (rule, payload) in enumerate(targets, 2):
             sock.sendto(struct.pack('=IHHII', 16 + len(payload), 0x102, 5, seq, 0) + payload, (0, 0))
@@ -581,7 +678,7 @@ def reconcile_policy(request, baseline=None):
             try:
                 netlink_error(response)
             except FileNotFoundError:
-                report['expired'] += 1
+                count('expired', rule)
                 continue
             report['removed'] += 1
             report['rules'][rule] = report['rules'].get(rule, 0) + 1

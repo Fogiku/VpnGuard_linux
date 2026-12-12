@@ -59,6 +59,24 @@ func TestDNSTTLRotationAndFailure(t *testing.T) {
 	}
 }
 
+func TestDNSRootLossKeepsOnlyLiveSubdomain(t *testing.T) {
+	setup(t)
+	now := time.Unix(10000, 0)
+	engine := newDNSEngine(func([]byte) ([]byte, error) { return nil, fmt.Errorf("offline") })
+	engine.now = func() time.Time { return now }
+	engine.entries["example.test"] = dnsEntry{Addresses: map[string]time.Time{"192.0.2.1": now}}
+	engine.entries["cdn.example.test"] = dnsEntry{Addresses: map[string]time.Time{"192.0.2.2": now.Add(time.Minute)}}
+	old := routingDNS
+	t.Cleanup(func() { routingDNS = old })
+	routingDNS = engine
+	cfgMap["dns.enabled"] = "true"
+	var missing []string
+	got, _, err := resolveMatch("example.test", true, &missing)
+	if err != nil || strings.Join(got, ",") != "192.0.2.2" || strings.Join(missing, ",") != "example.test" {
+		t.Fatal(got, missing, err)
+	}
+}
+
 func TestDNSIgnoresOldSettingsResponse(t *testing.T) {
 	var e *dnsEngine
 	e = newDNSEngine(func(q []byte) ([]byte, error) {

@@ -133,7 +133,7 @@ func (s *routeSnapshot) restore() error {
 		tables, code := run("nft", "list", "tables")
 		if code == 0 && slices.Contains(strings.Fields(tables), "vpnguard") {
 			var err error
-			flows, err = capturePolicyFlows("", nil)
+			flows, err = capturePlanFlows(compiledRoutes{}, Routes{})
 			if err != nil {
 				failures = append(failures, err.Error())
 			}

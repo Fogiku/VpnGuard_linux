@@ -242,12 +242,15 @@ func resolveMatch(text string, resolve bool, missing *[]string) (addrs, ports []
 		case reDomain.MatchString(tok):
 			if resolve {
 				before := len(addrs)
+				covered := true
 				if routingDNS != nil && cfgBool("dns.enabled", true) {
-					addrs = append(addrs, routingDNS.lookup(tok)...)
+					ips, root := routingDNS.lookupCoverage(tok)
+					covered = root
+					addrs = append(addrs, ips...)
 				} else {
 					addrs = append(addrs, S.Resolve(tok)...)
 				}
-				if len(addrs) == before && missing != nil {
+				if (len(addrs) == before || !covered) && missing != nil {
 					*missing = append(*missing, tok)
 				}
 			}
@@ -399,6 +402,10 @@ func Compile() (script string, ipCmds [][]string) {
 }
 
 type compiledRoutes struct {
+	order               map[string]int
+	dnsConditions       map[string]string
+	dnsMembers          map[string]string
+	expected            map[uint32]string
 	missingDNS          map[string][]string
 	nft                 string
 	lanPaths            string
@@ -435,7 +442,10 @@ func compileRoutes(reg routeRegistry) compiledRoutes {
 }
 
 func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) compiledRoutes {
-	plan := compiledRoutes{missingDNS: map[string][]string{}}
+	plan := compiledRoutes{missingDNS: map[string][]string{}, expected: map[uint32]string{}}
+	plan.order = make(map[string]int)
+	plan.dnsConditions = make(map[string]string)
+	plan.dnsMembers = make(map[string]string)
 	byOwner := map[string]routeResource{}
 	pinFlows := cfgBool("net.pinFlows", false)
 	for _, r := range reg.active {
@@ -487,6 +497,9 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			config := *e
 			ex.config = &config
 			ex.up = m.Ready() && !model.Policy[r.Owner].Disabled
+			if ex.up && r.Table != "" && config.Iface != "" {
+				plan.expected[r.Mark] = config.Iface
+			}
 			if !config.TCPOnly || model.Global.strictGeo() {
 				interfaces[r.Owner] = config.Iface
 			}
@@ -589,6 +602,8 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		if r.Disabled {
 			return
 		}
+		key := safeRuleTag(tag)
+		plan.order[key] = len(plan.order)
 		exitMark := mark(r.Exit)
 		markRule := func(value int) string {
 			pin := ""
@@ -686,7 +701,11 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			matches[text] = match
 		}
 		if len(match.missing) > 0 {
-			plan.missingDNS[safeRuleTag(tag)] = match.missing
+			plan.missingDNS[key] = match.missing
+			plan.dnsConditions[key] = text
+			if set, ok := strings.CutPrefix(src, "ip saddr @"); ok {
+				plan.dnsMembers[key] = set
+			}
 		}
 		if match.pendingDNS {
 			lines = append(lines, "    # DNS-условие пока без адресов; правило пропущено")
@@ -1069,16 +1088,12 @@ func applyLocked(reason string) error {
 	before := change.Before
 	var flows *policyFlowRequest
 	if checkKernel && before.nft != "" {
-		var uncertain map[string][]string
-		rtMu.Lock()
-		sameModel := routeFingerprint(rt) == routeFingerprint(change.Model)
-		rtMu.Unlock()
-		if sameModel {
-			uncertain = plan.missingDNS
-		}
-		flows, err = capturePolicyFlows(script, uncertain)
+		flows, err = capturePlanFlows(plan, change.Model)
 		if err != nil {
 			return err
+		}
+		if flows != nil {
+			flows.Expected = plan.expected
 		}
 	}
 	if err := markRouteKernelChange(); err != nil {
@@ -1125,6 +1140,11 @@ func applyLocked(reason string) error {
 	if checkKernel {
 		if err := checkLivePlan(plan); err != nil {
 			return err
+		}
+		if flows != nil {
+			if _, _, err := kernelDigest(script); err != nil {
+				return err
+			}
 		}
 		report, err := flows.finish()
 		if err != nil {
@@ -1237,10 +1257,16 @@ func startRoutes() {
 			applySoon(ev + " " + data)
 		}
 	})
-	go func() { // адреса доменов меняются — пересобирать раз в 10 минут
-		for {
-			time.Sleep(10 * time.Minute)
-			_ = Apply("обновление адресов доменов")
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for tick := 1; ; tick++ {
+			<-ticker.C
+			if routeDrift() {
+				_ = applyRoutes("восстановление правил ядра", false)
+			} else if tick%10 == 0 {
+				_ = Apply("обновление адресов доменов")
+			}
 		}
 	}()
 }

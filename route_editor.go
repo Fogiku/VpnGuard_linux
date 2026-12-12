@@ -19,6 +19,24 @@ func safeRuleTag(tag string) string {
 	return tag
 }
 
+// Each profile can be emitted for explicit members, LAN prefixes and the
+// ingress fallback. Use the same keys for the UI and for DNS reconciliation.
+func profileRulePrefixes(model Routes, zones []IngressZone) map[string][]string {
+	out := make(map[string][]string, len(model.Profiles))
+	for i, p := range model.Profiles {
+		out[p.ID] = []string{p.ID}
+		if i == 0 && len(zones) > 0 {
+			out[p.ID] = append(out[p.ID], "lan/"+p.ID)
+		}
+	}
+	for _, entry := range orderedLANPolicies(model, zones) {
+		if id := entry.Object.Profile; entry.Object.Type == "network" && id != "" {
+			out[id] = append(out[id], "lan_"+entry.ID)
+		}
+	}
+	return out
+}
+
 func routeRevision(model Routes) string {
 	data, _ := json.Marshal(model)
 	return fmt.Sprintf("%x", sha256.Sum256(data))

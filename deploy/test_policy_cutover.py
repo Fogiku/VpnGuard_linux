@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from flow_snapshot import reconcile_policy, snapshot
+from flow_snapshot import InstalledClassifier, reconcile_policy, snapshot, uncertain_dns
 
 
 def run(*args, data=None):
@@ -14,6 +14,30 @@ def run(*args, data=None):
 
 
 class PolicyCutoverTest(unittest.TestCase):
+    def test_dns_protection_respects_priority_and_membership(self):
+        classifier = InstalledClassifier([{'set': {'name': 'c_profile', 'elem': ['10.0.0.2']}}])
+        request = {'unresolved': {'dns': ['example.test']},
+                   'order': {'personal': 0, 'dns': 1, 'fallback': 2},
+                   'dnsMembers': {'dns': 'c_profile'}}
+        self.assertTrue(uncertain_dns(request, classifier, '10.0.0.2', 'dns', 'fallback'))
+        self.assertFalse(uncertain_dns(request, classifier, '10.0.0.2', 'dns', 'personal'))
+        self.assertFalse(uncertain_dns(request, classifier, '10.0.0.3', 'dns', 'fallback'))
+
+    def test_reverse_path_requires_admission_evidence(self):
+        classifier = InstalledClassifier([])
+        classifier.chains = {
+            'classify': [{'expr': [{'jump': {'target': 'lan_verify'}}]},
+                         {'expr': [{'jump': {'target': 'lan_access'}}]},
+                         {'expr': [{'mangle': {'key': {'meta': {'key': 'mark'}}, 'value': 2}},
+                                   {'return': None}], 'comment': 'profile'}],
+            'lan_verify': [{'expr': [{'match': {'left': {'fib': {'result': 'type'}},
+                                                'op': '==', 'right': 'local'}}, {'drop': None}]}],
+        }
+        self.assertIsNone(classifier.decide({}, 'lan'))
+        self.assertEqual(classifier.decide({'verifiedIngress': True}, 'lan'), (2, 'profile'))
+        classifier.chains['lan_access'] = [{'expr': [{'drop': None}], 'comment': 'denied'}]
+        self.assertEqual(classifier.decide({'verifiedIngress': True}, 'lan'), (31, 'denied'))
+
     @unittest.skipUnless(os.environ.get('VPNGUARD_TEST_POLICY_CUTOVER') == '1', 'requires disposable Linux netns')
     def test_selective_nat_cutover(self):
         self.assertNotEqual(os.readlink('/proc/self/ns/net'), os.readlink('/proc/1/ns/net'))
@@ -69,10 +93,29 @@ class PolicyCutoverTest(unittest.TestCase):
         self.assertEqual(ask('probe'), 'exit_a exit_a exit_a exit_a')
         original = {r['destinationPort']: r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.2'}
         peer_id = next(r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.3')
+        planned = RULES.replace('$MARK', '3').replace('$PIN', str(3 << 16))
+        before = reconcile_policy(dict(scope, prospective=planned))
+        policy(3)
+        run('nft', 'flush', 'chain', 'inet', 'vpnguard', 'classify')
+        with self.assertRaisesRegex(ValueError, 'классификатор'):
+            reconcile_policy(scope, before)
+        policy(3)
+        with self.assertRaisesRegex(ValueError, 'FIB'):
+            reconcile_policy(dict(scope, expected={'3': 'exit_a'}), before)
+        self.assertIn(original[443], {r['conntrackId'] for r in snapshot()['rows']})
+        partial = reconcile_policy(dict(scope, unresolved={'media': ['example.test']}), before)
+        self.assertEqual(partial['removed'], 1)  # Same matched rule, only the exit changed.
+        self.assertEqual(ask('probe'), 'exit_b exit_a exit_a exit_a')
+        before = reconcile_policy(scope)
+        policy(2)
+        self.assertEqual(reconcile_policy(scope, before)['removed'], 1)
+        self.assertEqual(ask('probe'), 'exit_a exit_a exit_a exit_a')
         before = reconcile_policy(scope)
         policy(3)
+        scope['expected'] = {'2': 'exit_a', '3': 'exit_b'}
         report = reconcile_policy(scope, before)
-        self.assertEqual(report, {'removed':1,'expired':0,'unknown':0,'rules':{'media':1}})
+        self.assertEqual(report, {'removed':1,'expired':0,'unknown':0,'rules':{'media':1},
+                                  'interfaces': {'media': ['exit_b']}})
         self.assertFalse(any(r['source']=='10.123.1.2' and r['destinationPort']==443 for r in snapshot()['rows']))
         self.assertEqual(ask('probe'), 'exit_b exit_a exit_a exit_a')
         after = {r['destinationPort']:r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.2'}
@@ -85,6 +128,35 @@ class PolicyCutoverTest(unittest.TestCase):
         self.assertEqual(reconcile_policy(scope,before)['removed'],1)
         self.assertEqual(ask('probe'), 'exit_a exit_a exit_a exit_a')
         self.assertEqual(peer_id,next(r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.3'))
+
+        # A new unpinned NAT binding appeared after the first snapshot. Its
+        # reply destination identifies the old egress even without a mark.
+        def unpinned(mark):
+            script = RULES.replace('$MARK', str(mark)).replace(' ct mark set $PIN', '')
+            script = script.replace('udp dport 443', 'udp dport { 443, 9444, 9445 }')
+            run('nft', '-f', '-', data=script)
+        unpinned(2)
+        before = reconcile_policy(scope)
+        self.assertEqual(ask('late'), 'exit_a')
+        unpinned(3)
+        self.assertEqual(ask('fresh'), 'exit_b')
+        concurrent = {r['destinationPort']: r['conntrackId'] for r in snapshot()['rows']}
+        report = reconcile_policy(scope, before)
+        remaining = {r['destinationPort']: r['conntrackId'] for r in snapshot()['rows']}
+        self.assertEqual(report['unknown'], 0)
+        self.assertEqual(report['rules'], {'media': 2})
+        self.assertNotIn(9444, remaining, report)
+        self.assertEqual(remaining[9445], concurrent[9445])
+        self.assertEqual(ask('late'), 'exit_b')
+        self.assertEqual(ask('probe'), 'exit_b exit_a exit_a exit_a')
+        self.assertEqual(remaining[8080], original[8080])
+
+        # A failed apply was rolled back before any unpinned NAT changed.
+        unpinned(2)
+        rollback = reconcile_policy(scope)
+        unpinned(3)
+        self.assertEqual(reconcile_policy(scope, rollback)['removed'], 0)
+        self.assertIn(concurrent[9445], {r['conntrackId'] for r in snapshot()['rows']})
 
 
 RULES = '''table inet vpnguard
@@ -108,7 +180,7 @@ table inet vpnguard {
 
 ECHO = """import socket,selectors,sys
 sel=selectors.DefaultSelector()
-for port in (443,8443,8080):
+for port in (443,8443,8080,9444,9445):
     udp=port!=8080
     s=socket.socket(type=socket.SOCK_DGRAM if udp else socket.SOCK_STREAM)
     s.bind(('198.51.100.9',port))
@@ -127,7 +199,18 @@ while True:
 """
 CLIENT = """import socket,sys
 sockets=[]
+concurrent={}
 for command in sys.stdin:
+    name = command.strip()
+    if name in ('late', 'fresh'):
+        if name not in concurrent:
+            s = socket.socket(type=socket.SOCK_DGRAM)
+            s.settimeout(3)
+            s.connect(('198.51.100.9', 9444 if name == 'late' else 9445))
+            concurrent[name] = s
+        concurrent[name].send(b'x')
+        print(concurrent[name].recv(128).decode(), flush=True)
+        continue
     if not sockets:
         for i,port in enumerate((443,8443,8080,443)):
             s=socket.socket(type=socket.SOCK_STREAM if port==8080 else socket.SOCK_DGRAM)

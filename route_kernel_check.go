@@ -149,3 +149,24 @@ func checkLivePlan(plan compiledRoutes) error {
 	}
 	return verifyRouteSelectors(plan, rules, routes)
 }
+
+// Verify the last accepted plan without re-resolving DNS or changing rule
+// order. Repair later through the ordinary journalled transaction.
+func routeDrift() bool {
+	if !liveKernel() || routesStarting.Load() || !applyMu.TryLock() {
+		return false
+	}
+	defer applyMu.Unlock()
+	if applied == "" || appliedKernelDigest == "" {
+		return false
+	}
+	var commands [][]string
+	digest, view, err := kernelDigest(applied)
+	if err != nil || digest != appliedKernelDigest || json.Unmarshal([]byte(appliedIP), &commands) != nil ||
+		checkLivePlan(compiledRoutes{beforeNFT: commands}) != nil {
+		observedRules.Store(nil)
+		return true
+	}
+	observedRules.Store(view)
+	return false
+}

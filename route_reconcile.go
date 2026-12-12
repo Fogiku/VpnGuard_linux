@@ -12,6 +12,9 @@ import (
 var lastFlowChange flowChangeReport
 
 type policyFlowRequest struct {
+	Order       map[string]int      `json:"order,omitempty"`
+	DNSMembers  map[string]string   `json:"dnsMembers,omitempty"`
+	Expected    map[uint32]string   `json:"expected,omitempty"`
 	Unresolved  map[string][]string `json:"unresolved,omitempty"`
 	Prospective string              `json:"prospective,omitempty"`
 	fence       [][6]string
@@ -21,10 +24,13 @@ type policyFlowRequest struct {
 }
 
 type flowChangeReport struct {
-	Removed int            `json:"removed"`
-	Expired int            `json:"expired"`
-	Unknown int            `json:"unknown"`
-	Rules   map[string]int `json:"rules"`
+	Interfaces   map[string][]string `json:"interfaces,omitempty"`
+	UnknownRules map[string]int      `json:"unknownRules,omitempty"`
+	ExpiredRules map[string]int      `json:"expiredRules,omitempty"`
+	Removed      int                 `json:"removed"`
+	Expired      int                 `json:"expired"`
+	Unknown      int                 `json:"unknown"`
+	Rules        map[string]int      `json:"rules"`
 }
 
 func liveKernel() bool { _, ok := S.(realSys); return ok && !Sim }
@@ -78,13 +84,47 @@ func policyFlowScope() (*policyFlowRequest, error) {
 	return request, nil
 }
 
-func capturePolicyFlows(prospective string, unresolved map[string][]string) (*policyFlowRequest, error) {
+// Preserve a DNS-dependent decision only if its condition still exists. An
+// edit to an unrelated profile must not invalidate that evidence.
+func (p compiledRoutes) uncertainDNS(previous Routes, zones []IngressZone) map[string][]string {
+	if len(p.dnsConditions) == 0 {
+		return p.missingDNS
+	}
+	out := map[string][]string{}
+	check := func(prefix string, rules []Rule) {
+		for _, rule := range rules {
+			tag := safeRuleTag(prefix + "_" + rule.ID)
+			if text, ok := p.dnsConditions[tag]; ok && !rule.Disabled && matchText(rule) == text {
+				out[tag] = p.missingDNS[tag]
+			}
+		}
+	}
+	prefixes := profileRulePrefixes(previous, zones)
+	for _, profile := range previous.Profiles {
+		for _, prefix := range prefixes[profile.ID] {
+			check(prefix, profile.Rules)
+		}
+	}
+	for ip, rules := range previous.Overrides {
+		check("ov_"+ip, rules)
+	}
+	return out
+}
+
+func capturePlanFlows(plan compiledRoutes, previous Routes) (*policyFlowRequest, error) {
 	request, err := policyFlowScope()
 	if err != nil || request == nil {
 		return nil, err
 	}
-	request.Unresolved = unresolved
-	request.Prospective = prospective
+	if len(plan.missingDNS) > 0 {
+		zones, err := configuredIngress()
+		if err != nil {
+			return nil, err
+		}
+		request.Unresolved = plan.uncertainDNS(previous, zones)
+		request.Order, request.DNSMembers = plan.order, plan.dnsMembers
+	}
+	request.Prospective = plan.nft
 	output, err := request.run()
 	request.Prospective = ""
 	if err != nil {

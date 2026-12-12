@@ -288,9 +288,15 @@ func (e *dnsEngine) query(name string) error {
 }
 
 func (e *dnsEngine) lookup(name string) []string {
+	ips, _ := e.lookupCoverage(name)
+	return ips
+}
+
+// A live subdomain answer does not establish that the root still resolves.
+func (e *dnsEngine) lookupCoverage(name string) ([]string, bool) {
 	name = dnsName(name)
 	if !reDomain.MatchString(name) {
-		return nil
+		return nil, false
 	}
 	now := e.now()
 	e.mu.Lock()
@@ -298,7 +304,7 @@ func (e *dnsEngine) lookup(name string) []string {
 	if !known && len(e.tracked) >= 256 {
 		e.lastError = "лимит 256 доменов маршрутизации"
 		e.mu.Unlock()
-		return nil
+		return nil, false
 	}
 	e.tracked[name] = now
 	fresh := e.entries[name].Until.After(now) || e.retry[name].After(now)
@@ -310,11 +316,13 @@ func (e *dnsEngine) lookup(name string) []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	set := map[string]bool{}
+	root := false
 	for key, entry := range e.entries {
 		if dnsMatches(key, name) {
 			for ip, expiry := range entry.Addresses {
 				if expiry.After(now) {
 					set[ip] = true
+					root = root || key == name
 				}
 			}
 		}
@@ -324,7 +332,7 @@ func (e *dnsEngine) lookup(name string) []string {
 		ips = append(ips, ip)
 	}
 	sort.Strings(ips)
-	return ips
+	return ips, root
 }
 
 // Keep discovered CDN names separate from configured routing roots. A name

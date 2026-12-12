@@ -19,6 +19,45 @@ func TestRouteMatchValidation(t *testing.T) {
 	}
 }
 
+func TestLANRuleEvidenceAndMissingDNS(t *testing.T) {
+	setup(t)
+	cfgMap["modules.wg"] = "false"
+	cfgMap["net.wan"] = "eth0"
+	cfgMap[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.201.0/24"]}]`
+	rt = Routes{
+		Profiles: []Profile{{ID: "p1", Rules: []Rule{{ID: "last", Exit: "direct", Last: true}}}},
+		LAN: map[string]lanObject{
+			"192.168.201.0/24": {Type: "network", Interface: "lan0", Profile: "p1"},
+			"192.168.201.8":    {Type: "device", Interface: "lan0", Profile: "p1"},
+		},
+	}
+	state := buildPageState("routes", 0, "")
+	profiles := state["routes"].(map[string]any)["profiles"].([]map[string]any)
+	tags := profiles[0]["rules"].([]ruleView)[0].Tags
+	script, _ := Compile()
+	if len(tags) != 3 {
+		t.Fatal(tags)
+	}
+	for _, tag := range tags {
+		if !strings.Contains(script, `comment "`+tag+`"`) {
+			t.Fatal("panel and compiler disagree", tag)
+		}
+	}
+	const condition = "example.test, tcp:443"
+	previous := Routes{Profiles: []Profile{
+		{ID: "p1", Rules: []Rule{{ID: "site", Match: condition}}},
+		{ID: "p2", Rules: []Rule{{ID: "other", Match: "192.0.2.1"}}},
+	}}
+	plan := compiledRoutes{dnsConditions: map[string]string{"p1_site": condition}, missingDNS: map[string][]string{"p1_site": {"example.test"}}}
+	if len(plan.uncertainDNS(previous, nil)) != 1 {
+		t.Fatal("unrelated edit lost DNS protection")
+	}
+	previous.Profiles[0].Rules[0].Match = "example.test, udp:443"
+	if len(plan.uncertainDNS(previous, nil)) != 0 {
+		t.Fatal("explicit change of match incorrectly suppressed")
+	}
+}
+
 func checkRouteCutover(t *testing.T, client, server string) {
 	oldChange, oldA, oldIP, oldHash := activeRouteChange, applied, appliedIP, appliedKernelDigest
 	defer func() { activeRouteChange, applied, appliedIP, appliedKernelDigest = oldChange, oldA, oldIP, oldHash }()
@@ -49,8 +88,20 @@ while True:
 	if got := serverReady(); got != "ready" {
 		t.Fatal(got)
 	}
-	for _, pin := range []string{"true", "false"} {
-		t.Run("pin-"+pin, func(t *testing.T) {
+	for _, mode := range []struct{ pin, ingress string }{
+		{"true", "wg"}, {"false", "wg"}, {"false", "zone"}, {"true", "lan"}, {"false", "lan"},
+	} {
+		t.Run(mode.ingress+"-pin-"+mode.pin, func(t *testing.T) {
+			pin := mode.pin
+			if mode.ingress != "wg" {
+				cfgMap["modules.wg"] = "false"
+				cfgMap[ingressConfigKey] = `[{"interface":"wg_server","role":"lan","sources":["10.253.0.0/24"]}]`
+				rt.Clients["10.253.0.2"] = "p1"
+			}
+			if mode.ingress == "lan" {
+				delete(rt.Clients, "10.253.0.2")
+				rt.LAN = map[string]lanObject{"10.253.0.2": {Type: "device", Interface: "wg_server", Access: "allow", Profile: "p1"}}
+			}
 			cfgMap["net.pinFlows"] = pin
 			cfgMap["zapret.enabled"] = "false"
 			rt.Profiles[0].Rules = []Rule{{ID: "all", Exit: "direct", Last: true}}
@@ -88,7 +139,7 @@ with tcp(9011) as fresh: print(fresh.recv(100).decode(),flush=True)
 			}
 			rt.Profiles[0].Rules = []Rule{{ID: "select", Match: "198.51.100.0/24, tcp:9011, udp:9443", Exit: "meduza"}, {ID: "all", Exit: "direct", Last: true}}
 			apply()
-			if lastFlowChange.Rules["p1_select"]+lastFlowChange.Expired < 2 {
+			if lastFlowChange.Rules["p1_select"]+lastFlowChange.Expired < 2 || strings.Join(lastFlowChange.Interfaces["p1_select"], ",") != "out1" {
 				t.Fatalf("pin=%s: %+v", pin, lastFlowChange)
 			}
 			io.WriteString(quicInput, "reconnect\n")
@@ -99,13 +150,28 @@ with tcp(9011) as fresh: print(fresh.recv(100).decode(),flush=True)
 			if stable, newFlow := line(), line(); stable != "192.0.2.1|x" || newFlow != "192.0.3.1" {
 				t.Fatalf("pin=%s stable=%s fresh=%s", pin, stable, newFlow)
 			}
-			kernelCommand(t, "nft", "flush", "chain", "inet", "vpnguard", "classify")
+			if routeDrift() {
+				t.Fatal("healthy plan reported as drift")
+			}
 			kernelCommand(t, "ip", "-4", "rule", "del", "pref", "1101")
+			if !routeDrift() || observedRules.Load() != nil {
+				t.Fatal("missing IP selector not reported")
+			}
+			kernelCommand(t, "nft", "flush", "chain", "inet", "vpnguard", "classify")
 			apply()
+			if routeDrift() {
+				t.Fatal("repair did not restore the accepted plan")
+			}
 			if err := checkLivePlan(compileRoutesForTest(t)); err != nil {
 				t.Fatal(err)
 			}
 			out, _ := run("nft", "list", "chain", "inet", "vpnguard", "classify")
+			if mode.ingress != "wg" {
+				if !strings.Contains(out, "goto client_policy") {
+					t.Fatal("LAN classifier was not restored")
+				}
+				out, _ = run("nft", "list", "chain", "inet", "vpnguard", "client_policy")
+			}
 			if !strings.Contains(out, "p1_select") {
 				t.Fatalf("pin=%s failed to repair nft", pin)
 			}

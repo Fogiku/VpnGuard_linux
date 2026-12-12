@@ -29,19 +29,24 @@ var webFS embed.FS
 
 type ruleView struct {
 	Rule
-	Eff   string `json:"eff"`
-	State string `json:"state"`
-	Why   string `json:"why"`
+	Tags  []string `json:"tags,omitempty"`
+	Eff   string   `json:"eff"`
+	State string   `json:"state"`
+	Why   string   `json:"why"`
 }
 
-func viewRules(rs []Rule, policy map[string]ExitPolicy, controller adaptiveController) []ruleView {
+func viewRules(rs []Rule, policy map[string]ExitPolicy, controller adaptiveController, prefixes ...string) []ruleView {
 	out := make([]ruleView, 0, len(rs))
 	for _, r := range rs {
 		e, s, w := controller.choose(r.Exit, policy[r.Exit])
 		if r.Disabled {
 			e, s, w = "", "disabled", "Правило отключено"
 		}
-		out = append(out, ruleView{r, e, s, w})
+		view := ruleView{Rule: r, Eff: e, State: s, Why: w}
+		for _, prefix := range prefixes {
+			view.Tags = append(view.Tags, safeRuleTag(prefix+"_"+r.ID))
+		}
+		out = append(out, view)
 	}
 	return out
 }
@@ -233,9 +238,14 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		}
 		exit["ifDown"] = policy.IfDown
 	}
+	zones, _ := configuredIngress()
+	var prefixes map[string][]string
+	if page == "routes" || page == "" {
+		prefixes = profileRulePrefixes(rt, zones)
+	}
 	var profs []map[string]any
 	for _, p := range rt.Profiles {
-		profs = append(profs, map[string]any{"id": p.ID, "name": p.Name, "rules": viewRules(p.Rules, rt.Policy, controller)})
+		profs = append(profs, map[string]any{"id": p.ID, "name": p.Name, "rules": viewRules(p.Rules, rt.Policy, controller, prefixes[p.ID]...)})
 	}
 	clients := make([]map[string]any, 0)
 	for _, c := range wgMod.Clients() {
@@ -245,10 +255,9 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			rx = window.value("upload." + c.IP)
 		}
 		clients = append(clients, map[string]any{"ip": c.IP, "name": c.Name, "on": c.On, "off": c.Off, "tx": tx, "rx": rx, "seen": c.Seen,
-			"profile": profileOf(c.IP), "overrides": viewRules(rt.Overrides[c.IP], rt.Policy, controller)})
+			"profile": profileOf(c.IP), "overrides": viewRules(rt.Overrides[c.IP], rt.Policy, controller, "ov_"+c.IP)})
 	}
 	model := rt
-	zones, _ := configuredIngress()
 	traffic := currentIngressTraffic(now)
 	local := lanPolicyClients(model, zones)
 	known := make(map[string]bool, len(local))
@@ -268,7 +277,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		clients = append(clients, map[string]any{"ip": c.IP, "name": lanClientName(model, c.IP), "ingress": ingressZoneFor(zones, c.IP),
 			"tx": sample.DownloadBPS, "rx": sample.UploadBPS, "on": sample.Active, "observed": sample.Download != nil || sample.Upload != nil,
 			"downloadTotal": sample.Download, "uploadTotal": sample.Upload, "profile": lanProfile(model, zones, c.IP),
-			"overrides": viewRules(model.Overrides[c.IP], model.Policy, controller)})
+			"overrides": viewRules(model.Overrides[c.IP], model.Policy, controller, "ov_"+c.IP)})
 	}
 	revision := routeRevision(model)
 	globalExit, globalState, globalReason := controller.chooseGlobal()
