@@ -165,14 +165,29 @@ func (s *routeSnapshot) restore() error {
 	if code != 0 {
 		failures = append(failures, "не удалось прочитать ip rule при откате")
 	} else {
+		wanted := map[string]int{}
+		for _, args := range s.rules {
+			wanted[strings.Join(args, " ")]++
+		}
 		for _, line := range strings.Split(out, "\n") {
-			if args, ok := resourceRule(line, resources); ok {
-				exec("ip", append([]string{"-4", "rule", "del"}, args...)...)
+			args, ok := resourceRule(line, resources)
+			if !ok {
+				continue
+			}
+			key := strings.Join(args, " ")
+			if wanted[key] > 0 {
+				wanted[key]--
+				continue
+			}
+			exec("ip", append([]string{"-4", "rule", "del"}, args...)...)
+		}
+		for _, args := range s.rules {
+			key := strings.Join(args, " ")
+			if wanted[key] > 0 {
+				exec("ip", append([]string{"-4", "rule", "add"}, args...)...)
+				wanted[key]--
 			}
 		}
-	}
-	for _, args := range s.rules {
-		exec("ip", append([]string{"-4", "rule", "add"}, args...)...)
 	}
 	script := "table inet vpnguard\ndelete table inet vpnguard\n" + s.nft
 	if s.ingress != nil {

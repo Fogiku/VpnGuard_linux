@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Recover a durable route transaction without loading or running agent modules."""
+from collections import Counter
 import base64
 import datetime
 import fcntl
@@ -118,12 +119,20 @@ def restore_network(before):
                 run('ip', '-4', 'route', 'flush', 'table', table, 'default')
             for line in routes:
                 run('ip', '-4', 'route', 'add', *line.split())
+    saved_rules = before.get('rules') or []
+    wanted = Counter(tuple(rule) for rule in saved_rules)
     for line in run('ip', '-4', '-N', '-o', 'rule', 'show').splitlines():
         rule = owned_rule(line, resources)
         if rule:
-            run('ip', '-4', 'rule', 'del', *rule)
-    for rule in before.get('rules') or []:
-        run('ip', '-4', 'rule', 'add', *rule)
+            key = tuple(rule)
+            if wanted[key]:
+                wanted[key] -= 1
+            else:
+                run('ip', '-4', 'rule', 'del', *rule)
+    for rule in saved_rules:
+        if wanted[tuple(rule)]:
+            run('ip', '-4', 'rule', 'add', *rule)
+            wanted[tuple(rule)] -= 1
     script = 'table inet vpnguard\ndelete table inet vpnguard\n' + before['nft']
     if before.get('ingress') is not None:
         script += '\nadd table inet vpnguard_ingress\ndelete table inet vpnguard_ingress\n' + before['ingress']
