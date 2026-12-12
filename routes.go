@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -21,17 +20,22 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 type routeApplyStatus struct {
 	Text        string
 	CanRollback bool
+	Flows       flowChangeReport
 }
 
 var routeApplyView atomic.Pointer[routeApplyStatus]
+var appliedDNS atomic.Pointer[map[string][]string]
 
-func init()              { routeApplyView.Store(&routeApplyStatus{}) }
-func publishRouteApply() { routeApplyView.Store(&routeApplyStatus{applyInfo, previousState != nil}) }
+func init() { routeApplyView.Store(&routeApplyStatus{}) }
+func publishRouteApply() {
+	routeApplyView.Store(&routeApplyStatus{applyInfo, previousState != nil, lastFlowChange})
+}
 
 type Rule struct {
 	ID       string `json:"id"`
@@ -199,27 +203,52 @@ var (
 )
 
 // parseMatch разбирает условие правила на адреса и выражения портов. Домены превращаются в адреса через DNS.
-func parseMatch(text string, resolve bool) (addrs, ports []string, err error) {
-	for _, tok := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == '\n' || r == ' ' }) {
+func parseMatch(text string, resolve bool) ([]string, []string, error) {
+	return resolveMatch(text, resolve, nil)
+}
+
+func resolveMatch(text string, resolve bool, missing *[]string) (addrs, ports []string, err error) {
+	for _, tok := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
 		tok = strings.ToLower(strings.TrimSpace(tok))
+		address, _ := netip.ParseAddr(tok)
 		switch {
 		case tok == "":
 		case rePort.MatchString(tok):
 			p := strings.SplitN(tok, ":", 2)
-			ports = append(ports, p[0]+" dport "+p[1])
-		case net.ParseIP(tok) != nil && strings.Contains(tok, "."):
-			addrs = append(addrs, tok)
-		case strings.Contains(tok, "/"):
-			if _, _, e := net.ParseCIDR(tok); e != nil || !strings.Contains(tok, ".") {
-				return nil, nil, errors.New("неверная сеть: " + tok)
+			start, end, ranged := strings.Cut(p[1], "-")
+			low, _ := strconv.Atoi(start)
+			high := low
+			if ranged {
+				high, _ = strconv.Atoi(end)
 			}
+			if low < 1 || high > 65535 || high < low {
+				return nil, nil, fmt.Errorf("некорректный диапазон портов %s", tok)
+			}
+			port := strconv.Itoa(low)
+			if low != high {
+				port += "-" + strconv.Itoa(high)
+			}
+			ports = append(ports, p[0]+" dport "+port)
+		case strings.Contains(tok, "/"):
+			prefix, err := netip.ParsePrefix(tok)
+			if err != nil || !prefix.Addr().Is4() {
+				return nil, nil, fmt.Errorf("нужна IPv4-сеть: %s", tok)
+			}
+			addrs = append(addrs, prefix.Masked().String())
+		case strings.Contains(tok, ":"):
+			return nil, nil, fmt.Errorf("нужен IPv4-адрес или порт TCP/UDP: %s", tok)
+		case address.Is4():
 			addrs = append(addrs, tok)
 		case reDomain.MatchString(tok):
 			if resolve {
+				before := len(addrs)
 				if routingDNS != nil && cfgBool("dns.enabled", true) {
 					addrs = append(addrs, routingDNS.lookup(tok)...)
 				} else {
 					addrs = append(addrs, S.Resolve(tok)...)
+				}
+				if len(addrs) == before && missing != nil {
+					*missing = append(*missing, tok)
 				}
 			}
 		default:
@@ -227,7 +256,7 @@ func parseMatch(text string, resolve bool) (addrs, ports []string, err error) {
 		}
 	}
 	sort.Strings(addrs)
-	return addrs, ports, nil
+	return slices.Compact(addrs), ports, nil
 }
 func matchText(r Rule) string {
 	if p, ok := presets[r.Preset]; ok {
@@ -370,6 +399,7 @@ func Compile() (script string, ipCmds [][]string) {
 }
 
 type compiledRoutes struct {
+	missingDNS          map[string][]string
 	nft                 string
 	lanPaths            string
 	beforeNFT, afterNFT [][]string
@@ -405,7 +435,7 @@ func compileRoutes(reg routeRegistry) compiledRoutes {
 }
 
 func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) compiledRoutes {
-	var plan compiledRoutes
+	plan := compiledRoutes{missingDNS: map[string][]string{}}
 	byOwner := map[string]routeResource{}
 	pinFlows := cfgBool("net.pinFlows", false)
 	for _, r := range reg.active {
@@ -541,6 +571,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	type ruleMatch struct {
 		addresses, ports []string
 		pendingDNS       bool
+		missing          []string
 	}
 	matches := make(map[string]ruleMatch)
 	dpiConditions := make(map[string][]dpiRouteMatch)
@@ -643,9 +674,9 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		text := matchText(r)
 		match, found := matches[text]
 		if !found {
-			match.addresses, match.ports, _ = parseMatch(text, true)
+			match.addresses, match.ports, _ = resolveMatch(text, true, &match.missing)
 			if len(match.addresses) == 0 {
-				for _, token := range strings.FieldsFunc(text, func(c rune) bool { return c == ',' || c == '\n' || c == ' ' }) {
+				for _, token := range strings.FieldsFunc(text, func(c rune) bool { return c == ',' || unicode.IsSpace(c) }) {
 					if reDomain.MatchString(strings.ToLower(strings.TrimSpace(token))) {
 						match.pendingDNS = true
 						break
@@ -653,6 +684,9 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 				}
 			}
 			matches[text] = match
+		}
+		if len(match.missing) > 0 {
+			plan.missingDNS[safeRuleTag(tag)] = match.missing
 		}
 		if match.pendingDNS {
 			lines = append(lines, "    # DNS-условие пока без адресов; правило пропущено")
@@ -846,7 +880,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	// A missing private-table route can fall through to main before the next health check.
 	for _, exit := range exits {
 		r, e := exit.resource, exit.config
-		if !hasIngress || r.Table == "" || r.Table == "main" {
+		if !hasIngress || r.Table == "" {
 			continue
 		}
 		if e == nil || e.Iface == "" {
@@ -856,7 +890,12 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		if e.TCPOnly {
 			fmt.Fprintf(&b, "    iifname %s meta mark 0x%x meta l4proto != tcp counter drop\n", ingress, r.Mark)
 		}
-		fmt.Fprintf(&b, "    iifname %s meta mark 0x%x oifname != %q counter drop\n", ingress, r.Mark, e.Iface)
+		if r.Table == "main" {
+			// Inter-client and routed LAN destinations may legitimately use another local interface.
+			fmt.Fprintf(&b, "    iifname %s ct direction original ip daddr != { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } meta mark 0x%x oifname != %q counter drop\n", ingress, r.Mark, e.Iface)
+		} else {
+			fmt.Fprintf(&b, "    iifname %s meta mark 0x%x oifname != %q counter drop\n", ingress, r.Mark, e.Iface)
+		}
 	}
 	if pinFlows {
 		// Старый поток при отказе выхода не должен провалиться в main и обойти запрет.
@@ -994,7 +1033,29 @@ func applyLocked(reason string) error {
 	plan := compileRoutes(reg)
 	script := plan.nft
 	ipBytes, _ := json.Marshal(plan.ipCommands())
-	if script == applied && string(ipBytes) == appliedIP {
+	checkKernel := liveKernel()
+	var repairIP [][]string
+	if checkKernel {
+		rules, routes, err := readIPv4Routing()
+		if err != nil {
+			return err
+		}
+		repairIP, err = missingRouteCommands(plan, rules, routes)
+		if err != nil {
+			return err
+		}
+	}
+	ipDrift := len(repairIP) > 0
+	same := script == applied && string(ipBytes) == appliedIP && !ipDrift
+	if same && checkKernel {
+		digest, view, err := kernelDigest(script)
+		same = err == nil && appliedKernelDigest == digest
+		if same {
+			observedRules.Store(view)
+		}
+	}
+	if same {
+		appliedDNS.Store(&plan.missingDNS)
 		setAppliedLANPaths(plan.lanPaths)
 		return nil
 	}
@@ -1006,6 +1067,20 @@ func applyLocked(reason string) error {
 		return err
 	}
 	before := change.Before
+	var flows *policyFlowRequest
+	if checkKernel && before.nft != "" {
+		var uncertain map[string][]string
+		rtMu.Lock()
+		sameModel := routeFingerprint(rt) == routeFingerprint(change.Model)
+		rtMu.Unlock()
+		if sameModel {
+			uncertain = plan.missingDNS
+		}
+		flows, err = capturePolicyFlows(script, uncertain)
+		if err != nil {
+			return err
+		}
+	}
 	if err := markRouteKernelChange(); err != nil {
 		return err
 	}
@@ -1015,8 +1090,12 @@ func applyLocked(reason string) error {
 	for _, rule := range before.rules {
 		installed[rule[1]] = true
 	}
-	for _, c := range plan.beforeNFT {
-		if c[0] == "rule" && installed[c[len(c)-1]] {
+	beforeCommands := plan.beforeNFT
+	if checkKernel {
+		beforeCommands = repairIP
+	}
+	for _, c := range beforeCommands {
+		if !checkKernel && c[0] == "rule" && installed[c[len(c)-1]] {
 			continue
 		}
 		if out, code := run("ip", c...); code != 0 {
@@ -1025,7 +1104,7 @@ func applyLocked(reason string) error {
 	}
 	previousEpoch := zapretEpoch.Swap(nil)
 	resetAt := time.Now()
-	out, code := S.Run(20*time.Second, script, "nft", "-f", "-")
+	out, code := S.Run(20*time.Second, flows.protect(script), "nft", "-f", "-")
 	if code == 0 {
 		zapretEpoch.Store(&zapretCounterEpoch{start: resetAt})
 	} else {
@@ -1035,7 +1114,7 @@ func applyLocked(reason string) error {
 		Decide("ERROR", "Маршруты: nft отклонил правила (%s) → оставлены прежние. %s", reason, strings.TrimSpace(out))
 		return errors.New("nft: " + strings.TrimSpace(out))
 	}
-	if string(ipBytes) != appliedIP {
+	if !checkKernel && string(ipBytes) != appliedIP {
 		for _, c := range plan.afterNFT {
 			if out, code := run("ip", c...); code != 0 && !(len(c) > 1 && c[0] == "rule" && c[1] == "del") {
 				cause := fmt.Errorf("ip %v: %s", c, out)
@@ -1043,12 +1122,34 @@ func applyLocked(reason string) error {
 			}
 		}
 	}
+	if checkKernel {
+		if err := checkLivePlan(plan); err != nil {
+			return err
+		}
+		report, err := flows.finish()
+		if err != nil {
+			return err
+		}
+		if err := flows.unprotect(); err != nil {
+			return err
+		}
+		digest, view, err := kernelDigest(script)
+		if err != nil {
+			return err
+		}
+		observedRules.Store(view)
+		appliedKernelDigest, lastFlowChange = digest, report
+	}
+	appliedDNS.Store(&plan.missingDNS)
 	appliedIP = string(ipBytes)
 	applied = script
 	setAppliedLANPaths(plan.lanPaths)
 	previousState = before
 	applyInfo = time.Now().Format("15:04:05") + " · " + reason
-	Log("INFO", "маршруты применены: %s", reason)
+	if flows != nil {
+		applyInfo += fmt.Sprintf(" · сброшено %d · завершились %d · решение не определено для %d", lastFlowChange.Removed, lastFlowChange.Expired, lastFlowChange.Unknown)
+	}
+	Log("INFO", "маршруты применены: %s", applyInfo)
 	return nil
 }
 func Rollback() error {

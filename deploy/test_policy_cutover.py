@@ -1,0 +1,141 @@
+"""Forward established connections in a disposable Linux network namespace."""
+import json
+import os
+import socket
+import subprocess
+import sys
+import unittest
+
+from flow_snapshot import reconcile_policy, snapshot
+
+
+def run(*args, data=None):
+    return subprocess.check_output(args, input=data, text=True, timeout=8)
+
+
+class PolicyCutoverTest(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get('VPNGUARD_TEST_POLICY_CUTOVER') == '1', 'requires disposable Linux netns')
+    def test_selective_nat_cutover(self):
+        self.assertNotEqual(os.readlink('/proc/self/ns/net'), os.readlink('/proc/1/ns/net'))
+        self.assertEqual(socket.if_nameindex(), [(1, 'lo')])
+        run('ip', 'link', 'set', 'lo', 'up')
+        run('sysctl', '-qw', 'net.ipv4.ip_forward=1')
+        run('sysctl', '-qw', 'net.ipv4.conf.all.rp_filter=0')
+        peers = {}
+        for i, iface in enumerate(('wgtest', 'exit_a', 'exit_b'), 1):
+            proc = subprocess.Popen(['unshare', '-n', 'sh', '-c', 'echo ready; exec sleep 120'], stdout=subprocess.PIPE)
+            self.addCleanup(proc.stdout.close)
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.terminate)
+            self.assertEqual(proc.stdout.readline(), b'ready\n')
+            peers[iface] = ['nsenter', '-t', str(proc.pid), '-n']
+            run('ip', 'link', 'add', iface, 'type', 'veth', 'peer', 'name', 'peer0', 'netns', str(proc.pid))
+            run('ip', 'addr', 'add', f'10.123.{i}.1/24', 'dev', iface)
+            run('ip', 'link', 'set', iface, 'up')
+            run('sysctl', '-qw', f'net.ipv4.conf.{iface}.rp_filter=0')
+            enter = peers[iface]
+            run(*enter, 'ip', 'link', 'set', 'lo', 'up')
+            run(*enter, 'ip', 'addr', 'add', f'10.123.{i}.2/24', 'dev', 'peer0')
+            run(*enter, 'ip', 'link', 'set', 'peer0', 'up')
+            run(*enter, 'ip', 'route', 'add', 'default', 'via', f'10.123.{i}.1')
+            if i == 1:
+                run(*enter, 'ip', 'addr', 'add', '10.123.1.3/32', 'dev', 'peer0')
+            if i > 1:
+                run(*enter, 'ip', 'addr', 'add', '198.51.100.9/32', 'dev', 'lo')
+                run('ip', 'rule', 'add', 'fwmark', str(i), 'table', str(100+i))
+                run('ip', 'route', 'add', 'default', 'via', f'10.123.{i}.2', 'table', str(100+i))
+                server = subprocess.Popen(enter + [sys.executable, '-uc', ECHO, iface], stdout=subprocess.PIPE)
+                self.addCleanup(server.stdout.close)
+                self.addCleanup(server.wait)
+                self.addCleanup(server.terminate)
+                self.assertEqual(server.stdout.readline(), b'ready\n')
+        client = subprocess.Popen(peers['wgtest'] + [sys.executable, '-uc', CLIENT], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(client.stdin.close)
+        self.addCleanup(client.stdout.close)
+        self.addCleanup(client.wait)
+        self.addCleanup(client.terminate)
+
+        def ask(op):
+            client.stdin.write(op+'\n')
+            client.stdin.flush()
+            return client.stdout.readline().strip()
+
+        scope = {'sources': {'10.123.1.2/32': 'wgtest', '10.123.1.3/32':'wgtest'}, 'local': ['10.123.1.1','10.123.2.1','10.123.3.1']}
+        def policy(mark):
+            run('nft', '-f', '-', data=RULES.replace('$MARK', str(mark)).replace('$PIN',str(mark << 16)))
+
+        policy(2)
+        self.assertEqual(ask('probe'), 'exit_a exit_a exit_a exit_a')
+        original = {r['destinationPort']: r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.2'}
+        peer_id = next(r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.3')
+        before = reconcile_policy(scope)
+        policy(3)
+        report = reconcile_policy(scope, before)
+        self.assertEqual(report, {'removed':1,'expired':0,'unknown':0,'rules':{'media':1}})
+        self.assertFalse(any(r['source']=='10.123.1.2' and r['destinationPort']==443 for r in snapshot()['rows']))
+        self.assertEqual(ask('probe'), 'exit_b exit_a exit_a exit_a')
+        after = {r['destinationPort']:r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.2'}
+        self.assertIn(443, after)
+        for port in (8443, 8080):
+            self.assertEqual(original[port], after[port])
+        self.assertEqual(reconcile_policy(scope,reconcile_policy(scope))['removed'],0)
+        before = reconcile_policy(scope)
+        policy(2)
+        self.assertEqual(reconcile_policy(scope,before)['removed'],1)
+        self.assertEqual(ask('probe'), 'exit_a exit_a exit_a exit_a')
+        self.assertEqual(peer_id,next(r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.3'))
+
+
+RULES = '''table inet vpnguard
+delete table inet vpnguard
+table inet vpnguard {
+ set clients { type ipv4_addr; elements = { 10.123.1.2 } }
+ chain classify {
+ type filter hook prerouting priority mangle; policy accept;
+ iifname != "wgtest" return
+ ct mark & 0x00ff0000 { 0x00020000, 0x00030000 } meta mark set (ct mark & 0x00ff0000) >> 16 return
+ ip saddr @clients ip daddr 198.51.100.0/24 udp dport 443 counter meta mark set $MARK ct mark set $PIN return comment "media"
+ ip saddr 10.123.1.3 counter meta mark set 2 ct mark set 131072 return comment "other-profile"
+ ip saddr @clients counter meta mark set 2 ct mark set 131072 return comment "fallback"
+ }
+ chain nat {
+ type nat hook postrouting priority srcnat; policy accept;
+ oifname { "exit_a", "exit_b" } masquerade
+ }
+}
+'''
+
+ECHO = """import socket,selectors,sys
+sel=selectors.DefaultSelector()
+for port in (443,8443,8080):
+    udp=port!=8080
+    s=socket.socket(type=socket.SOCK_DGRAM if udp else socket.SOCK_STREAM)
+    s.bind(('198.51.100.9',port))
+    if not udp: s.listen()
+    sel.register(s,1,'udp' if udp else 'accept')
+print('ready')
+while True:
+    for key,_ in sel.select():
+        s=key.fileobj
+        if key.data=='udp':
+            _,peer=s.recvfrom(1024)
+            s.sendto(sys.argv[1].encode(),peer)
+        elif key.data=='accept': sel.register(s.accept()[0],1,'tcp')
+        elif s.recv(16): s.sendall(sys.argv[1].encode())
+        else: sel.unregister(s); s.close()
+"""
+CLIENT = """import socket,sys
+sockets=[]
+for command in sys.stdin:
+    if not sockets:
+        for i,port in enumerate((443,8443,8080,443)):
+            s=socket.socket(type=socket.SOCK_STREAM if port==8080 else socket.SOCK_DGRAM)
+            s.bind((\x2710.123.1.3\x27 if i==3 else \x2710.123.1.2\x27,0))
+            s.settimeout(3)
+            s.connect(('198.51.100.9',port))
+            sockets.append(s)
+    answers=[]
+    for s in sockets: s.send(b'x'); answers.append(s.recv(128).decode())
+    print(' '.join(answers),flush=True)
+"""

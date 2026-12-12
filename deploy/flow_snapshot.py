@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Bounded IPv4 conntrack snapshots and explicitly requested resets."""
 import argparse
+from bisect import bisect_right
+from datetime import datetime
+from functools import lru_cache
 import hashlib
 import ipaddress
 import json
@@ -281,12 +284,321 @@ def profile_revision():
     return None
 
 
+
+
+
+@lru_cache(maxsize=16384)
+def network_contains(prefix, address):
+    return ipaddress.IPv4Address(address) in ipaddress.IPv4Network(prefix, strict=False)
+
+
+class AddressIntervals:
+    def __init__(self, members):
+        ranges = []
+        for member in members:
+            if isinstance(member, str):
+                first = last = ipaddress.IPv4Address(member)
+            elif 'prefix' in member:
+                p = member['prefix']
+                network = ipaddress.IPv4Network((p['addr'], p['len']), strict=False)
+                first, last = network.network_address, network.broadcast_address
+            else:
+                first, last = map(ipaddress.IPv4Address, member['range'])
+            ranges.append((int(first), int(last)))
+        merged = []
+        for first, last in sorted(ranges):
+            if merged and first <= merged[-1][1] + 1:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], last))
+            else:
+                merged.append((first, last))
+        self.starts = [r[0] for r in merged]
+        self.ends = [r[1] for r in merged]
+
+    def contains(self, value):
+        address = int(ipaddress.IPv4Address(value))
+        i = bisect_right(self.starts, address) - 1
+        return i >= 0 and address <= self.ends[i]
+
+
+class InstalledClassifier:
+    fallthrough = object()
+    def __init__(self, objects):
+        self.sets = {}
+        self.intervals = {}
+        self.observed = time.time()
+        self.chains = {}
+        for obj in objects:
+            if 'set' in obj:
+                item = obj['set']
+                self.sets[item['name']] = item.get('elem', [])
+            if 'rule' in obj:
+                rule = obj['rule']
+                self.chains.setdefault(rule['chain'], []).append(rule)
+
+    def contains(self, rhs, value):
+        if isinstance(rhs, str) and rhs.startswith('@'):
+            name = rhs[1:]
+            if name not in self.intervals:
+                self.intervals[name] = AddressIntervals(self.sets[name])
+            return self.intervals[name].contains(value)
+        if isinstance(rhs, dict):
+            if 'prefix' in rhs:
+                p = rhs['prefix']
+                return network_contains(f"{p['addr']}/{p['len']}", value)
+            if 'range' in rhs:
+                low, high = rhs['range']
+                if isinstance(low, str):
+                    low, value, high = map(ipaddress.IPv4Address, (low, value, high))
+                return low <= value <= high
+            rhs = rhs['set']
+        if isinstance(rhs, list):
+            return any(self.contains(v, value) for v in rhs)
+        if not isinstance(rhs, (str, int)):
+            raise ValueError('unsupported nft value')
+        return rhs == value
+
+    def matches(self, condition, row, iface):
+        left = condition['left']
+        if left == {'meta': {'key': 'time'}} and condition['op'] == '<':
+            return self.observed < datetime.fromisoformat(condition['right']).timestamp()
+        if left == {'meta': {'key': 'iifname'}}:
+            value = iface
+        elif left == {'ct': {'key': 'state'}}:
+            value = 'new'
+        elif left == {'ct': {'key': 'direction'}}:
+            value = 'original'
+        elif left == {'&': [{'ct': {'key': 'mark'}}, 0xff0000]}:
+            value = 0  # Lookup for a fresh connection, before any pin exists.
+        elif 'payload' in left:
+            header = left['payload']
+            if header['protocol'] == 'ip':
+                value = row[{'saddr': 'source', 'daddr': 'destination'}[header['field']]]
+            elif header['protocol'] in ('tcp', 'udp') and header['field'] == 'dport':
+                if header['protocol'] != row['protocol']:
+                    return False
+                value = row['destinationPort']
+            else:
+                raise ValueError('unsupported payload')
+        else:
+            raise ValueError('unsupported condition')
+        hit = self.contains(condition['right'], value)
+        return {'==': hit, 'in': hit, '!=': not hit}[condition['op']]
+
+    def decide(self, row, iface):
+        decision = self.evaluate(row, iface, 'classify', 0)
+        return None if decision is self.fallthrough else decision
+
+    def evaluate(self, row, iface, chain, depth):
+        if depth > 3:
+            return None
+        try:
+            for rule in self.chains.get(chain, []):
+                mark = None
+                for expr in rule['expr']:
+                    if 'match' in expr:
+                        if not self.matches(expr['match'], row, iface):
+                            break
+                    elif 'goto' in expr:
+                        return self.evaluate(row, iface, expr['goto']['target'], depth + 1)
+                    elif 'jump' in expr:
+                        verdict = self.evaluate(row, iface, expr['jump']['target'], depth + 1)
+                        if verdict is not self.fallthrough:
+                            return verdict
+                    elif 'drop' in expr:
+                        return (31, rule.get('comment', ''))
+                    elif 'mangle' in expr:
+                        key = expr['mangle']['key']
+                        if key == {'meta': {'key': 'mark'}}:
+                            mark = expr['mangle']['value']
+                        elif key != {'ct': {'key': 'mark'}}:
+                            return None
+                    elif 'return' in expr:
+                        return (mark, rule.get('comment', '')) if type(mark) is int and mark else self.fallthrough
+                    elif 'counter' not in expr:
+                        return None
+        except (KeyError, ValueError, TypeError):
+            return None
+        return self.fallthrough
+
+
+def installed_classifier():
+    raw = subprocess.check_output(['nft', '-n', '-j', 'list', 'table', 'inet', 'vpnguard'], timeout=3)
+    return InstalledClassifier(json.loads(raw)['nftables'])
+
+
+def staged_classifier(script):
+    # Evaluate nft syntax with the host's own nft and kernel, without attaching
+    # prospective chains to the live network namespace.
+    worker = """import subprocess,sys
+subprocess.run(['nft','-f','-'],input=sys.stdin.buffer.read(),check=True,timeout=5)
+subprocess.run(['nft','-s','-j','-n','list','table','inet','vpnguard'],check=True,timeout=5)
+"""
+    raw = subprocess.check_output(['unshare', '--net', sys.executable, '-I', '-c', worker],
+                                  input=script.encode(), timeout=12)
+    return InstalledClassifier(json.loads(raw)['nftables'])
+
+
+class FlowRouteProbe:
+    """Ask the IPv4 FIB for this forwarded tuple, including ingress, ports and fwmark."""
+    def __init__(self, sock):
+        self.sock = sock
+        self.seq = 0
+
+    def path(self, row, iface, mark):
+        self.seq += 1
+        try:
+            index = socket.if_nametoindex(iface)
+            hdr = struct.pack('=BBBBBBBBI', socket.AF_INET, 32, 32, 0, 0, 0, 0, 0, 0)
+            attrs = (attribute(1, socket.inet_aton(row['destination']))
+                     + attribute(2, socket.inet_aton(row['source']))
+                     + attribute(3, struct.pack('=I', index))
+                     + attribute(16, struct.pack('=I', mark))
+                     + attribute(27, bytes([6 if row['protocol'] == 'tcp' else 17]))
+                     + attribute(28, struct.pack('!H', row['sourcePort']))
+                     + attribute(29, struct.pack('!H', row['destinationPort'])))
+            body = hdr + attrs
+            self.sock.sendto(struct.pack('=IHHII', len(body)+16, 26, 1, self.seq, 0) + body, (0, 0))
+            kind, reply = next(netlink_replies(self.sock, time.monotonic()+1, self.seq))
+            if kind == 2:
+                netlink_error(reply)
+            if kind != 24 or len(reply) < 12:
+                return None
+            result = attributes(reply[12:])
+            return [struct.unpack('=I', result[4])[0], result.get(5, b'').hex()]
+        except (OSError, KeyError, ValueError, struct.error):
+            return None
+
+
+def flow_identity(row):
+    return '/'.join(str(row[k]) for k in ('protocol', 'source', 'sourcePort', 'destination',
+                                          'destinationPort', 'zone', 'conntrackId'))
+
+
+def reconcile_policy(request, baseline=None):
+    classifier = installed_classifier()
+    previous = None
+    if baseline is not None:
+        previous = InstalledClassifier([])
+        previous.observed = baseline['observed']
+        previous.chains = baseline['chains']
+        previous.sets = baseline['sets']
+    unresolved = request.get('unresolved') or {}
+    scopes = [(ipaddress.IPv4Network(p), iface) for p, iface in request['sources'].items()]
+    local = set(map(ipaddress.IPv4Address, request['local']))
+    staged = staged_classifier(request["prospective"]) if request.get("prospective") and baseline is None else None
+    records, targets, fence = {}, [], []
+    seen = set()
+    report = {'removed': 0, 'expired': 0, 'unknown': 0, 'rules': {}}
+    with (socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12) as sock,
+          socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0) as fib_sock):
+        fib_sock.bind((0, 0))
+        fib = FlowRouteProbe(fib_sock)
+        sock.bind((0, 0))
+        for body in conntrack_dump(sock, time.monotonic() + 5):
+            row = flow(body)
+            if row is None or row['zone'] or row['conntrackId'] is None:
+                continue
+            src, dst = map(ipaddress.IPv4Address, (row['source'], row['destination']))
+            interfaces = {dev for net, dev in scopes if src in net}
+            if len(interfaces) != 1 or src in local or dst in local:
+                continue
+            attrs = attributes(body[4:])
+            original_reply, _ = ipv4_tuple(attrs[2])
+            if original_reply != dst:  # DNAT includes redirects to local services.
+                continue
+            key = flow_identity(row)
+            if baseline is not None and key in baseline["flows"]:
+                seen.add(key)
+            iface = interfaces.pop()
+            decision = classifier.decide(row, iface)
+            pin = row['mark'] >> 16 & 255
+            if baseline is None:
+                old_path = fib.path(row, iface, pin or decision[0]) if decision else None
+                records[key] = [decision[0] if decision else None, pin, attrs[2].hex(), old_path, decision[1] if decision else None]
+                if staged and decision:
+                    desired = staged.decide(row, iface)
+                    if (desired and desired[0] != decision[0] and pin in (0, decision[0])
+                            and not (decision[1] in unresolved and desired[1] != decision[1])):
+                        # All components below are decoded from typed kernel attributes.
+                        fence.append([str(row[k]) for k in
+                                     ('source', 'destination', 'protocol', 'sourcePort', 'destinationPort', 'conntrackId')])
+                if len(records) > 65536:
+                    raise ValueError('too many tracked flows')
+            else:
+                known = baseline['flows'].get(key)
+                if known is None:
+                    # An old pin proves which classifier this concurrent flow used.
+                    if decision and pin == decision[0]:
+                        continue
+                    prior = previous.decide(row, iface)
+                    if prior and decision and prior[0] == decision[0]:
+                        continue
+                    if not pin or not prior or pin != prior[0]:
+                        report['unknown'] += 1
+                        continue
+                    known = (prior[0], pin, attrs[2].hex(), None, prior[1])
+                old, previous_pin, previous_reply, old_path, old_rule = known
+                if previous_reply != attrs[2].hex():
+                    continue  # NAT already changed or a socket reused this tuple.
+                if not decision or old is None:
+                    report['unknown'] += 1
+                    continue
+                new, rule = decision
+                if old_rule in unresolved and rule != old_rule:
+                    report['unknown'] += 1
+                    continue
+                if new == old:
+                    new_path = fib.path(row, iface, new)
+                    if old_path is None or new_path is None or old_path[0] == new_path[0]:
+                        continue
+                elif pin == new:
+                    continue
+                if pin != previous_pin or (pin and pin != old):
+                    report['unknown'] += 1
+                    continue
+                attrs = attributes(body[4:])
+                targets.append((rule, body[:4] + attribute(0x8001, attrs[1]) + attribute(12, attrs[12])))
+        if baseline is None:
+            return {'flows': records, 'chains': classifier.chains, 'sets': classifier.sets, 'fence': fence, 'observed':classifier.observed}
+        # A conntrack entry can disappear while nft commits. Count it only when
+        # its previously recorded tuple would have chosen a different exit.
+        for key in baseline['flows'].keys() - seen:
+            proto, src, sport, dst, dport, zone, identity = key.split('/')
+            interfaces = {dev for net, dev in scopes if ipaddress.IPv4Address(src) in net}
+            if len(interfaces) != 1:
+                continue
+            row = dict(protocol=proto, source=src, destination=dst, destinationPort=int(dport))
+            decision = classifier.decide(row, interfaces.pop())
+            old = baseline['flows'][key][0]
+            if decision and old and decision[0] != old:
+                report['expired'] += 1
+        deadline = time.monotonic() + 12
+        for seq, (rule, payload) in enumerate(targets, 2):
+            sock.sendto(struct.pack('=IHHII', 16 + len(payload), 0x102, 5, seq, 0) + payload, (0, 0))
+            kind, response = next(netlink_replies(sock, deadline, seq))
+            if kind != 2:
+                raise ValueError('unexpected conntrack acknowledgement')
+            try:
+                netlink_error(response)
+            except FileNotFoundError:
+                report['expired'] += 1
+                continue
+            report['removed'] += 1
+            report['rules'][rule] = report['rules'].get(rule, 0) + 1
+    return report
+
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--match-tcp', nargs=4, metavar=('SRC', 'SPORT', 'DST', 'DPORT'))
     parser.add_argument('--reset-managed', action='store_true')
+    parser.add_argument('--reconcile-policy', action='store_true')
     args = parser.parse_args()
-    if args.reset_managed:
+    if args.reconcile_policy:
+        data = json.load(sys.stdin)
+        print(json.dumps(reconcile_policy(data, data.get('baseline'))))
+    elif args.reset_managed:
         print(json.dumps(reset_managed(json.load(sys.stdin))))
     elif args.match_tcp:
         src, sport, dst, dport = args.match_tcp

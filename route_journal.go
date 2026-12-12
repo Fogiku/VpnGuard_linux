@@ -19,6 +19,7 @@ const routeLastFile = "routes-last.json"
 var errRoutePending = errors.New("предыдущая смена маршрутов ещё ожидает подтверждения или восстановления")
 
 type routeChange struct {
+	FlowScope     *policyFlowRequest `json:"flowScope,omitempty"`
 	PeerOwners    map[string]string  `json:"peerOwners"`
 	ID            string             `json:"id"`
 	Reason        string             `json:"reason"`
@@ -146,6 +147,17 @@ func ensureRouteJournal() (*routeChange, error) {
 	}
 	cfgMu.Unlock()
 	c.PeerOwners = wgMod.peerAddresses()
+	if liveKernel() && before.nft != "" {
+		c.FlowScope, err = policyFlowScope()
+		if err != nil {
+			return nil, err
+		}
+		if c.FlowScope != nil {
+			if err := saveFile("route-flow-policy.py", []byte(flowSnapshotScript)); err != nil {
+				return nil, err
+			}
+		}
+	}
 	c.Before = before
 	if err := persistRouteChange(c); err != nil {
 		return nil, err

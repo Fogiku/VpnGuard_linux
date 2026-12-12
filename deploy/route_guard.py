@@ -187,10 +187,25 @@ def recover(mode, directory, identifier):
                 if mode == 'recover' and not stopped:
                     stopped = True
                     run('systemctl', 'stop', 'vpnguard')
+                flow_error = None
+                baseline = None
+                scope = change.get('flowScope')
+                worker = str(directory / 'route-flow-policy.py')
                 if change['kernelChanged']:
+                    if scope:
+                        try:
+                            baseline = json.loads(run(sys.executable, '-I', worker, '--reconcile-policy', input=json.dumps(scope)))
+                        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as err:
+                            flow_error = err
                     restore_network(change['before'])
+                    if baseline:
+                        try:
+                            run(sys.executable, '-I', worker, '--reconcile-policy',
+                                input=json.dumps(dict(scope, baseline=baseline)))
+                        except (OSError, RuntimeError, subprocess.SubprocessError) as err:
+                            flow_error = err
                 restore_files(directory, change)
-                event(directory, change, 'recovered')
+                event(directory, change, 'recovered_with_unknown_flows' if flow_error else 'recovered')
             elif change['status'] == 'committed':
                 if change['keepLast']:
                     atomic_json(directory / 'routes-last.json', change)

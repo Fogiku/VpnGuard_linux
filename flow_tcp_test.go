@@ -146,6 +146,10 @@ while True:
 	if serverLine() != "ready" {
 		t.Fatal("echo server not ready")
 	}
+	if os.Getenv("VPNGUARD_TEST_POLICY_CUTOVER") == "1" {
+		t.Run("apply_reconcile", func(t *testing.T) { checkRouteCutover(t, client, server) })
+		return
+	}
 	if os.Getenv("VPNGUARD_FLOW_LOAD") == "1" {
 		checkEstablishedFlowsUnderLoad(t, client, apply)
 	}

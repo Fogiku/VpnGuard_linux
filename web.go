@@ -282,7 +282,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	out := map[string]any{"version": Version, "sim": Sim, "routingReady": !routesStarting.Load(), "time": time.Now().Format("15:04:05"), "modules": mods,
 		"hero":          map[string]any{"level": level, "title": title, "text": strings.Join(problems, " · ")},
 		"webSSHEnabled": webSSHEnabled(),
-		"routes":        map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
+		"routes":        map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "flowChanges": info.Flows, "unresolvedDNS": appliedDNS.Load(), "kernelPolicy": observedRules.Load(), "canRollback": info.CanRollback, "pending": pendingRouteView(), "events": routeHistory()},
 		"decisions":     snapshotLog(&decRing)}
 	if page == "clients" {
 		out["lanClients"] = viewLAN(model, zones, now, traffic)

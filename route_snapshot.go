@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -126,6 +127,18 @@ func (s *routeSnapshot) restore() error {
 		return err
 	}
 	var failures []string
+	var flows *policyFlowRequest
+	if liveKernel() && s.nft != "" {
+		// Restoring network access takes precedence if conntrack cannot be read.
+		tables, code := run("nft", "list", "tables")
+		if code == 0 && slices.Contains(strings.Fields(tables), "vpnguard") {
+			var err error
+			flows, err = capturePolicyFlows("", nil)
+			if err != nil {
+				failures = append(failures, err.Error())
+			}
+		}
+	}
 	exec := func(name string, args ...string) {
 		if out, code := run(name, args...); code != 0 {
 			failures = append(failures, fmt.Sprintf("%s %v: %s", name, args, out))
@@ -171,6 +184,16 @@ func (s *routeSnapshot) restore() error {
 		failures = append(failures, "nft: "+out)
 	} else {
 		zapretEpoch.Store(&zapretCounterEpoch{})
+		observedRules.Store(nil)
+		appliedDNS.Store(nil)
+		if flows != nil {
+			report, err := flows.finish()
+			if err != nil {
+				failures = append(failures, err.Error())
+			} else {
+				lastFlowChange = report
+			}
+		}
 	}
 	if len(failures) > 0 {
 		return fmt.Errorf("откат: %s", strings.Join(failures, "; "))
