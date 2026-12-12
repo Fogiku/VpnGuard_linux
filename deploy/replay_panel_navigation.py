@@ -137,6 +137,19 @@ def replay(binary, executable):
                     expect(nav.get_by_role("link")).to_have_count(1)
                     mode.select_option("advanced")
                     expect(nav.get_by_role("link", name="Клиенты и сети")).to_be_visible()
+                    assert page.evaluate("""() => earlierRouteMatches([
+                        {sc:'o', r:{match:'198.51.100.0/24 tcp:440-445'}},
+                        {sc:'p', r:{match:'198.51.100.9 tcp:443'}},
+                        {sc:'p', r:{match:'198.51.100.9 udp:443'}},
+                        {sc:'p', r:{match:'198.51.101.9 tcp:443'}},
+                        {sc:'p', r:{match:'dpi:video'}},
+                        {sc:'p', r:{match:'tcp:443', disabled:true}},
+                        {sc:'p', r:{match:'example.test tcp:443'}},
+                        {sc:'p', r:{preset:'web'}},
+                        {sc:'p', r:{last:true}}
+                    ], [{id:'web', match:'example.test tcp:443'}])""") == [
+                        None, 1, None, None, None, None, None, 7, None
+                    ]
 
                     for name, anchor in [
                         ("Главная", "table"),

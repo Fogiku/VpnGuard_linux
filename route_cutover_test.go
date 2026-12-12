@@ -175,6 +175,48 @@ with tcp(9011) as fresh: print(fresh.recv(100).decode(),flush=True)
 			if !strings.Contains(out, "p1_select") {
 				t.Fatalf("pin=%s failed to repair nft", pin)
 			}
+			if mode.ingress == "wg" {
+				const source = "10.253.0.2"
+				original := rt.Profiles
+				defer func() {
+					rt.Profiles = original
+					delete(rt.Overrides, source)
+					delete(rt.Clients, source)
+				}()
+				preferred := Rule{ID: "voice", Match: "198.51.100.5 udp:9443", Exit: "direct"}
+				rt.Overrides[source] = []Rule{preferred}
+				apply()
+				if lastFlowChange.Rules["ov_"+source+"_voice"] == 0 {
+					t.Fatal("personal override missed active QUIC", lastFlowChange)
+				}
+				io.WriteString(quicInput, "reconnect\n")
+				if got := quicLine(); got != "192.0.2.1" {
+					t.Fatal("personal exit", got)
+				}
+				// Replace the override with an equivalent higher-priority
+				// profile rule. The current HTTP/3 session must survive.
+				delete(rt.Overrides, source)
+				rt.Clients[source] = "p2"
+				second := Profile{ID: "p2", Rules: []Rule{preferred, original[0].Rules[0], original[0].Rules[1]}}
+				rt.Profiles = append(rt.Profiles, second)
+				apply()
+				if lastFlowChange.Removed != 0 {
+					t.Fatal("equivalent profile reset an active session", lastFlowChange)
+				}
+				io.WriteString(quicInput, "probe\n")
+				if got := quicLine(); got != "192.0.2.1" {
+					t.Fatal("inherited exit", got)
+				}
+				second.Rules[0], second.Rules[1] = second.Rules[1], second.Rules[0]
+				apply()
+				if lastFlowChange.Rules["p2_select"] == 0 {
+					t.Fatal("priority change missed active QUIC", lastFlowChange)
+				}
+				io.WriteString(quicInput, "reconnect\n")
+				if got := quicLine(); got != "192.0.3.1" {
+					t.Fatal("changed priority exit", got)
+				}
+			}
 		})
 	}
 }

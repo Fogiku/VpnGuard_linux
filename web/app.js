@@ -1548,11 +1548,47 @@ function networkPreview(rows, enabled) {
     else if (button.isConnected) button.disabled = !checked;
   };
 }
+// Compare only explicit conditions in the displayed order, including personal
+// overrides. A shared DNS address is not proof that two names are equivalent.
+function earlierRouteMatches(list, presets) {
+  const parsed = list.map(({r}) => {
+    if (r.disabled || r.last) return null;
+    const text = r.preset ? presets.find(p => p.id === r.preset)?.match : r.match;
+    const addresses = [], ports = [];
+    for (const token of (text || '').toLowerCase().split(/[\s,]+/).filter(Boolean)) {
+      const port = /^(tcp|udp):(\d+)(?:-(\d+))?$/.exec(token);
+      if (port) {
+        ports.push([port[1], Number(port[2]), Number(port[3] || port[2])]);
+        continue;
+      }
+      const [address, bits = '32'] = token.split('/');
+      const octets = address.split('.').map(Number);
+      if (octets.length === 4 && octets.every(n => Number.isInteger(n) && n >= 0 && n <= 255) && Number(bits) <= 32) {
+        const ip = octets.reduce((n, octet) => n * 256 + octet, 0);
+        const size = 2 ** (32 - Number(bits)), start = Math.floor(ip / size) * size;
+        addresses.push(['ip', start, start + size - 1]);
+      } else if (/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(token)) {
+        addresses.push([token, 0, 0]);
+      } else return null;
+    }
+    return addresses.length || ports.length ? {addresses, ports} : null;
+  });
+  const overlap = (a, b) => !a.length || !b.length || a.some(([kind, low, high]) =>
+    b.some(([other, start, end]) => kind === other && low <= end && high >= start));
+  return parsed.map((rule, index) => {
+    if (rule) for (let i = 0; i < index; i++) {
+      const earlier = parsed[i];
+      if (earlier && overlap(earlier.ports, rule.ports) && overlap(earlier.addresses, rule.addresses)) return i + 1;
+    }
+    return null;
+  });
+}
 function pRoutes() {
   const R = S.routes; if (!R.profiles.some(p => p.id === SELP)) SELP = R.profiles[0].id;
   const { P, c, list } = ruleList(), mine = R.clients.filter(x => x.profile === P.id);
   const defaultExit = featureVisible('meduza') ? 'meduza' : 'direct';
   if (!c) SELC = '';
+  const earlier = earlierRouteMatches(list, R.presets);
   const whys = [...new Set(R.profiles.flatMap(p => R.clients.some(x => x.profile === p.id) ? p.rules.filter(r => r.why).map(r => p.name + ': ' + r.why) : []))];
   if (!R.kernelPolicy) whys.push('Нет подтверждения установки правил в ядре');
   if (Object.keys(R.unresolvedDNS || {}).length) whys.push('Есть домены с неполным ответом DNS. Для неопознанного назначения проверяется следующее правило.');
@@ -1572,6 +1608,7 @@ function pRoutes() {
       installed != null && 'Правил в ядре при проверке: ' + installed,
       devices.length && 'Интерфейс по FIB при смене выхода: ' + devices.join(', '),
       (resets || expired) && 'Сброшено: ' + resets + ' · завершились сами: ' + expired,
+      earlier[k] && 'Условия пересекаются с правилом №' + earlier[k] + '. При совпадении у него выше приоритет',
     ].filter(Boolean).map(esc).join(' · ');
     return `<div class="fnode rule${x.sc === 'o' ? ' ov' : ''}" data-rule="${k}"><div class="row rhead">${fixed ? '' : `<span class="grip" draggable="true" data-drag="rule" data-k="${k}" title="Перетащите, чтобы изменить порядок">⠿</span>`}<span class="num">${k + 1}</span>
       <div class="grow"><div class="n1">${esc(r.title)}</div><div class="n3">${x.sc === 'o' ? 'только ' + esc(c.name) + ' · ' : ''}${r.last ? (x.sc === 'p' && c?.overrides.some(rule => rule.last) ? 'по умолчанию для профиля · у клиента свой выход' : 'правило по умолчанию') : esc(r.preset ? (R.presets.find(p => p.id === r.preset) || {}).match : r.match)}</div></div>
