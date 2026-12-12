@@ -25,9 +25,10 @@ func TestOwnedRulesExcludeVendorAndCustomRules(t *testing.T) {
 type transactionSys struct {
 	mu sync.Mutex
 	Sys
-	fail     string
-	commands []string
-	inputs   []string
+	missingMeduza bool
+	fail          string
+	commands      []string
+	inputs        []string
 }
 
 func (s *transactionSys) Run(d time.Duration, in, name string, args ...string) (string, int) {
@@ -41,12 +42,20 @@ func (s *transactionSys) Run(d time.Duration, in, name string, args ...string) (
 		return "injected failure", 1
 	}
 	switch c {
+	case "ip rule del from all fwmark 0x11 lookup 101 priority 1101":
+		s.missingMeduza = true
+	case "ip rule add fwmark 0x11 lookup 101 priority 1101", "ip -4 rule add priority 1101 from all fwmark 0x11 lookup 101":
+		s.missingMeduza = false
 	case "nft list tables":
 		return "table inet vpnguard\n", 0
 	case "nft list table inet vpnguard":
 		return "table inet vpnguard { chain original {} chain " + wgOwnerChain(wgMod.peerAddresses()) + " {} }\n", 0
 	case "ip -4 -N -o rule show":
-		return "1101: from all fwmark 0x11 lookup 101\n28814: from all fwmark 0x4d555052 lookup 52807\n", 0
+		rules := "1200: from all fwmark 0x14 lookup 254\n28814: from all fwmark 0x4d555052 lookup 52807\n"
+		if !s.missingMeduza {
+			rules = "1101: from all fwmark 0x11 lookup 101\n" + rules
+		}
+		return rules, 0
 	case "ip -4 -N -o route show table all":
 		return "default dev old0 table 101 scope link\n", 0
 	}
@@ -84,6 +93,9 @@ func TestRouteFailureRestoresKernelAndModel(t *testing.T) {
 	commands := strings.Join(s.commands, "\n")
 	if !strings.Contains(commands, "ip -4 rule add priority 1101 from all fwmark 0x11 lookup 101") {
 		t.Fatal("kernel rule not restored")
+	}
+	if strings.Contains(commands, "ip -4 rule del priority 1200") {
+		t.Fatal("rollback interrupted matching direct selector")
 	}
 	if strings.Contains(commands, "route flush table 101") {
 		t.Fatal("unchanged default route was disturbed")
