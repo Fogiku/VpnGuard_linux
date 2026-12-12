@@ -18,7 +18,7 @@ func panelFeatures() map[string]panelFeature {
 	nfq, err := os.Stat("/opt/zapret2/nfq2/nfqws2")
 	zapret := panelFeature{cfgBool("zapret.enabled", true), Sim || err == nil && nfq.Mode().IsRegular() && nfq.Mode().Perm()&0o111 != 0}
 	awg := panelFeature{cfgBool("awg.enabled", true), tool("awg")}
-	return map[string]panelFeature{
+	features := map[string]panelFeature{
 		"zapret": zapret, "strategies": zapret, "ai": zapret,
 		"meduza":        {cfgBool("meduza.enabled", true), tool("meduzavpn")},
 		"awg":           awg,
@@ -28,7 +28,17 @@ func panelFeatures() map[string]panelFeature {
 		"dns":           {cfgBool("dns.enabled", true), true},
 		"flows":         {cfgBool("flows.enabled", false), true},
 		"remote":        {remoteOn(), true}, "remote-api": {remoteOn(), true},
-		"wg": {true, tool("wg")}, "wg-client": {true, tool("wg")},
+		"whitelist-bypass": {cfgBool("modules.telemost", true), true},
+		"wg":               {wgEnabled(), tool("wg")}, "wg-client": {familyEnabled("wg-client"), tool("wg")},
 		"openvpn": {true, tool("openvpn")}, "openconnect": {true, tool("openconnect")}, "sstp": {true, tool("sstpc")},
 	}
+	for _, family := range adapterFamilies {
+		f, ok := features[family.page]
+		if !ok {
+			f.Installed = true
+		}
+		f.Enabled = familyEnabled(family.page)
+		features[family.page] = f
+	}
+	return features
 }

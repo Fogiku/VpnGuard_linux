@@ -41,7 +41,7 @@ func enrollmentInterfaces(zones []IngressZone) ([]gatewayInterface, error) {
 		})
 	}
 	return slices.DeleteFunc(interfaces, func(row gatewayInterface) bool {
-		if row.Name == wgMod.iface() {
+		if row.Name == activeWGInterface() {
 			return true
 		}
 		for _, zone := range zones {
@@ -163,7 +163,7 @@ func saveLANEnrollment(req ingressEnrollment, policy *lanObject, requester strin
 		if err != nil {
 			return err
 		}
-		if _, err := parseIngress(string(encoded), wgMod.iface(), wgMod.subnet()); err != nil {
+		if _, err := parseCurrentIngress(string(encoded)); err != nil {
 			return err
 		}
 		rtMu.Lock()
@@ -231,7 +231,7 @@ func saveLANEnrollment(req ingressEnrollment, policy *lanObject, requester strin
 				if err := markRouteKernelChange(); err != nil {
 					return err
 				}
-				if out, code := S.Run(10*time.Second, ingressGuardRules(nextZones, wgMod.iface()), "nft", "-f", "-"); code != 0 {
+				if out, code := S.Run(10*time.Second, ingressGuardRules(nextZones, activeWGInterface()), "nft", "-f", "-"); code != 0 {
 					return fmt.Errorf("не удалось установить защиту входов: %s", strings.TrimSpace(out))
 				}
 			}

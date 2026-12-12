@@ -27,6 +27,41 @@ func moduleLifecycleControls() []lifecycleControl {
 	return result
 }
 
+// Configurations created before the WG switch keep their existing ingress.
+func wgEnabled() bool { return cfgBool("modules.wg", true) }
+
+func activeWGInterface() string {
+	if wgEnabled() {
+		return wgMod.iface()
+	}
+	return ""
+}
+
+func moduleOperational(m Module) bool {
+	switch m.ID() {
+	case "wg":
+		return wgEnabled()
+	case "awg", "meduza", "zapret":
+		return cfgBool(m.ID()+".enabled", true)
+	case "whitelist-bypass":
+		return cfgBool("modules.telemost", true)
+	}
+	if tunnel, ok := m.(*tunnelExit); ok {
+		return familyEnabled(adapterFamily(tunnel)) && cfgBool("modules."+m.ID(), true)
+	}
+	return olcVisible(m)
+}
+
+func (m *wgServer) lifecycleControls() []lifecycleControl {
+	return []lifecycleControl{{m.ID(), m.Name(), m.ID(), "modules.wg", "", true, false}}
+}
+func (m *wbServer) lifecycleControls() []lifecycleControl {
+	return []lifecycleControl{{m.ID(), m.Name(), m.ID(), "modules.telemost", "", true, false}}
+}
+func (m *tunnelExit) lifecycleControls() []lifecycleControl {
+	return []lifecycleControl{{m.ID(), m.Name(), m.ID(), "modules." + m.ID(), "", true, true}}
+}
+
 func (m *meduza) lifecycleControls() []lifecycleControl {
 	return []lifecycleControl{{m.ID(), m.Name(), m.ID(), "meduza.enabled", "", true, true}}
 }
@@ -40,8 +75,53 @@ func (m *zapret2) lifecycleControls() []lifecycleControl {
 		{"ai", "Локальный ИИ VpnGuard", m.ID(), "", "vpnguard-ollama.service", false, false}}
 }
 
+// Adapter families whose instances are provided by the host. Their profiles remain
+// registered for validation even when measurement and routing are disabled.
+type adapterFamilySpec struct {
+	page, title string
+	fields      []string
+}
+
+var adapterFamilies = []adapterFamilySpec{
+	{"wg-client", "Исходящий WireGuard", []string{"vpn.extraWireGuard", coldWireGuardKey}},
+	{"openvpn", "OpenVPN", []string{"vpn.externalOpenVPN"}},
+	{"openconnect", "OpenConnect", []string{"vpn.externalOpenConnect"}},
+	{"sstp", "SSTP", []string{"vpn.externalSSTP"}},
+	{"external-tun", "Внешние TUN и IPsec", []string{"vpn.externalTUN", "vpn.externalXFRM", "vpn.externalVTI"}},
+}
+
+func adapterFamily(m *tunnelExit) string {
+	switch {
+	case m.olcRTC:
+		return "olc"
+	case m.transport == "awg":
+		return "awg"
+	case m.transport == "openvpn" || m.transport == "openconnect" || m.transport == "sstp":
+		return m.transport
+	case m.externalTUN || m.transport != "":
+		return "external-tun"
+	default:
+		return "wg-client"
+	}
+}
+
+func familyEnabled(page string) bool {
+	switch page {
+	case "awg":
+		return cfgBool("awg.enabled", true)
+	case "olc":
+		return cfgBool("modules.olc", false)
+	default:
+		return cfgBool("modules."+page, true)
+	}
+}
+
 func (m *inet) lifecycleControls() []lifecycleControl {
-	return []lifecycleControl{{"olcrtc", "olcRTC", m.ID(), "modules.olc", "", false, false}}
+	rows := make([]lifecycleControl, 0, len(adapterFamilies)+1)
+	for _, f := range adapterFamilies {
+		rows = append(rows, lifecycleControl{f.page, f.title, m.ID(), "modules." + f.page, "", true, false})
+	}
+	return append(rows, []lifecycleControl{{"olcrtc", "olcRTC", m.ID(), "modules.olc", "", false, false}}...)
 }
 
 func (m *flowModule) lifecycleControls() []lifecycleControl {
@@ -64,7 +144,7 @@ type lifecycleView struct {
 	Available bool   `json:"available"`
 }
 
-func managedAILoaded(unit string) bool {
+func managedUnitLoaded(unit string) bool {
 	out, code := run("systemctl", "show", "--property=LoadState", "--value", unit)
 	return code == 0 && strings.TrimSpace(out) == "loaded"
 }
@@ -103,13 +183,19 @@ func lifecycleOverview() []lifecycleView {
 		if p == nil {
 			continue
 		}
+		if tunnel, ok := p.(*tunnelExit); ok && !familyEnabled(adapterFamily(tunnel)) {
+			continue
+		}
 		enabled := cfgBool(control.key, control.defaultEnabled)
 		if control.id == "dpi" || control.id == "flow-events" {
 			enabled = enabled && cfgBool("flows.enabled", false)
 		}
 		state := p.Status().State
+		if control.module == "inet" && control.id != "inet" {
+			state = "Включён"
+		}
 		if control.id == "ai" {
-			installed := managedAILoaded(control.unit)
+			installed := managedUnitLoaded(control.unit)
 			state = "Управляемая служба не установлена"
 			enabled = installed && active(control.unit)
 			if installed {
@@ -132,7 +218,7 @@ func lifecycleOverview() []lifecycleView {
 		rows = append(rows, lifecycleView{control.id, control.title, enabled, policy[control.id].Disabled, state, control.routed, true})
 	}
 	for _, m := range Mods {
-		if seen[m.ID()] || !olcVisible(m) {
+		if seen[m.ID()] || !moduleOperational(m) {
 			continue
 		}
 		exit := m.Exit()
@@ -165,6 +251,36 @@ func validateLifecycleExclusion(model Routes, id string, controller adaptiveCont
 }
 
 func setModuleLifecycle(id string, enabled bool) error {
+	if id != "wg" {
+		return applyModuleLifecycle(id, enabled)
+	}
+	wgMod.tk.Lock()
+	defer wgMod.tk.Unlock()
+	previous := wgEnabled()
+	err := switchWGServer(enabled)
+	if err != nil && previous != wgEnabled() {
+		if rollback := switchWGServer(previous); rollback != nil {
+			return fmt.Errorf("%w; восстановление WG-Server: %v", err, rollback)
+		}
+	}
+	return err
+}
+
+func switchWGServer(enabled bool) error {
+	if err := applyModuleLifecycle("wg", enabled); err != nil {
+		return err
+	}
+	if enabled {
+		wgMod.tickLocked()
+		if st := wgMod.Status(); !st.Up {
+			return fmt.Errorf("WG-Server: %s (%s)", st.State, st.Why)
+		}
+	}
+	dnsMod.Tick()
+	return applyRoutes("изменилось состояние WG-Server", false)
+}
+
+func applyModuleLifecycle(id string, enabled bool) error {
 	var control lifecycleControl
 	for _, entry := range moduleLifecycleControls() {
 		if id == entry.id {
@@ -236,7 +352,7 @@ func setModuleLifecycle(id string, enabled bool) error {
 		return err
 	}
 	if id == "ai" {
-		if !managedAILoaded(control.unit) {
+		if !managedUnitLoaded(control.unit) {
 			return fmt.Errorf("локальная служба ИИ VpnGuard не установлена")
 		}
 		action := "disable"
@@ -248,7 +364,48 @@ func setModuleLifecycle(id string, enabled bool) error {
 		}
 		return nil
 	}
-	if err := m.Set(control.key, strconv.FormatBool(enabled)); err != nil {
+	if !enabled {
+		for _, candidate := range Mods {
+			if tunnel, ok := candidate.(*tunnelExit); ok && adapterFamily(tunnel) == id && moduleOperational(tunnel) {
+				return fmt.Errorf("сначала отключите выход %s", tunnel.Name())
+			}
+		}
+	}
+	if id == "wg" {
+		if hasRoutePending() {
+			return errRoutePending
+		}
+		return changeWGModule(enabled)
+	} else if strings.HasPrefix(control.key, "modules.") && id != "olcrtc" {
+		if tunnel, ok := m.(*tunnelExit); ok {
+			if !familyEnabled(adapterFamily(tunnel)) {
+				return fmt.Errorf("сначала включите модуль для выхода %s", tunnel.Name())
+			}
+			tunnel.tk.Lock()
+			defer tunnel.tk.Unlock()
+			if !enabled && tunnel.standbyManaged() {
+				unit, err := tunnel.managedStandbyUnit()
+				if err != nil {
+					return err
+				}
+				if err := stopManagedUnit(unit); err != nil {
+					return err
+				}
+				tunnel.standbyActive.Store(false)
+				tunnel.prewarmedAt.Store(0)
+				tunnel.failedProbes.Store(0)
+			}
+			tunnel.setSt(-1, false, "Ожидание проверки", "")
+		}
+		if id == "whitelist-bypass" && !enabled && (active(wbUnit) || managedUnitLoaded(wbUnit)) {
+			if _, err := m.Do("stop", nil); err != nil {
+				return err
+			}
+		}
+		if err := setCfg(control.key, strconv.FormatBool(enabled)); err != nil {
+			return err
+		}
+	} else if err := m.Set(control.key, strconv.FormatBool(enabled)); err != nil {
 		return err
 	}
 	if control.unit != "" && !enabled && active(control.unit) {

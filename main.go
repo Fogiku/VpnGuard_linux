@@ -162,7 +162,7 @@ func main() {
 	if *ingressGuard {
 		zones, err := configuredIngress()
 		if err == nil && len(zones) != 0 && !Sim {
-			if out, code := S.Run(10*time.Second, ingressGuardRules(zones, wgMod.iface()), "nft", "-f", "-"); code != 0 {
+			if out, code := S.Run(10*time.Second, ingressGuardRules(zones, activeWGInterface()), "nft", "-f", "-"); code != 0 {
 				err = fmt.Errorf("ранний guard LAN: %s", strings.TrimSpace(out))
 			}
 		}
@@ -199,7 +199,7 @@ func main() {
 		if err == nil {
 			err = validateDNSBinding(cfg("dns.egress", ""), cfg("dns.upstream", "127.0.0.53:53"))
 		}
-		if err == nil {
+		if err == nil && familyEnabled("wg-client") {
 			_, err = parseColdWireGuard(cfg(coldWireGuardKey, ""), cfg("vpn.extraWireGuard", ""))
 		}
 		if err == nil {
@@ -212,7 +212,7 @@ func main() {
 		if err == nil {
 			_, err = decodeSecureDNS(cfg("dns.secureResolvers", ""))
 		}
-		if err == nil {
+		if err == nil && wgEnabled() {
 			err = validateWGExportDNS(cfg("wg.dns", "1.1.1.1"))
 		}
 		if err != nil {
@@ -223,7 +223,7 @@ func main() {
 		return
 	}
 	var deferWGGuard bool
-	if *imp == "" && !Sim {
+	if *imp == "" && !Sim && wgEnabled() {
 		var err error
 		deferWGGuard, err = prepareWGBootGuard(wgMod.iface(), installWGBootGuard)
 		if err != nil {
@@ -282,7 +282,7 @@ func main() {
 	initTelemetry()
 	initDNS()
 	Log("INFO", "VpnGuard %s запущен (имитация: %v, данные: %s)", Version, Sim, DataDir)
-	if Sim {
+	if Sim && wgEnabled() {
 		seedSim()
 	}
 	routesStarting.Store(true)

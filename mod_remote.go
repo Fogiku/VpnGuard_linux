@@ -401,7 +401,7 @@ func reportChecks() string {
 	}
 	var st strings.Builder
 	for _, m := range Mods {
-		if !olcVisible(m) {
+		if !moduleOperational(m) {
 			continue
 		}
 		s := m.Status()
@@ -437,9 +437,15 @@ func cmdOut(name string, a ...string) string {
 func reportNet() string {
 	var b strings.Builder
 	for _, c := range [][]string{{"ip", "-br", "addr"}, {"ip", "route"}, {"ip", "rule"}, {"ip", "route", "show", "table", "all"},
-		{"wg", "show"}, {"awg", "show"}, {"nft", "list", "ruleset"}, {"ss", "-lntup"}, {"resolvectl", "status"},
+		{"nft", "list", "ruleset"}, {"ss", "-lntup"}, {"resolvectl", "status"},
 		{"sysctl", "net.ipv4.ip_forward", "net.ipv4.conf.all.rp_filter"}} {
 		b.WriteString(cmdOut(c[0], c[1:]...))
+	}
+	if wgEnabled() {
+		b.WriteString(cmdOut("wg", "show", wgMod.iface()))
+	}
+	if familyEnabled("awg") {
+		b.WriteString(cmdOut("awg", "show"))
 	}
 	s, ip := Compile()
 	b.WriteString("# Сценарий nftables, который собирает VpnGuard сейчас:\n" + s + "\n# Команды ip:\n")
@@ -453,37 +459,56 @@ func reportSystem() string {
 	b.WriteString(fmt.Sprintf("VpnGuard %s · имитация: %v · данные: %s · веб: %s\n\n", Version, Sim, DataDir, listenAddr))
 	for _, c := range [][]string{{"uname", "-a"}, {"cat", "/etc/os-release"}, {"uptime"}, {"df", "-h", "/"}, {"free", "-m"}, {"timedatectl"},
 		{"systemctl", "--failed", "--no-pager"},
-		{"systemctl", "status", "--no-pager", "-n", "0", "vpnguard", "meduzavpnd", wgMod.unit(), "vpnguard-nfqws2"},
-		{"meduzavpn", "version"}, {"meduzavpn", "status"},
-		{"journalctl", "-u", "meduzavpnd", "-n", "150", "--no-pager"},
-		{"journalctl", "-u", wgMod.unit(), "-n", "50", "--no-pager"},
-		{"journalctl", "-u", "vpnguard-nfqws2", "-n", "50", "--no-pager"},
+		{"systemctl", "status", "--no-pager", "-n", "0", "vpnguard"},
 		{"journalctl", "-k", "-n", "80", "--no-pager"}} {
 		b.WriteString(cmdOut(c[0], c[1:]...))
+	}
+	for _, service := range []struct{ id, unit, lines string }{
+		{"meduza", "meduzavpnd", "150"}, {"wg", wgMod.unit(), "50"}, {"zapret", "vpnguard-nfqws2", "50"},
+	} {
+		if m := mod(service.id); m != nil && moduleOperational(m) {
+			b.WriteString(cmdOut("systemctl", "status", "--no-pager", "-n", "0", service.unit))
+			b.WriteString(cmdOut("journalctl", "-u", service.unit, "-n", service.lines, "--no-pager"))
+		}
+	}
+	if cfgBool("meduza.enabled", true) {
+		b.WriteString(cmdOut("meduzavpn", "version"))
+		b.WriteString(cmdOut("meduzavpn", "status"))
 	}
 	return section("Система", b.String())
 }
 func reportFiles() string {
 	var b strings.Builder
-	for _, n := range []string{"config.json", "routes.json", "meduza-ping.json"} {
+	files := []string{"config.json", "routes.json"}
+	var paths []string
+	if cfgBool("meduza.enabled", true) {
+		files = append(files, "meduza-ping.json")
+		paths = append(paths, mdzConfPath)
+	}
+	if cfgBool("zapret.enabled", true) {
+		paths = append(paths, "/etc/vpnguard/nfqws2.args")
+	}
+	for _, n := range files {
 		t, err := os.ReadFile(filepath.Join(DataDir, n))
 		if err == nil {
 			fmt.Fprintf(&b, "---- %s\n%s\n\n", n, t)
 		}
 	}
-	// клиенты WG-Server — без ключей
-	var cl []string
-	for _, c := range wgMod.Clients() {
-		cl = append(cl, fmt.Sprintf("%s  %-20s off=%v  на связи=%v  %s", c.IP, c.Name, c.Off, c.On, c.Seen))
+	if wgEnabled() {
+		paths = append(paths, wgMod.confPath())
+		var cl []string
+		for _, c := range wgMod.Clients() {
+			cl = append(cl, fmt.Sprintf("%s  %-20s off=%v  на связи=%v  %s", c.IP, c.Name, c.Off, c.On, c.Seen))
+		}
+		fmt.Fprintf(&b, "---- клиенты WG-Server\n%s\n\n", strings.Join(cl, "\n"))
+		for _, n := range wgMod.backupFiles() {
+			fmt.Fprintf(&b, "резервная копия WG-Server: %s\n", n)
+		}
 	}
-	fmt.Fprintf(&b, "---- клиенты WG-Server\n%s\n\n", strings.Join(cl, "\n"))
-	for _, p := range []string{wgMod.confPath(), mdzConfPath, "/etc/vpnguard/nfqws2.args"} {
+	for _, p := range paths {
 		if t, err := S.ReadFile(p); err == nil {
 			fmt.Fprintf(&b, "---- %s\n%s\n\n", p, t)
 		}
-	}
-	for _, n := range wgMod.backupFiles() {
-		fmt.Fprintf(&b, "резервная копия WG-Server: %s\n", n)
 	}
 	return section("Файлы", b.String())
 }
@@ -526,7 +551,7 @@ func reportLogs(days, minutes, lines int) string {
 func remoteCmds() []string {
 	out := []string{"diagrun"}
 	for _, m := range Mods {
-		if !olcVisible(m) {
+		if !moduleOperational(m) {
 			continue
 		}
 		if m.ID() == "remote" {

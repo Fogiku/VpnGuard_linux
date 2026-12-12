@@ -207,7 +207,9 @@ jobs:
           fi
           bootstrap_binary=$(realpath --relative-to="$PWD" "$RUNNER_TEMP/vpnguard-bootstrap")
           sudo sh deploy/install.sh --binary "$bootstrap_binary" "${flags[@]}" "${modules[@]}"
-          sudo systemctl is-active --quiet vpnguard.service wg-quick@wg_server.service
+          sudo systemctl is-active --quiet vpnguard.service
+          if sudo systemctl is-active --quiet wg-quick@wg_server.service; then exit 1; fi
+          sudo test ! -f /var/lib/vpnguard/wg.json
           test "$(ss -H -ltn 'sport = :8765' | awk '{print $4}')" = 127.0.0.1:8765
           if /usr/local/bin/vpnguard --panel-password >/dev/null 2>&1; then
             exit 1
@@ -230,6 +232,8 @@ jobs:
           with urllib.request.urlopen(req, timeout=5) as response:
               state = json.load(response)['result']
           assert state['setupPending'] and state['setup']['installation']['state'] == 'ready'
+          assert not state['panelFeatures']['wg']['enabled']
+          assert not {'wg', 'meduza', 'awg', 'whitelist-bypass'} & {m['id'] for m in state['modules']}
           assert config['web.token'] not in json.dumps(state)
           PY
       - name: Report gateway startup failures

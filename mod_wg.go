@@ -147,6 +147,9 @@ func (m *wgServer) add(name string) (*WgClient, error) {
 	return nil, errors.New("в подсети не осталось свободных адресов")
 }
 func (m *wgServer) Clients() []WgClient {
+	if !wgEnabled() {
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]WgClient, 0, len(m.d.Clients))
@@ -158,6 +161,9 @@ func (m *wgServer) Clients() []WgClient {
 	return out
 }
 func (m *wgServer) peerAddresses() map[string]string {
+	if !wgEnabled() {
+		return map[string]string{}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	addresses := make(map[string]string, len(m.d.Clients))
@@ -443,6 +449,13 @@ func (m *wgServer) applyConf(text string) (string, error) {
 func (m *wgServer) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	m.tickLocked()
+}
+
+func (m *wgServer) tickLocked() {
+	if !wgEnabled() {
+		return
+	}
 	if err := m.ensure(); err != nil {
 		m.setSt(2, false, "Ошибка загрузки WG-Server", err.Error())
 		return
@@ -654,6 +667,9 @@ func (m *wgServer) Set(k, v string) error {
 	}
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	if !wgEnabled() {
+		return errors.New("WG-Server выключен")
+	}
 	if err := m.ensure(); err != nil {
 		return err
 	}
@@ -745,6 +761,9 @@ func (m *wgServer) Actions() []Action {
 func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	if !wgEnabled() {
+		return "", errors.New("WG-Server выключен")
+	}
 	if err := m.ensure(); err != nil && id != "restore" {
 		return "", err
 	}
@@ -878,6 +897,10 @@ func (m *wgServer) Do(id string, a map[string]string) (string, error) {
 // Export is scoped to the requesting response and never enters a module table.
 func (m *wgServer) exportClient(ip string) (Table, error) {
 	m.tk.Lock()
+	if !wgEnabled() {
+		m.tk.Unlock()
+		return Table{}, errors.New("WG-Server выключен")
+	}
 	c := m.find(ip)
 	if c == nil || c.Priv == "" {
 		m.tk.Unlock()

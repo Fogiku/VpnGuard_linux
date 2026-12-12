@@ -100,6 +100,7 @@ function featureState(id) {
   return '';
 }
 function moduleLink(id, title) {
+  if (S?.panelFeatures?.[id]?.enabled === false) return '';
   const unavailable = featureState(id);
   return unavailable ? `<span class="sub">${esc(title)} · ${unavailable}</span>` : `<a href="#${esc(id)}">${esc(title)}</a>`;
 }
@@ -566,7 +567,7 @@ function pHome() {
   const basic = basicInterface();
   const prov = inet ? `<div class="card row"><span class="dot l${inet.status.level}"></span><b>Провайдер: ${esc(inet.status.state)}</b>${inet.status.kv.map(k => `<span class="sub">${esc(k[0])}: ${esc(k[1])}</span>`).join('')}${inet.status.why ? `<span class="sub">${esc(inet.status.why)}</span>` : ''}${basic ? '' : '<a href="#diag" class="sub" style="margin-left:auto">проверки системы →</a>'}</div>` : '';
   setHtml(hero(S.hero.level, S.hero.title, S.hero.text || `Клиентов на связи: ${on} из ${cl.length} · профилей: ${S.routes.profiles.length}`) + prov +
-    (!basic && S.setupPending ? '<div class="card row"><a href="#setup">Первичная настройка</a><span>Проверьте адрес шлюза, WireGuard и установленные модули.</span></div>' : '') +
+    (!basic && S.setupPending ? '<div class="card row"><a href="#setup">Первичная настройка</a><span>Проверьте адрес шлюза и включённые модули.</span></div>' : '') +
     (basic ? '' : `<div class="grid">${S.modules.filter(m => m.id !== 'inet' && !m.aux && featureVisible(m.id)).map(m => `<div class="tile" onclick="location.hash='${m.page ? m.id : 'routes'}'" tabindex="0"><div class="t"><span class="dot ${m.status.level >= 0 ? 'l' + m.status.level : ''}"></span>${esc(m.name)}</div><div class="s">${esc(m.status.busy ? '⟳ ' + m.status.busy : m.status.state)}</div><div class="d">${esc(m.status.why || (m.metrics.rx != null ? (m.id === 'meduza' ? 'Из туннеля · ' : m.id === 'wg' ? 'К клиентам · ' : '↓ ') + rate(m.metrics.rx) : ['meduza','wg'].includes(m.id) ? 'Нет замера скорости' : ""))}</div></div>`).join('')}</div>`) + `
     <div class="sec">Трафик клиентов</div><div class="card"><p class="sub">${esc(trafficWindowLabel())}</p><table><tr><th>Клиент</th><th>Адрес</th><th>Вход</th><th>Профиль</th><th>Состояние</th><th>От клиента</th><th>К клиенту</th></tr>
     ${cl.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.ip)}</td><td>${esc(c.ingress || 'WireGuard')}</td><td>${esc((S.routes.profiles.find(p => p.id === c.profile) || {}).name)}${c.overrides.length ? ' + свои правила: ' + c.overrides.length : ''}</td><td class="${c.on ? 'c0' : 'c-1'}">${c.off ? 'отключён' : c.on ? 'на связи' : esc(c.seen || (c.observed ? 'наблюдался' : 'ожидается трафик'))}</td><td>${clientTrafficCell(c.rx,c.uploadTotal)}</td><td>${clientTrafficCell(c.tx,c.downloadTotal)}</td></tr>`).join('')}</table></div>
@@ -686,15 +687,15 @@ function zapretTrafficHtml() {
   const outgoing = S.trafficWindow ? S.trafficWindow.rates['zapret.out_bps'] : traffic?.bps;
   const total = value => value ? value.packets.toLocaleString('ru-RU') + ' пак. · ' + value.bytes.toLocaleString('ru-RU') + ' Б' : '—';
   return `<div class="sec">Трафик соединений с маршрутом zapret2</div><div class="card"><p class="sub">${esc(trafficWindowLabel())}</p>
-    <div class="kpi"><div class="sub">Загрузка из интернета к клиентам WireGuard</div><div class="v">${incoming != null ? rate(incoming) : '—'}</div></div>
+    <div class="kpi"><div class="sub">Загрузка из интернета к клиентам шлюза</div><div class="v">${incoming != null ? rate(incoming) : '—'}</div></div>
     <canvas class="chart" data-ch="zapret.in_bps" style="height:80px"></canvas>
-    <p class="sub">Шлюз считает ответы сайтов и передаёт их клиентам по туннелю WireGuard. Эти пакеты проходят мимо nfqws2.</p>
+    <p class="sub">Шлюз считает ответы сайтов и передаёт их клиентам. Эти пакеты проходят мимо nfqws2.</p>
     <div class="kpi"><div class="sub">Отправка со шлюза в интернет</div><div class="v">${outgoing != null ? rate(outgoing) : '—'}</div></div>
     <canvas class="chart" data-ch="zapret.out_bps" style="height:80px"></canvas>
     <p class="sub">График показывает весь исходящий трафик по этому маршруту. Для обработки nfqws2 правила выбирают только начальные пакеты подходящих соединений.</p>
     ${!traffic?.out ? '<p class="sub">Ожидаются свежие данные об отправке.</p>' : outgoing == null ? '<p class="sub">Для расчёта скорости нужен второй замер.</p>' : ''}
     <h4>Суммарно с последнего применения правил</h4>
-    <table class="kv"><tr><td>Загружено клиентами WireGuard</td><td>${total(traffic?.in)}</td></tr><tr><td>Отправлено со шлюза в интернет</td><td>${total(traffic?.out)}</td></tr>
+    <table class="kv"><tr><td>Загружено клиентами шлюза</td><td>${total(traffic?.in)}</td></tr><tr><td>Отправлено со шлюза в интернет</td><td>${total(traffic?.out)}</td></tr>
     <tr><td>Совпало с правилом очереди nfqws2 · TCP</td><td>${total(traffic?.tcp)}</td></tr>
     <tr><td>Совпало с правилом очереди nfqws2 · UDP</td><td>${total(traffic?.udp)}</td></tr></table>
     <p class="sub">Счётчики очереди показывают, сколько пакетов подошло под правило. Число пакетов, фактически изменённых nfqws2, здесь не измеряется.</p></div>`;
@@ -829,6 +830,7 @@ const standbyStates = {hot:'Готов',warm:'Подготовка',cold:'Хол
 const routeEventStates = {committed:'Применено',aborted:'Выполнен откат',recovered:'Восстановлено после сбоя',recovery_failed:'Ошибка восстановления'};
 function exitLabel(id) {
   const name = S.routes.exits?.find(exit => exit.id === id)?.name || id;
+  if (S?.panelFeatures?.[id]?.enabled === false) return '';
   const unavailable = featureState(id);
   return unavailable ? name + ' · ' + unavailable : name;
 }
@@ -1022,21 +1024,21 @@ function pSetup() {
   const metadata = `<div class="card"><table class="kv"><tr><td>Узел</td><td>${esc(setup.hostname)}</td></tr>
     <tr><td>Система</td><td>${installation.ubuntu ? 'Ubuntu ' + esc(installation.ubuntu) + ' LTS · ' + esc(installation.arch) : 'Linux'}</td></tr>
     <tr><td>Версия VpnGuard</td><td>${esc(S.version)}</td></tr><tr><td>Эта панель</td><td><code>${esc(location.origin)}</code></td></tr>
-    <tr><td>Интерфейс WAN</td><td>${esc(setup.wan || '—')}</td></tr><tr><td>WireGuard Server</td><td>${esc(setup.wgInterface)} · ${esc(wg?.status.state || 'ожидается')}</td></tr></table></div>`;
+    <tr><td>Интерфейс WAN</td><td>${esc(setup.wan || '—')}</td></tr>${wg ? `<tr><td>WireGuard Server</td><td>${esc(setup.wgInterface)} · ${esc(wg.status.state)}</td></tr>` : ''}</table></div>`;
   const installer = `<div class="sec">Модули</div><div class="card"><table><tr><th>Компонент</th><th>Состояние</th><th>Настройка</th></tr>
     ${(setup.components || []).map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.detected ? 'Обнаружен' : results[c.bootstrap?.state] || 'Ожидает установки')}
       ${c.bootstrap?.message ? `<div class="sub">${esc(c.bootstrap.message)}</div>` : ''}</td><td><a href="#${esc(c.page)}">Открыть</a></td></tr>`).join('')}</table>
     <div class="row"><a href="#modules">Включить модуль</a><a href="#updates">Проверить компоненты и версии</a></div></div>`;
   if (!setHtml(metadata + `<section id="setup-network">${fieldsHtml(network, 'setup-wan', 'Подключение к провайдеру')}
     <div class="card row"><a href="#gateway">Посмотреть адреса интерфейсов</a><a href="#local-networks">Настроить локальные сети</a></div></section>
-    <section id="setup-wireguard">${fieldsHtml(tunnel, 'setup-wg', 'WireGuard')}
+    ${wg ? `<section id="setup-wireguard">${fieldsHtml(tunnel, 'setup-wg', 'WireGuard')}
     <div class="card"><p>Укажите адрес, доступный устройствам снаружи. Если сервер за маршрутизатором, пробросьте UDP-порт на сервер. Затем добавьте клиента и скачайте профиль.</p>
-      <a href="#wg">Управление клиентами WireGuard</a></div></section>` + installer +
+      <a href="#wg">Управление клиентами WireGuard</a></div></section>` : ''}` + installer +
     `<div class="sec">Проверка шлюза</div><div class="card"><p>Выберите выход и резерв для новых подключений, затем откройте диагностику и проверьте соединение клиента.</p>
     <div class="row"><a href="#routes">Правила маршрутизации</a><a href="#dns">DNS</a><a href="#diag">Диагностика</a>
     ${setup.complete ? '<span role="status">Первичная настройка завершена</span>' : '<button id="setup-complete" type="button">Завершить первичную настройку</button>'}</div></div>`)) return;
   bindModule(network, $('setup-network'), 'setup-wan');
-  bindModule(tunnel, $('setup-wireguard'), 'setup-wg');
+  if (wg) bindModule(tunnel, $('setup-wireguard'), 'setup-wg');
   if ($('setup-complete')) $('setup-complete').onclick = () => post('setup/complete');
 }
 
@@ -1305,7 +1307,9 @@ function pAdaptive() {
     cols:['Основной выход','Рекомендованный выход','Потери ICMP, %','RTT, мс','Время'],
     rows:R.exits.filter(e => e.recommendation).map(e => [e.name,exitLabel(e.recommendation.exit),e.recommendation.lossPct.toFixed(1),
       e.recommendation.rttMs.toFixed(1),displayDate(e.recommendation.sampledAt * 1000)])});
-  const providers = S.recoveryProviders || [];
+  const providers = (S.recoveryProviders || []).map(p => ({
+    ...p, strategies: p.strategies.filter(s => s.scope !== 'route' || M('wg'))
+  })).filter(p => p.strategies.length);
   const adapters = blockHtml({title:'Адаптеры восстановления', empty:'Доступных адаптеров пока нет.',
     cols:['Выход','Прикладные пробы','Фоновый поиск','Стратегии'],
     rows:providers.map(p => [p.name,p.probes || '—',p.search ? 'Поддерживается' : '—',p.strategies.map(s => s.title).join(', ')])});
@@ -1376,7 +1380,10 @@ function pModuleLifecycle() {
   if (!setHtml(content, 'modules' + JSON.stringify(modules))) return;
   $('page').querySelectorAll('[data-lifecycle]').forEach(button => { button.onclick = async () => {
     const enabled = button.dataset.enable === 'true';
-    if (!enabled && !(await ask('Отключить модуль с сохранением его настроек?', 'Отключить'))) return;
+    const prompt = button.dataset.lifecycle === 'wg'
+      ? 'Отключить WG-Server? Соединения через него прервутся. Ключи и настройки клиентов сохранятся.'
+      : 'Отключить модуль с сохранением его настроек?';
+    if (!enabled && !(await ask(prompt, 'Отключить'))) return;
     button.disabled = true;
     await post('modules/lifecycle', {id: button.dataset.lifecycle, enabled});
     if (button.isConnected) button.disabled = false;
@@ -1429,9 +1436,9 @@ function pClients() {
       <a href="#add-ingress">Добавить устройство или сеть</a><button type="button" class="bad" data-reset-managed-flows>Сбросить все потоки клиентов</button></div>
     <div class="row" aria-label="Реестр LAN">${tabs.map(([key,label]) => `<button type="button" data-lan-tab="${key}" aria-pressed="${key === lanTab}" class="${key === lanTab ? 'p' : ''}">${label}</button>`).join('')}</div>
     <div class="card">${rows.length ? `<div class="lan-table"><table><tr><th>Объект</th><th>Тип и вход</th><th>MAC или роутер</th><th>Профиль</th><th>Транзит</th><th>От / к, байт</th><th>Обращения</th><th></th></tr>${localRows}</table></div>` : '<p class="sub">Записей пока нет.</p>'}</div>` +
-    (lanTab === 'devices' ? blockHtml({title:'Клиенты WireGuard', cols:['Клиент','Адрес','Профиль','Состояние'],
+    (lanTab === 'devices' && M('wg') ? blockHtml({title:'Клиенты WireGuard', cols:['Клиент','Адрес','Профиль','Состояние'],
       rows:wireguard.map(c => [c.name,c.ip,profileName(c.profile),c.off ? 'Отключён' : c.on ? 'На связи' : c.seen || '—'])}) : '') +
-    '<div class="card row"><a href="#wg">Управление клиентами WireGuard</a><a href="#routes">Профили и правила</a><a href="#dns">Настройки DNS</a><a href="#flows">Потоки</a><a href="#problem-traffic">Диагностика блокировок</a></div>')) return;
+    '<div class="card row">' + moduleLink('wg','Управление клиентами WireGuard') + '<a href="#routes">Профили и правила</a><a href="#dns">Настройки DNS</a><a href="#flows">Потоки</a><a href="#problem-traffic">Диагностика блокировок</a></div>')) return;
   bindManagedFlowReset();
   document.querySelectorAll('[data-lan-tab]').forEach(button => button.onclick = () => { lanTab = button.dataset.lanTab; render(); });
   document.querySelectorAll('[data-lan-edit]').forEach(button => button.onclick = () => editLANPolicy(rows[Number(button.dataset.lanEdit)]));
@@ -1544,6 +1551,7 @@ function networkPreview(rows, enabled) {
 function pRoutes() {
   const R = S.routes; if (!R.profiles.some(p => p.id === SELP)) SELP = R.profiles[0].id;
   const { P, c, list } = ruleList(), mine = R.clients.filter(x => x.profile === P.id);
+  const defaultExit = featureVisible('meduza') ? 'meduza' : 'direct';
   if (!c) SELC = '';
   const whys = [...new Set(R.profiles.flatMap(p => R.clients.some(x => x.profile === p.id) ? p.rules.filter(r => r.why).map(r => p.name + ': ' + r.why) : []))];
   const lvl = whys.length ? (R.profiles.some(p => p.rules.some(r => r.state === 'bad')) ? 2 : 1) : 0;
@@ -1568,7 +1576,7 @@ function pRoutes() {
     extra.map(r => `<tr><td>${esc(M(r.owner)?.name || r.owner)}</td><td>0x${r.mark.toString(16)}</td><td>${esc(r.table)}</td><td>${r.priority}</td></tr>`).join('') + '</table></div>' : '';
   const key = 'routes' + JSON.stringify([extra, S.routeResourceError, R.profiles, R.clients.map(x => [x.ip, x.name, x.on, x.profile, x.overrides]), R.exits, R.pinFlows, R.revision, R.globalDecision, R.problemTraffic, R.events, SELP, SELC, OPENX, R.canRollback]);
   const done = setHtml(hero(lvl, ['Все маршруты работают', 'Есть предупреждения', 'Часть трафика заблокирована'][lvl], whys.join(' · ') || 'Последнее применение правил: ' + (R.applyInfo || 'ещё не применялись'),
-      `<div class="row"><button type="button" id="global-egress">Глобальная политика</button><button type="button" id="route-io">Импорт и экспорт</button><button type="button" id="btrial">Испытать выход</button><button type="button" id="bnft">Показать правила nftables</button>${R.canRollback ? '<button type="button" id="brb">Откатить последнее изменение</button>' : ''}</div>`) +
+      `<div class="row"><button type="button" id="global-egress">Глобальная политика</button><button type="button" id="route-io">Импорт и экспорт</button>${M('wg') ? '<button type="button" id="btrial">Испытать выход</button>' : ''}<button type="button" id="bnft">Показать правила nftables</button>${R.canRollback ? '<button type="button" id="brb">Откатить последнее изменение</button>' : ''}</div>`) +
     (R.configuration.global ? `<div class="card"><b>Глобальная политика</b> · ${R.configuration.global.order.map(exitName).join(' → ')}<p>Текущий выход · ${exitName(R.globalDecision.exit)} ${esc(R.globalDecision.reason)}</p>
       ${R.problemTraffic ? `<p>HTTPS ${esc(R.problemTraffic.target)} · ${esc(R.problemTraffic.cause)} · резерв ${exitName(R.problemTraffic.reserve)} · ${new Date(R.problemTraffic.observedAt * 1000).toLocaleTimeString()}</p>` : ''}</div>` : '') +
     (S.routeResourceError ? '<div class="card err">' + esc(S.routeResourceError) + '</div>' : '') + assignments +
@@ -1582,7 +1590,7 @@ function pRoutes() {
           <div class="chips">${mine.map(x => `<span class="chip${x.ip === SELC ? ' sel' : ''}" data-selc="${x.ip}" role="button" tabindex="0"><span class="dot ${x.on ? 'l0' : ''}"></span>${esc(x.name)}</span>`).join('') || '<span class="n3">пока никого</span>'}</div></div></div>
         <div class="col"><div class="fglh">Правила</div>${rules}
           <form class="fnode add" id="frule"><div class="row"><div class="field"><label for="nrw">Какой трафик</label><select id="nrw">${R.presets.map(p => `<option value="${p.id}">${esc(p.title)}</option>`).join('')}<option value="">Свой список</option></select></div>
-            <div class="field"><label for="nrx">Куда</label><select id="nrx">${xopts('meduza')}</select></div>
+            <div class="field"><label for="nrx">Куда</label><select id="nrx">${xopts(defaultExit)}</select></div>
             <div class="field"><label for="nrs">Для кого</label><select id="nrs"><option value="p">весь профиль</option>${c ? `<option value="o" selected>только ${esc(c.name)}</option>` : ''}</select></div></div>
             <div class="row" id="nrbox" hidden><div class="field"><label for="nrt">Название</label><input type="text" id="nrt" placeholder="Мои сайты"></div><div class="field grow"><label for="nrm">Домены, адреса, сети и порты через запятую или одно условие nDPI</label><input type="text" id="nrm" placeholder="example.org, udp:27000-27100 или dpi:tls.youtube" style="width:100%"></div></div>
             <div class="row"><button type="submit" class="p">+ Добавить правило</button><span class="err" id="nre"></span></div></form></div>
@@ -1594,7 +1602,7 @@ function pRoutes() {
   const pg = $('page'), q = (s, f) => pg.querySelectorAll(s).forEach(f);
   $('global-egress').onclick = () => editGlobalEgress(R, P.id);
   $('route-io').onclick = () => importExportRoutes(R);
-  $('btrial').onclick = () => {
+  if ($('btrial')) $('btrial').onclick = () => {
     const peers = R.clients.filter(x => !x.off && !x.ingress);
     const exits = R.exits.filter(x => x.up && x.id !== 'block');
     if (!peers.length || !exits.length) { toast('Нужны включённый WG-клиент и доступный выход', true); return; }
@@ -1646,7 +1654,7 @@ function pRoutes() {
   q('[data-mv]', b => { b.onclick = () => { const [k, d] = b.dataset.mv.split(':').map(Number), rt = RT(R), a = at(rt, k), i = list[k].i; a.splice(i + d, 0, a.splice(i, 1)[0]); saveRT(rt, true); }; });
   $('pname').onchange = ev => { const rt = RT(R); rt.profiles.find(p => p.id === P.id).name = ev.target.value.trim(); ev.target.blur(); saveRT(rt); };
   $('bdelp').onclick = async () => { if (!(await ask(`Удалить профиль «${P.name}»? Его клиенты перейдут в первый из оставшихся профилей.`, 'Удалить'))) return; const rt = RT(R); rt.profiles = rt.profiles.filter(p => p.id !== P.id); Object.keys(rt.clients).forEach(ip => { if (rt.clients[ip] === P.id) rt.clients[ip] = rt.profiles[0].id; }); Object.values(rt.lan || {}).forEach(row => { if (row.profile === P.id) row.profile = ''; }); SELP = ''; saveRT(rt); };
-  $('fprof').onsubmit = ev => { ev.preventDefault(); const name = $('npn').value.trim(); if (!name) return toast('Введите название профиля', true); const rt = RT(R), id = uid('p'); rt.profiles.push({ id: id, name: name, rules: [{ id: uid('r'), title: 'Всё остальное', exit: 'meduza', last: true }] }); SELP = id; document.activeElement.blur(); saveRT(rt); };
+  $('fprof').onsubmit = ev => { ev.preventDefault(); const name = $('npn').value.trim(); if (!name) return toast('Введите название профиля', true); const rt = RT(R), id = uid('p'); rt.profiles.push({ id: id, name: name, rules: [{ id: uid('r'), title: 'Всё остальное', exit: defaultExit, last: true }] }); SELP = id; document.activeElement.blur(); saveRT(rt); };
   $('nrw').onchange = () => { $('nrbox').hidden = $('nrw').value !== ''; };
   $('frule').onsubmit = ev => { ev.preventDefault(); const pre = $('nrw').value, rt = RT(R), sc = $('nrs').value;
     const rule = { id: uid('r'), exit: $('nrx').value, preset: pre, title: pre ? R.presets.find(p => p.id === pre).title : ($('nrt').value.trim() || 'Свой список'), match: pre ? '' : $('nrm').value.trim() };
@@ -1760,7 +1768,7 @@ document.addEventListener('pointerup', ev => {
 function qualityWindowLines(page) {
   const names = {direct:'WAN', meduza:'MeduzaVPN', awg:'AWG'};
   const metric = (value, unit) => value == null ? '—' : value.toLocaleString('ru-RU', {maximumFractionDigits:2}) + unit;
-  return (page?.paths || []).map(p => names[p.id] + ' · ' + new Date(p.lastAt * 1000).toISOString() +
+  return (page?.paths || []).filter(p => featureVisible(p.id)).map(p => names[p.id] + ' · ' + new Date(p.lastAt * 1000).toISOString() +
     ' · серий ' + p.rounds + ', без статистики ' + p.incomplete + ', ответов ' + (p.sent ? p.received + '/' + p.sent : '—') +
     ', потери ' + metric(p.lossPct, '%') + ', макс. средний RTT ' + metric(p.maxMeanRttMs, ' мс') +
     ', макс. ΔRTT ' + metric(p.maxJitterMs, ' мс'));

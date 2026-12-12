@@ -37,7 +37,10 @@ func gatewayInventory(zones []IngressZone) ([]gatewayInterface, error) {
 	if err != nil {
 		return nil, fmt.Errorf("чтение сетевых интерфейсов: %w", err)
 	}
-	role := map[string]string{wanIface(): "wan", wgMod.iface(): "wireguard-server"}
+	role := map[string]string{wanIface(): "wan"}
+	if wgEnabled() {
+		role[wgMod.iface()] = "wireguard-server"
+	}
 	for _, zone := range zones {
 		role[zone.Interface] = zone.Role
 		if zone.Shared {

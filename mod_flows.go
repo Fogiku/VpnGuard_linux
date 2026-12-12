@@ -57,7 +57,7 @@ func (m *flowModule) Color() string         { return "#49b8e8" }
 func (m *flowModule) Aux() bool             { return true }
 func (m *flowModule) Period() time.Duration { return 15 * time.Second }
 func (m *flowModule) Fields() []Field {
-	return []Field{{Key: "flows.catalog", Title: "Свой справочник приложений", Type: "textarea", Value: cfg("flows.catalog", ""), Help: "Одна запись на строку: Название | domain:example.org (включая поддомены) или Название | full:host.example.org (точное имя). Свои правила имеют приоритет над встроенным DNS-справочником."}, {Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: "Чтение conntrack IPv4 раз в 15 секунд, до 512 записей. Адреса хранятся только в памяти. Распознавание nDPI включается отдельно."}, {Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: "Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до 512 поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям."}, {Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP на WG-Server и для внешних соединений клиентов LAN независимо от выбранного выхода. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."}}
+	return []Field{{Key: "flows.catalog", Title: "Свой справочник приложений", Type: "textarea", Value: cfg("flows.catalog", ""), Help: "Одна запись на строку: Название | domain:example.org (включая поддомены) или Название | full:host.example.org (точное имя). Свои правила имеют приоритет над встроенным DNS-справочником."}, {Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: "Чтение conntrack IPv4 раз в 15 секунд, до 512 записей. Адреса хранятся только в памяти. Распознавание nDPI включается отдельно."}, {Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: "Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до 512 поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям."}, {Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP для внешних соединений клиентов LAN и активного входящего туннеля независимо от выбранного выхода. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."}}
 }
 func (m *flowModule) Set(k, v string) error {
 	if k == "flows.catalog" {
@@ -85,14 +85,14 @@ func (m *flowModule) Set(k, v string) error {
 // Alternate WG with an on-link LAN client from the previous routed flow snapshot.
 func (m *flowModule) nextLAN() []string {
 	m.lanTurn = !m.lanTurn
-	if m.lanTurn || m.at.IsZero() || time.Since(m.at) > time.Minute {
+	if (wgEnabled() && m.lanTurn) || m.at.IsZero() || time.Since(m.at) > time.Minute {
 		return nil
 	}
 	var sources []string
 	seen := map[string]bool{}
 	for _, row := range m.rows {
 		ip, err := netip.ParseAddr(row.Source)
-		if err != nil || !ip.Is4() || !ip.IsPrivate() || strings.HasPrefix(row.Source, wgMod.subnet()+".") || seen[row.Source] {
+		if err != nil || !ip.Is4() || !ip.IsPrivate() || wgEnabled() && strings.HasPrefix(row.Source, wgMod.subnet()+".") || seen[row.Source] {
 			continue
 		}
 		seen[row.Source] = true
@@ -121,7 +121,7 @@ func (m *flowModule) Tick() {
 	if cfgBool("flows.enabled", false) && cfgBool("flows.dpiEnabled", false) {
 		budget := currentResourceBudget()
 		if finish, ok := beginOptionalWork(budget.DPICapture, budget); ok {
-			sample, summary, matched := sampleDPITable(wgMod.iface(), m.events, m.nextLAN()...)
+			sample, summary, matched := sampleDPITable(activeWGInterface(), m.events, m.nextLAN()...)
 			finish()
 			result = summary
 			result.Description = dpiStatuses[result.Status]

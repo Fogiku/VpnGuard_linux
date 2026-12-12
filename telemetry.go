@@ -137,7 +137,7 @@ func loadHistory(now int64) (*historyStore, []LogLine) {
 			s.add(sample.At, sample.Values)
 		}
 	}
-	if m, ok := mod("meduza").(*meduza); ok {
+	if m, ok := mod("meduza").(*meduza); ok && moduleOperational(m) {
 		m.restoreProbeHistory(archive.MeduzaProbes)
 	}
 	s.savedAt = archive.SavedAt
@@ -215,7 +215,7 @@ func (s *historyStore) flush(now int64) error {
 	s.mu.Lock()
 	archive := historyArchive{Version: 1, SavedAt: now, Samples: append([]historySample(nil), s.samples...)}
 	s.mu.Unlock()
-	if m, ok := mod("meduza").(*meduza); ok {
+	if m, ok := mod("meduza").(*meduza); ok && moduleOperational(m) {
 		m.mu.Lock()
 		archive.MeduzaProbes = append([]meduzaProbeSeries(nil), m.probeHistory...)
 		m.mu.Unlock()
@@ -328,7 +328,7 @@ func initTelemetry() {
 func collectHistory(sampler *zapretHistorySampler) {
 	values := map[string]float64{}
 	for _, m := range Mods {
-		if !olcVisible(m) {
+		if !moduleOperational(m) {
 			continue
 		}
 		values[m.ID()+".level"] = float64(m.Status().Level)

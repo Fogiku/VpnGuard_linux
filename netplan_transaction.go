@@ -322,7 +322,7 @@ func validNetplanRoles(p InterfacePlan) error {
 		if iface == "" {
 			continue
 		}
-		if iface == wgMod.iface() {
+		if iface == activeWGInterface() {
 			return errors.New("изменение интерфейса управляемого WireGuard через Netplan запрещено")
 		}
 		for _, provider := range egressProviders() {

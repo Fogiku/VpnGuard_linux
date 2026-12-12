@@ -21,6 +21,10 @@ func sampleDPITable(iface string, events *flowEventSession, lan ...string) (Tabl
 		t.Empty = "Захват доступен на шлюзе Linux."
 		return t, result, nil
 	}
+	if iface == "" && len(lan) == 0 {
+		result.Source, result.Status, t.Empty = "LAN", "idle", "Ожидание внешнего IPv4-соединения клиента LAN"
+		return t, result, nil
+	}
 	before, beforeErr := events.dpiBoundary()
 	result.Source = "WG · " + iface
 	args := append([]string{"-", iface}, lan...)

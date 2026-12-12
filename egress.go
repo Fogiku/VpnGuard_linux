@@ -55,7 +55,7 @@ func RegisterEgressProvider(p EgressProvider) error {
 func egressProviders() []EgressProvider {
 	providers := make([]EgressProvider, 0, len(Mods)+len(registeredEgress))
 	for _, m := range Mods {
-		if olcVisible(m) {
+		if moduleOperational(m) {
 			providers = append(providers, moduleProvider(m))
 		}
 	}

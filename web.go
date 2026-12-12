@@ -78,7 +78,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	}
 	level, problems := 0, []string{}
 	for _, m := range Mods {
-		if !olcVisible(m) {
+		if !moduleOperational(m) {
 			continue
 		}
 		st := m.Status()
@@ -114,6 +114,27 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 				tables = m.Tables()
 			}
 		}
+		fields = slices.DeleteFunc(fields, func(f Field) bool {
+			if !wgEnabled() && (f.Key == "dns.serveWG" || f.Key == "dns.zapretPublic" || f.Key == "zapret.limitWgMSS") {
+				return true
+			}
+			if f.Key == "modules.olc" {
+				return true
+			}
+			if f.Key == "vpn.probeUrl" {
+				return !familyEnabled("awg") && !familyEnabled("olc") && !cfgBool("meduza.enabled", true) &&
+					!slices.ContainsFunc(adapterFamilies, func(f adapterFamilySpec) bool { return familyEnabled(f.page) })
+			}
+			if f.Key == "vpn.extraAmneziaWG" && !familyEnabled("awg") {
+				return true
+			}
+			for _, family := range adapterFamilies {
+				if slices.Contains(family.fields, f.Key) {
+					return !familyEnabled(family.page)
+				}
+			}
+			return false
+		})
 		metrics := m.Metrics()
 		if !Sim && (m.ID() == "meduza" || m.ID() == "wg") {
 			for _, k := range []string{"rx", "tx"} {
@@ -216,7 +237,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	for _, p := range rt.Profiles {
 		profs = append(profs, map[string]any{"id": p.ID, "name": p.Name, "rules": viewRules(p.Rules, rt.Policy, controller)})
 	}
-	var clients []map[string]any
+	clients := make([]map[string]any, 0)
 	for _, c := range wgMod.Clients() {
 		var tx, rx any = c.Tx, c.Rx
 		if !Sim {
@@ -309,7 +330,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		if page == "setup" {
 			host, _ := os.Hostname()
 			out["setup"] = map[string]any{"complete": complete, "installation": receipt, "hostname": host,
-				"wan": wanIface(), "wgInterface": wgMod.iface(), "components": setupComponents(receipt)}
+				"wan": wanIface(), "wgInterface": activeWGInterface(), "components": setupComponents(receipt)}
 		}
 	}
 	if page == "experience" {
@@ -344,7 +365,10 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	if olcVisible(inboundOlc) {
 		out["olcInstall"] = olcInstallStatus()
 	}
-	out["routeResources"] = resources
+	out["routeResources"] = slices.DeleteFunc(resources, func(r routeResource) bool {
+		m := mod(strings.TrimSuffix(r.Owner, ".raw"))
+		return m != nil && !moduleOperational(m)
+	})
 	if !Sim {
 		out["trafficWindow"] = window
 	}
@@ -588,7 +612,7 @@ func webHandler(addr string) http.Handler {
 	})
 	api("meduzalocations", false, func(map[string]json.RawMessage) (any, error) {
 		m, ok := mod("meduza").(*meduza)
-		if !ok {
+		if !ok || !moduleOperational(m) {
 			return nil, errNoModule
 		}
 		return m.locationAction()
@@ -796,7 +820,7 @@ func webHandler(addr string) http.Handler {
 			defer olcControl.RUnlock()
 		}
 		m := mod(str(b, "module"))
-		if m == nil {
+		if m == nil || !moduleOperational(m) {
 			return nil, errNoModule
 		}
 		args := map[string]string{}
@@ -813,7 +837,7 @@ func webHandler(addr string) http.Handler {
 	})
 	api("set", true, func(b map[string]json.RawMessage) (any, error) {
 		m := mod(str(b, "module"))
-		if m == nil {
+		if m == nil || !moduleOperational(m) {
 			return nil, errNoModule
 		}
 		key := str(b, "key")
@@ -931,7 +955,7 @@ func webHandler(addr string) http.Handler {
 		if err != nil {
 			return nil, err
 		}
-		zones, err := parseIngress(string(data), wgMod.iface(), wgMod.subnet())
+		zones, err := parseCurrentIngress(string(data))
 		if err == nil {
 			err = validateIngressRoles(zones, egressProviders())
 		}
@@ -977,7 +1001,7 @@ func webHandler(addr string) http.Handler {
 		_ = json.Unmarshal(b["on"], &on)
 		sim.SetFault(str(b, "id"), on)
 		for _, m := range Mods {
-			if !olcVisible(m) {
+			if !moduleOperational(m) {
 				continue
 			}
 			go m.Tick()

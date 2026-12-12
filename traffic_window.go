@@ -108,8 +108,11 @@ func kernelBytes() map[string]byteReading {
 	}
 	read(wanIface(), "inet.rx", "inet.tx", false)
 	wg := wgMod.iface()
-	index := read(wg, "wg.tx", "wg.rx", false) // WG dashboard directions are from the clients' perspective.
-	read(wg, "ingress.wg.rx", "ingress.wg.tx", true)
+	index := ""
+	if wgEnabled() {
+		index = read(wg, "wg.tx", "wg.rx", false) // WG dashboard directions are from the clients' perspective.
+		read(wg, "ingress.wg.rx", "ingress.wg.tx", true)
+	}
 	if zones, err := configuredIngress(); err == nil {
 		for _, zone := range zones {
 			key := "ingress." + zone.Interface

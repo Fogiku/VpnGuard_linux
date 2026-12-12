@@ -32,7 +32,14 @@ type Ingress struct {
 }
 
 func configuredIngress() ([]IngressZone, error) {
-	return parseIngress(cfg(ingressConfigKey, ""), wgMod.iface(), wgMod.subnet())
+	return parseCurrentIngress(cfg(ingressConfigKey, ""))
+}
+
+func parseCurrentIngress(raw string) ([]IngressZone, error) {
+	if !wgEnabled() {
+		return parseIngress(raw, "", "")
+	}
+	return parseIngress(raw, wgMod.iface(), wgMod.subnet())
 }
 
 func parseIngress(raw, wgInterface, wgSubnet string) ([]IngressZone, error) {
@@ -109,7 +116,10 @@ func ingressZoneFor(zones []IngressZone, raw string) string {
 }
 
 func ingressDefinitions(zones []IngressZone) []Ingress {
-	rows := []Ingress{{ID: "wg", Kind: "wireguard-server", Interface: wgMod.iface(), Sources: []string{wgMod.subnet() + ".0/24"}}}
+	var rows []Ingress
+	if wgEnabled() {
+		rows = []Ingress{{ID: "wg", Kind: "wireguard-server", Interface: wgMod.iface(), Sources: []string{wgMod.subnet() + ".0/24"}}}
+	}
 	for _, zone := range zones {
 		rows = append(rows, Ingress{ID: zone.Interface, Kind: zone.Role, Interface: zone.Interface, Sources: zone.Sources,
 			Shared: zone.Shared, Managed: zone.Managed, Up: ingressServiceUp(zone)})
@@ -129,7 +139,12 @@ const ingressUploadSet, ingressDownloadSet = "observed_lan_upload", "observed_la
 
 func ingressAccountingRules(zones []IngressZone, wgInterface string) string {
 	dedicated := make([]IngressZone, 0, len(zones))
-	names := []string{fmt.Sprintf("%q", wgInterface)}
+	entries := zones
+	var names []string
+	if wgInterface != "" {
+		names = append(names, fmt.Sprintf("%q", wgInterface))
+		entries = append([]IngressZone{{Interface: wgInterface}}, zones...)
+	}
 	for _, zone := range zones {
 		if !zone.Shared {
 			dedicated = append(dedicated, zone)
@@ -144,12 +159,16 @@ func ingressAccountingRules(zones []IngressZone, wgInterface string) string {
 		}
 	}
 	b.WriteString("  chain ingress_usage {\n    type filter hook forward priority 20; policy accept;\n")
-	for _, entry := range append([]IngressZone{{Interface: wgInterface}}, zones...) {
+	for _, entry := range entries {
 		if entry.Shared {
-			fmt.Fprintf(&b, "    %s oifname != %s ct direction original counter update @%s { ip saddr counter } comment %q\n",
-				ingressSource(entry), managed, ingressUploadSet, "upload."+entry.Interface)
-			fmt.Fprintf(&b, "    oifname %q ip daddr %s iifname != %s ct direction reply counter update @%s { ip daddr counter } comment %q\n",
-				entry.Interface, ingressAddresses(entry), managed, ingressDownloadSet, "download."+entry.Interface)
+			in, out := "", ""
+			if len(names) != 0 {
+				in, out = " iifname != "+managed, " oifname != "+managed
+			}
+			fmt.Fprintf(&b, "    %s%s ct direction original counter update @%s { ip saddr counter } comment %q\n",
+				ingressSource(entry), out, ingressUploadSet, "upload."+entry.Interface)
+			fmt.Fprintf(&b, "    oifname %q ip daddr %s%s ct direction reply counter update @%s { ip daddr counter } comment %q\n",
+				entry.Interface, ingressAddresses(entry), in, ingressDownloadSet, "download."+entry.Interface)
 			continue
 		}
 		fmt.Fprintf(&b, "    meta nfproto ipv4 iifname %q oifname != %s counter comment %q\n", entry.Interface, managed, "upload."+entry.Interface)
@@ -205,7 +224,10 @@ func ingressGuardRules(zones []IngressZone, wgInterface string) string {
 	}
 	fmt.Fprintf(&b, "add chain inet %s outbound\n", table)
 	managed := ingressInterfaces(zones)
-	clientIfaces := strings.Replace(managed, "{ ", fmt.Sprintf("{ %q, ", wgInterface), 1)
+	clientIfaces := managed
+	if wgInterface != "" {
+		clientIfaces = strings.Replace(managed, "{ ", fmt.Sprintf("{ %q, ", wgInterface), 1)
+	}
 	for _, zone := range zones {
 		if zone.Shared {
 			fmt.Fprintf(&b, "add rule inet %s forward iifname %q iifname @ready oifname %s meta nfproto ipv4 ct direction reply ct status snat ct state { established, related } return\n",
@@ -213,7 +235,9 @@ func ingressGuardRules(zones []IngressZone, wgInterface string) string {
 		}
 	}
 	fmt.Fprintf(&b, "add rule inet %s forward iifname %s goto outbound\n", table, managed)
-	fmt.Fprintf(&b, "add rule inet %s forward iifname %q meta nfproto ipv4 meta mark != 0 return\n", table, wgInterface)
+	if wgInterface != "" {
+		fmt.Fprintf(&b, "add rule inet %s forward iifname %q meta nfproto ipv4 meta mark != 0 return\n", table, wgInterface)
+	}
 	fmt.Fprintf(&b, "add rule inet %s forward oifname %s meta nfproto ipv4 ct direction reply ct state { established, related } return\n", table, clientIfaces)
 	fmt.Fprintf(&b, "add rule inet %s forward counter drop\n", table)
 	for _, zone := range zones {

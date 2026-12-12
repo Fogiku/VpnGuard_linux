@@ -106,7 +106,7 @@ func verifyColdWireGuard(conf string) error {
 }
 
 func (m *tunnelExit) standbyManaged() bool {
-	return m.transport == "" && !m.olcRTC && !m.externalTUN && coldWireGuardAllowed(m.iface)
+	return moduleOperational(m) && m.transport == "" && !m.olcRTC && !m.externalTUN && coldWireGuardAllowed(m.iface)
 }
 
 func (m *tunnelExit) Standby() egressStandby {
@@ -306,7 +306,7 @@ func standbyCandidates(model Routes, providers map[string]EgressProvider) []Egre
 }
 
 func wakeStandby() {
-	if routesStarting.Load() || cfg(coldWireGuardKey, "") == "" || !applyMu.TryLock() {
+	if routesStarting.Load() || !familyEnabled("wg-client") || cfg(coldWireGuardKey, "") == "" || !applyMu.TryLock() {
 		return
 	}
 	defer applyMu.Unlock()

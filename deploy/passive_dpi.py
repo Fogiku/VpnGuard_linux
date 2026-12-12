@@ -1,4 +1,4 @@
-"""Sample IPv4 TCP/UDP on one WG interface. PCAP and nDPI CSV are anonymous RAM files."""
+"""Sample IPv4 TCP/UDP on a LAN or WireGuard interface. PCAP and nDPI CSV are anonymous RAM files."""
 import csv
 import ctypes
 import io
@@ -86,7 +86,7 @@ def sample(iface, lan=None, exclusions=()):
                               stderr=subprocess.DEVNULL, preexec_fn=limits, timeout=3)
     if b'extcap {version=4.2.0}' not in revision.stdout.splitlines():
         return {'error': 'version'}
-    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', iface):
+    if (lan is None or iface) and not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', iface):
         return {'error': 'interface'}
     accept = None
     if lan is None:

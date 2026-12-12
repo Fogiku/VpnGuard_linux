@@ -55,8 +55,19 @@ func setupComponents(receipt bootstrapReceipt) []setupComponent {
 		{"openvpn", "OpenVPN", "add-egress", "openvpn"},
 		{"ollama", "Ollama", "ai", "ollama"},
 	}
+	features := panelFeatures()
 	items := make([]setupComponent, 0, len(specs))
 	for _, spec := range specs {
+		page := spec.page
+		switch spec.id {
+		case "ipsec":
+			page = "external-tun"
+		case "openvpn":
+			page = "openvpn"
+		}
+		if feature, ok := features[page]; ok && !feature.Enabled {
+			continue
+		}
 		_, err := exec.LookPath(spec.binary)
 		detected := err == nil
 		if !detected && spec.id == "ollama" {

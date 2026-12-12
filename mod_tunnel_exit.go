@@ -68,7 +68,7 @@ func (m *tunnelExit) Name() string {
 func (m *tunnelExit) Color() string { return "#68a8d6" }
 func (m *tunnelExit) Exit() *Exit   { return &Exit{Iface: m.iface, AutoRoutes: true, TCPOnly: m.olcRTC} }
 func (m *tunnelExit) Ready() bool {
-	return m.eligible(m.Status().Up)
+	return moduleOperational(m) && m.eligible(m.Status().Up)
 }
 
 func (m *tunnelExit) eligible(up bool) bool {
@@ -77,6 +77,9 @@ func (m *tunnelExit) eligible(up bool) bool {
 func (m *tunnelExit) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	if !moduleOperational(m) {
+		return
+	}
 	if m.interfaceConflict() {
 		m.failedProbes.Store(0)
 		m.setSt(2, false, "Конфликт интерфейса", "Интерфейс уже используется основным модулем шлюза")

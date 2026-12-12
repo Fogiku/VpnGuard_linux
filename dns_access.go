@@ -104,8 +104,11 @@ func readDNSClientSettings(overrides map[string]string) (dnsClientSettings, erro
 			return dnsClientSettings{}, fmt.Errorf("%s: нужно true или false", key)
 		}
 	}
-	s := dnsClientSettings{Enabled: get("dns.enabled", "true") == "true", Upstream: get("dns.upstream", "127.0.0.53:53"), WG: get("dns.serveWG", "false") == "true", WGInterface: get("wg.iface", "wg_server"), LANAddress: strings.TrimSpace(get("dns.lanAddress", ""))}
-	s.WGAddress = get("wg.subnet", "10.253.0") + ".1"
+	s := dnsClientSettings{Enabled: get("dns.enabled", "true") == "true", Upstream: get("dns.upstream", "127.0.0.53:53"), WG: get("modules.wg", "true") == "true" && get("dns.serveWG", "false") == "true", LANAddress: strings.TrimSpace(get("dns.lanAddress", ""))}
+	if get("modules.wg", "true") == "true" {
+		s.WGInterface = get("wg.iface", "wg_server")
+		s.WGAddress = get("wg.subnet", "10.253.0") + ".1"
+	}
 	if !validDNSUpstream(s.Upstream) {
 		return s, fmt.Errorf("DNS: неверный upstream или петля к локальному прокси")
 	}
@@ -272,7 +275,11 @@ func (m *dnsModule) clientStatus() map[string]any {
 			}
 		}
 	}
-	return map[string]any{"enabled": settings.Enabled, "ready": ready, "error": message, "listeners": listeners, "simulated": Sim, "wgProfileDNS": cfg("wg.dns", "1.1.1.1"), "ipv6": "AAAA REFUSED; listeners IPv4 only"}
+	status := map[string]any{"enabled": settings.Enabled, "ready": ready, "error": message, "listeners": listeners, "simulated": Sim, "ipv6": "AAAA REFUSED; listeners IPv4 only"}
+	if wgEnabled() {
+		status["wgProfileDNS"] = cfg("wg.dns", "1.1.1.1")
+	}
+	return status
 }
 
 func validateWGExportDNS(value string) error {

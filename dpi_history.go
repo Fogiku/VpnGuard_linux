@@ -58,7 +58,7 @@ type dpiSampleResult struct {
 
 // Only these fixed status descriptions and numeric aggregates leave the gateway.
 var dpiStatuses = map[string]string{
-	"simulation": "Имитация", "worker": "Сборщик недоступен", "missing": "ndpiReader отсутствует",
+	"idle": "Ожидание внешнего IPv4-соединения клиента LAN", "simulation": "Имитация", "worker": "Сборщик недоступен", "missing": "ndpiReader отсутствует",
 	"version": "Несовместимая версия nDPI", "permission": "Недостаточно прав", "interface": "Ошибка доступа к интерфейсу или памяти",
 	"drops": "Потеря пакетов при захвате", "format": "Ошибка формата выборки", "reader": "Ошибка nDPI",
 	"empty": "Нет пакетов IPv4 TCP/UDP", "sample": "Обработано",

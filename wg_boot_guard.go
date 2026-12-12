@@ -67,6 +67,9 @@ func prepareWGBootGuard(iface string, install func(string) error) (deferred bool
 	} else if !os.IsNotExist(err) {
 		return false, err
 	}
+	if !wgEnabled() {
+		return false, nil
+	}
 	if wgGuardInterface != iface {
 		err = install(iface)
 	} else {

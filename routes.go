@@ -97,6 +97,9 @@ var presets = map[string][2]string{
 }
 
 func defaultRoutes() Routes {
+	if cfgBool("net.defaultLANProfile", false) {
+		return Routes{Profiles: []Profile{{ID: "p1", Name: "LAN", Rules: []Rule{{ID: "r1", Title: "YouTube и Discord", Preset: "yt", Exit: "zapret"}, {ID: "r2", Title: "Всё остальное", Exit: "direct", Last: true}}}}, Clients: map[string]string{}, Overrides: map[string][]Rule{}, Policy: map[string]ExitPolicy{"zapret": {IfDown: "direct"}}}
+	}
 	return Routes{Profiles: []Profile{{ID: "p1", Name: "Обычный", Rules: []Rule{
 		{ID: "r1", Title: "YouTube и Discord", Preset: "yt", Exit: "zapret"},
 		{ID: "r2", Title: "Всё остальное", Exit: "meduza", Last: true}}}},
@@ -151,6 +154,12 @@ type egressSnapshot map[string]egressStatus
 
 func (s egressSnapshot) lookup(id string) (egressStatus, bool) {
 	status, ok := s[id]
+	if !ok {
+		// A disabled primary can still have an explicit fallback in saved rules.
+		if m := mod(id); m != nil && !moduleOperational(m) && m.Exit() != nil {
+			return egressStatus{name: m.Name()}, true
+		}
+	}
 	return status, ok
 }
 
@@ -400,9 +409,12 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	byOwner := map[string]routeResource{}
 	pinFlows := cfgBool("net.pinFlows", false)
 	for _, r := range reg.active {
+		if m := mod(strings.TrimSuffix(r.Owner, ".raw")); m != nil && !moduleOperational(m) {
+			continue
+		}
 		byOwner[r.Owner] = r
 	}
-	wg, wan, sub := wgMod.iface(), wanIface(), wgMod.subnet()
+	wg, wan, sub := activeWGInterface(), wanIface(), wgMod.subnet()
 	zones, err := configuredIngress()
 	if err != nil || len(zones) != 0 && validateIngressRoles(zones, egressProviders()) != nil {
 		return compiledRoutes{nft: "error_invalid_ingress\n"}
@@ -759,10 +771,15 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 		flowRestore = "    ct mark & 0x00ff0000 { " + strings.Join(marks, ", ") + " } meta mark set (ct mark & 0x00ff0000) >> 16 return\n"
 	}
-	if len(zones) == 0 {
+	if wg == "" && len(zones) == 0 {
+		// No admitted client interface.
+	} else if len(zones) == 0 {
 		fmt.Fprintf(&b, "\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname != \"%s\" return\n%s%s%s\n  }\n", wg, localBypass, flowRestore, strings.Join(lines, "\n"))
 	} else {
-		fmt.Fprintf(&b, "\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname %q goto client_policy\n", wg)
+		b.WriteString("\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n")
+		if wg != "" {
+			fmt.Fprintf(&b, "    iifname %q goto client_policy\n", wg)
+		}
 		for _, zone := range zones {
 			if zone.Shared {
 				fmt.Fprintf(&b, "    %s ct direction original meta mark set 0 goto client_policy\n", ingressSource(zone))
@@ -794,18 +811,24 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	if len(lanPorts) != 0 {
 		fmt.Fprintf(&b, "    iifname { %s } jump lan_admission\n", strings.Join(lanPorts, ", "))
 	}
-	fmt.Fprintf(&b, "    iifname %q meta nfproto ipv6 counter drop\n", wg)
-	fmt.Fprintf(&b, "    oifname %q meta nfproto ipv6 counter drop\n", wg)
+	if wg != "" {
+		fmt.Fprintf(&b, "    iifname %q meta nfproto ipv6 counter drop\n", wg)
+		fmt.Fprintf(&b, "    oifname %q meta nfproto ipv6 counter drop\n", wg)
+	}
 	ingress := fmt.Sprintf("%q", wg)
 	if len(zones) != 0 {
 		ingress = strings.Replace(ingressInterfaces(zones), "{ ", "{ "+ingress+", ", 1)
 	}
+	if wg == "" {
+		ingress = ingressInterfaces(zones)
+	}
+	hasIngress := wg != "" || len(zones) > 0
 	for _, name := range appNames {
-		if target, err := model.Applications[name].target(); err == nil && target.policy.Country != "" {
+		if target, err := model.Applications[name].target(); err == nil && hasIngress && target.policy.Country != "" {
 			fmt.Fprintf(&b, "    iifname %s ip daddr %s tcp dport %d jump app_geo_%s\n", ingress, target.addr.Addr(), target.addr.Port(), target.policy.Country)
 		}
 	}
-	if z, ok := byOwner["zapret"]; ok && cfgBool("zapret.limitWgMSS", false) && pinFlows {
+	if z, ok := byOwner["zapret"]; ok && wg != "" && cfgBool("zapret.limitWgMSS", false) && pinFlows {
 		for _, direction := range []struct{ iface, port string }{{"iifname", "dport"}, {"oifname", "sport"}} {
 			fmt.Fprintf(&b, "    %s %q ct mark & 0x00ff0000 == 0x%x tcp %s 443 tcp flags & syn == syn tcp option maxseg size > 1200 counter tcp option maxseg size set 1200\n", direction.iface, wg, z.Mark<<16, direction.port)
 		}
@@ -814,7 +837,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		fmt.Fprintf(&b, "    meta mark 0x14 ip daddr { %s } return comment \"local management bypass\"\n", strings.Join(localNetworks, ", "))
 	}
 	fmt.Fprintf(&b, "    meta mark 0x%x counter drop\n", byOwner["block"].Mark)
-	if model.Global.strictGeo() {
+	if hasIngress && model.Global.strictGeo() {
 		fmt.Fprintf(&b, "    iifname %s ct direction original jump geo_gate\n", ingress)
 	}
 	if lanGeo != "" {
@@ -823,7 +846,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	// A missing private-table route can fall through to main before the next health check.
 	for _, exit := range exits {
 		r, e := exit.resource, exit.config
-		if r.Table == "" || r.Table == "main" {
+		if !hasIngress || r.Table == "" || r.Table == "main" {
 			continue
 		}
 		if e == nil || e.Iface == "" {
@@ -869,17 +892,20 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		mark := byOwner["zapret"].Mark
 		q := fmt.Sprintf("meta mark 0x%x oifname \"%s\"", mark, wan)
 		incoming := ""
-		if pinFlows {
-			incoming = fmt.Sprintf("    iifname %q oifname %q ct direction reply ct mark & 0x00ff0000 == 0x%x counter comment \"zapret.in\"\n", wan, wg, mark<<16)
+		if pinFlows && hasIngress {
+			incoming = fmt.Sprintf("    iifname %q oifname %s ct direction reply ct mark & 0x00ff0000 == 0x%x counter comment \"zapret.in\"\n", wan, ingress, mark<<16)
 		}
 		b.WriteString(zapretCounterChain(q, incoming))
 	}
-	if cfgBool("dns.enabled", true) && cfgBool("dns.serveWG", false) && cfgBool("dns.zapretPublic", false) {
+	if wg != "" && cfgBool("zapret.enabled", true) && cfgBool("dns.enabled", true) && cfgBool("dns.serveWG", false) && cfgBool("dns.zapretPublic", false) {
 		fmt.Fprintf(&b, "  chain wg_public_dns {\n    type nat hook prerouting priority dstnat; policy accept;\n")
 		fmt.Fprintf(&b, "    iifname %q ip saddr %s.0/24 meta mark 0x%x ip daddr { 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment \"wg.zapret.dns\"\n  }\n", wg, sub, byOwner["zapret"].Mark)
 	}
 	b.WriteString(ingressAccountingRules(zones, wg))
-	fmt.Fprintf(&b, "  chain nat {\n    type nat hook postrouting priority srcnat; policy accept;\n    ip saddr %s.0/24 oifname != \"%s\" masquerade\n", sub, wg)
+	b.WriteString("  chain nat {\n    type nat hook postrouting priority srcnat; policy accept;\n")
+	if wg != "" {
+		fmt.Fprintf(&b, "    ip saddr %s.0/24 oifname != %q masquerade\n", sub, wg)
+	}
 	for _, zone := range zones {
 		if len(localNetworks) != 0 {
 			fmt.Fprintf(&b, "    %s ip daddr { %s } return\n", ingressSource(zone), strings.Join(localNetworks, ", "))
@@ -914,7 +940,9 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 	}
 	// nfqws2 raw packets must bypass tunnel-wide default routing too.
-	plan.afterNFT = append(plan.afterNFT, []string{"rule", "del", "from", "all", "fwmark", "0x40000000/0x40000000", "lookup", "main", "priority", "1201"}, []string{"rule", "add", "fwmark", "0x40000000/0x40000000", "lookup", "main", "priority", "1201"})
+	if cfgBool("zapret.enabled", true) {
+		plan.afterNFT = append(plan.afterNFT, []string{"rule", "del", "from", "all", "fwmark", "0x40000000/0x40000000", "lookup", "main", "priority", "1201"}, []string{"rule", "add", "fwmark", "0x40000000/0x40000000", "lookup", "main", "priority", "1201"})
+	}
 	script := b.String()
 	// The empty chain travels with the atomic table replacement and with rollback snapshots.
 	encoded, _ := json.Marshal([]any{script, plan.beforeNFT, plan.afterNFT})

@@ -25,9 +25,9 @@ from urllib.request import build_opener, ProxyHandler, Request, urlopen
 
 DEPLOY = Path(__file__).resolve().parent
 RELEASES = "https://raw.githubusercontent.com/Fogiku/VpnGuard_linux/"
-CORE = ("wireguard-tools", "nftables", "iproute2", "iputils-ping", "ca-certificates",
+CORE = ("nftables", "iproute2", "iputils-ping", "ca-certificates",
         "curl", "python3", "procps", "util-linux", "conntrack")
-MODULES = ("amneziawg", "meduza", "zapret2", "olcrtc", "tun2socks", "telemost", "ndpi", "ipsec", "openvpn", "ollama")
+MODULES = ("wireguard", "amneziawg", "meduza", "zapret2", "olcrtc", "tun2socks", "telemost", "ndpi", "ipsec", "openvpn", "ollama")
 ARTIFACT_MODULES = {"amneziawg", "meduza", "zapret2", "tun2socks", "telemost"}
 PACKAGE_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 SYSTEMD = ("vpnguard.service", "vpnguard-nfqws2.service", "vpnguard-ingress-guard.service",
@@ -250,8 +250,11 @@ def install_zapret(source, destination=Path("/opt/zapret2")):
 
 
 def panel_action(token, module, action, arguments=None, timeout=600):
-    payload = json.dumps({"module": module, "action": action, "args": arguments or {}}).encode()
-    request = Request(PANEL + "/api/do", data=payload,
+    return panel_post(token, "/api/do", {"module": module, "action": action, "args": arguments or {}}, timeout)
+
+
+def panel_post(token, path, body, timeout=60):
+    request = Request(PANEL + path, data=json.dumps(body).encode(),
                       headers={"X-VG": "1", "X-VG-Token": token, "Content-Type": "application/json"})
     try:
         response = OPEN.open(request, timeout=timeout)
@@ -265,6 +268,9 @@ def panel_action(token, module, action, arguments=None, timeout=600):
 
 
 def install_module(module, artifact, args, token):
+    if module == "wireguard":
+        apt("wireguard-tools")
+        return "WireGuard установлен. Включите WG-Server в разделе Модули."
     if module == "amneziawg":
         if not (shutil.which("awg") and shutil.which("awg-quick")):
             apt(str(artifact) if artifact else "amneziawg-tools")
@@ -330,13 +336,15 @@ def check_panel(token, version, wait=100):
             continue
         if state.get("version") != version:
             raise ValueError("На порту панели работает другой выпуск")
-        if state.get("routingReady") and any(m["id"] == "wg" and m["status"]["up"] for m in state["modules"]):
+        wg_enabled = state.get("panelFeatures", {}).get("wg", {}).get("enabled", True)
+        wg_ready = not wg_enabled or any(m["id"] == "wg" and m["status"]["up"] for m in state["modules"])
+        if state.get("routingReady") and wg_ready:
             applied = command("nft", "list", "chain", "inet", "vpnguard", "forward", capture=True, check=False)
             if applied.returncode == 0:
                 break
         time.sleep(1)
     else:
-        raise RuntimeError("Панель или WireGuard не достигли готовности. Проверьте journalctl -u vpnguard")
+        raise RuntimeError("Панель, маршруты или включённые модули не достигли готовности. Проверьте journalctl -u vpnguard")
     try:
         OPEN.open(Request(path), timeout=5).close()
     except HTTPError as exc:
@@ -383,8 +391,6 @@ def first_install(args, binary, digest, arch, version, ubuntu, tls):
             folder.exists() and any(folder.iterdir()) for folder in (data, config)
         ):
             raise ValueError("На сервере обнаружены файлы VpnGuard. Используйте защищённое обновление или отдельный сервер")
-        if Path("/etc/wireguard/wg_server.conf").exists() or Path("/sys/class/net/wg_server").exists():
-            raise ValueError("Имя wg_server уже используется. Установка сохранит имеющийся туннель")
         service = command("systemctl", "show", "vpnguard.service", "-p", "LoadState", "--value",
                           capture=True, check=False)
         if service.stdout.strip() != "not-found":
@@ -399,7 +405,10 @@ def first_install(args, binary, digest, arch, version, ubuntu, tls):
         raise ValueError("Недопустимый файл config.json")
     if not settings.exists():
         write_json(settings, {"web.token": secrets.token_urlsafe(32), "meduza.enabled": "false",
-                              "awg.enabled": "false", "zapret.enabled": "false"})
+                              **{"modules." + name: "false" for name in ("wg-client", "external-tun", "openvpn", "openconnect", "sstp")},
+                              "net.defaultLANProfile": "true", "modules.wg": "false", "modules.telemost": "false", "awg.enabled": "false",
+                              "flows.enabled": "true", "flows.eventsEnabled": "true", "flows.dpiEnabled": "false",
+                              "zapret.enabled": "false"})
     token = json.loads(settings.read_text())["web.token"]
     if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{32,128}", token):
         raise ValueError("Сохранённый пароль панели повреждён")
@@ -423,8 +432,9 @@ def first_install(args, binary, digest, arch, version, ubuntu, tls):
         check_https(args)
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
         command("systemctl", "disable", "--now", "vpnguard.service", check=False)
-        wg = command("systemctl", "disable", "--now", "wg-quick@wg_server.service", check=False)
-        if wg.returncode == 0:
+        config = json.loads(settings.read_text())
+        if config.get("modules.wg", "true") == "false" or command(
+                "systemctl", "disable", "--now", "wg-quick@wg_server.service", check=False).returncode == 0:
             command("systemctl", "disable", "--now", "vpnguard-ingress-guard.service", check=False)
         if previous_forwarding in ("0", "1"):
             command("sysctl", "-w", "net.ipv4.ip_forward=" + previous_forwarding, check=False)
@@ -495,7 +505,7 @@ def main():
         if args.module and any((receipt.parent / f"{operation}-pending.json").exists()
                                for operation in ("release", "routes", "wg", "netplan")):
             raise RuntimeError("Перед установкой модулей завершите незакрытое изменение шлюза")
-        apt_modules = {"amneziawg", "meduza", "ipsec", "openvpn"}
+        apt_modules = {"wireguard", "amneziawg", "meduza", "ipsec", "openvpn"}
         apt_error = ""
         if apt_modules.intersection(args.module):
             try:
@@ -512,6 +522,12 @@ def main():
                     raise ValueError(apt_error)
                 message = install_module(module, artifacts.get(module), args, token)
                 state = "configuration-required"
+                if module in {"ndpi", "zapret2"} and record["modules"].get(module, {}).get("state") in (None, "failed"):
+                    control = {"ndpi": "dpi", "zapret2": "zapret"}[module]
+                    panel_post(token, "/api/modules/lifecycle", {"id": control, "enabled": True})
+                    state, message = "ready", "Установлен и включён"
+                elif module in {"ndpi", "zapret2"} and record["modules"][module].get("state") == "ready":
+                    state, message = "ready", "Установлен"
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 message = str(exc)
                 state = "failed"

@@ -384,6 +384,23 @@ def replay(binary, executable):
                     summary = context.request.get(f"{url}/v1/diagnostics/applications", headers={"X-Token": remote_token})
                     assert summary.ok and summary.json()["schemaVersion"] == 1
                     assert "office.example" not in summary.text()
+                    visit("Управление модулями")
+                    wg_switch = content.locator('button[data-lifecycle="wg"]')
+                    peers = (root / "wg.json").read_bytes()
+                    wg_switch.click()
+                    page.locator("#my").click()
+                    expect(wg_switch).to_have_text("Включить")
+                    expect(nav.locator('a[href="#wg"]')).to_have_count(0)
+                    expect(nav.locator('a[href="#wg-client"]')).to_be_visible()
+                    visit("DNS")
+                    expect(content.get_by_text("DNS для WireGuard-клиентов")).to_have_count(0)
+                    visit("Клиенты и сети")
+                    expect(content.locator('a[href="#wg"]')).to_have_count(0)
+                    visit("Управление модулями")
+                    wg_switch.click()
+                    expect(wg_switch).to_have_text("Отключить")
+                    expect(nav.locator('a[href="#wg"]')).to_be_visible()
+                    assert (root / "wg.json").read_bytes() == peers
                     response = context.request.post(f"{url}/api/modules/lifecycle", data={"id": "dns", "enabled": False}, headers={"X-VG": "1"})
                     assert response.json()["ok"]
                     visit("Главная")

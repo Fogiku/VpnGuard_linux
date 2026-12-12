@@ -29,7 +29,7 @@ func readDiagnosticSnapshotV1() diagnosticSnapshotV1 {
 	}
 	// IDs of user-configured exits and free-form status text can identify clients.
 	for _, id := range []string{"inet", "wg", "meduza", "dns", "awg", "zapret", "direct", "block", "flows", "remote"} {
-		if m := mod(id); m != nil {
+		if m := mod(id); m != nil && moduleOperational(m) {
 			st := m.Status()
 			s.Modules = append(s.Modules, diagnosticModuleV1{id, st.Level, st.Up})
 		}

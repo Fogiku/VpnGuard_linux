@@ -146,6 +146,27 @@ func readDependencyReport() (dependencyReport, error) {
 		}
 	}
 
+	if wgEnabled() {
+		consumers["wireguard-tools"] = append(consumers["wireguard-tools"], "wg")
+	}
+	components := make([]runtimeComponent, 0, len(runtimeComponents))
+	for _, spec := range runtimeComponents {
+		switch spec.id {
+		case "wireguard-tools", "amneziawg-tools", "meduzavpn", "nfqws2", "openvpn", "sstp-client":
+			if len(consumers[spec.id]) == 0 {
+				continue
+			}
+		case "olcrtc", "tun2socks":
+			if !familyEnabled("olc") && len(consumers[spec.id]) == 0 {
+				continue
+			}
+		case "whitelist-bypass":
+			if !cfgBool("modules.telemost", true) {
+				continue
+			}
+		}
+		components = append(components, spec)
+	}
 	var policies map[string]aptPackagePolicy
 	if !Sim {
 		if !dependencyScanMu.TryLock() {
@@ -154,14 +175,14 @@ func readDependencyReport() (dependencyReport, error) {
 		defer dependencyScanMu.Unlock()
 
 		var names []string
-		for _, spec := range runtimeComponents {
+		for _, spec := range components {
 			if spec.apt {
 				names = append(names, spec.id)
 			}
 		}
 		policies = runtimePackagePolicies(S, names)
 	}
-	for _, spec := range runtimeComponents {
+	for _, spec := range components {
 		pkg := policies[spec.id]
 		d := dependencyStatus{ID: spec.id, Installed: pkg.Installed, Candidate: pkg.Candidate,
 			State: "unknown", Update: spec.update, UsedBy: consumers[spec.id]}

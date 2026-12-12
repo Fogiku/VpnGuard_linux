@@ -231,7 +231,7 @@ func pollModuleOnce(m Module) (success bool) {
 			Log("ERROR", "модуль %s: сбой в проверке: %v", m.ID(), r)
 		}
 	}()
-	if olcVisible(m) {
+	if moduleOperational(m) {
 		if requireNoNetplanChange() != nil && (m.ID() == "wg" || m.Exit() != nil) {
 			return true
 		}

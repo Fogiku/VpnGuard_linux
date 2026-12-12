@@ -147,8 +147,12 @@ def identity():
     result = {'routeModel': hashlib.sha256(routes).hexdigest() if routes is not None else None,
               'wgConfig': hashlib.sha256(conf).hexdigest() if conf is not None else None,
               'units': [], 'interfaces': []}
-    for unit in ('ssh', 'meduzavpnd', 'wg-quick@' + iface, 'vpnguard-nfqws2',
-                 'awg-quick@' + config.get('awg.active', 'awg0')):
+    units = ['ssh']
+    for key, unit in [('meduza.enabled', 'meduzavpnd'), ('modules.wg', 'wg-quick@' + iface),
+                      ('zapret.enabled', 'vpnguard-nfqws2'), ('awg.enabled', 'awg-quick@' + config.get('awg.active', 'awg0'))]:
+        if config.get(key, 'true') == 'true':
+            units.append(unit)
+    for unit in units:
         if run('systemctl', 'is-active', unit, check=False).strip() == 'active':
             result['units'].append(unit)
     if 'wg-quick@' + iface in result['units']:
@@ -187,13 +191,13 @@ def health(job):
     settings = json.loads((DATA / 'config.json').read_text())
     if any(settings.get(key) != value for key, value in job.get('settings', {}).items()):
         raise RuntimeError('network settings do not match the release')
-    if settings.get('dns.enabled', 'true') == 'true' and (settings.get('dns.serveWG') == 'true' or settings.get('dns.lanAddress')):
+    if settings.get('dns.enabled', 'true') == 'true' and ((settings.get('modules.wg', 'true') == 'true' and settings.get('dns.serveWG') == 'true') or settings.get('dns.lanAddress')):
         service = state.get('dnsService') or {}
         if not service.get('ready') or not service.get('enabled') or service.get('simulated'):
             raise RuntimeError('client DNS listeners are not ready')
         listeners = service.get('listeners') or []
         required = []
-        if settings.get('dns.serveWG') == 'true':
+        if (settings.get('modules.wg', 'true') == 'true' and settings.get('dns.serveWG') == 'true'):
             required.append(('WG', settings.get('wg.subnet', '10.253.0') + '.1:53', settings.get('wg.iface', 'wg_server')))
         if settings.get('dns.lanAddress'):
             required.append(('LAN', settings['dns.lanAddress'] + ':53', None))

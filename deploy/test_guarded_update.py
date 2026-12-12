@@ -109,6 +109,14 @@ class GuardTests(unittest.TestCase):
         self.assertEqual((self.data / 'wg.json').read_text(), 'previous peers')
         self.assertEqual((guard.WG_DIR / 'wg_server.conf').read_text(), 'previous conf')
 
+    def test_identity_skips_disabled_services(self):
+        (self.data / 'config.json').write_text(json.dumps({
+            'modules.wg': 'false', 'meduza.enabled': 'false', 'awg.enabled': 'false', 'zapret.enabled': 'false'}))
+        with patch.object(guard, 'run', return_value='active') as command:
+            identity = guard.identity()
+        self.assertEqual(identity['units'], ['ssh'])
+        command.assert_called_once_with('systemctl', 'is-active', 'ssh', check=False)
+
     def test_identity_uses_configured_gateway_topology(self):
         (self.data / 'config.json').write_text(json.dumps({'wg.iface': 'wg-lab', 'awg.active': 'lab'}))
         status = {'connected': True, 'interface': 'mdz0'}

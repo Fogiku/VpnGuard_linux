@@ -63,6 +63,16 @@ class UbuntuInstallerTests(unittest.TestCase):
             self.assertEqual((destination / "nfq2/nfqws2").stat().st_mode & 0o777, 0o755)
             installer.install_zapret(None, destination)
 
+    def test_lan_gateway_is_ready_without_wireguard(self):
+        self.assertNotIn("wireguard-tools", installer.CORE)
+        self.assertIn("wireguard", installer.MODULES)
+        state = b'{"result":{"version":"1.9.146","panelFeatures":{"wg":{"enabled":false}},"routingReady":true,"modules":[]}}'
+        no_auth = HTTPError("http://127.0.0.1:8765", 401, "unauthorized", None, None)
+        with patch.object(installer, "command", return_value=subprocess.CompletedProcess(["nft"], 0)) as command, \
+             patch.object(installer.OPEN, "open", side_effect=[io.BytesIO(state), no_auth]):
+            installer.check_panel("test-password", "1.9.146", wait=2)
+            self.assertEqual(command.call_args.args[0], "nft")
+
     def test_ready_panel_requires_the_local_password(self):
         good = b'{"result":{"version":"1.9.137","routingReady":true,"modules":[{"id":"wg","status":{"up":true}}]}}'
         no_auth = HTTPError("http://127.0.0.1:8765", 401, "unauthorized", None, None)
