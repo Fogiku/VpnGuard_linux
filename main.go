@@ -304,7 +304,7 @@ func main() {
 	startEgressStandby(ctx)
 	startEgressRecovery(ctx)
 	if deferWGGuard {
-		go finishDeferredWGBootGuard(ctx, wgMod.iface())
+		workers.Go(func() { finishDeferredWGBootGuard(ctx, wgMod.iface()) })
 	}
 	startDiag()
 	if Sim {
@@ -320,7 +320,8 @@ func main() {
 		os.Exit(1)
 	}
 	handler := webHandler(addr)
-	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	serverContext := func(net.Listener) context.Context { return ctx }
+	srv := &http.Server{Addr: addr, Handler: handler, BaseContext: serverContext, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
 	webDone := make(chan error, 2)
 	var secure *http.Server
 	if httpsAddr != "" {
@@ -329,7 +330,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "при включении HTTPS задайте --listen на loopback для локальных инструментов")
 			os.Exit(2)
 		}
-		secure = &http.Server{Addr: httpsAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+		secure = &http.Server{Addr: httpsAddr, Handler: handler, BaseContext: serverContext, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 		go func() { webDone <- secure.ListenAndServeTLS(cert, key) }()
 	}
 	go func() { webDone <- srv.ListenAndServe() }()
@@ -341,9 +342,14 @@ func main() {
 	}
 	select {
 	case <-ctx.Done():
+		workers.Stop()
 		deadline, stop := context.WithTimeout(context.Background(), 30*time.Second)
 		defer stop()
-		flush := func() error { return telemetry.flush(time.Now().Unix()) }
+		flush := func() error {
+			dnsMod.closeListeners()
+			workers.Wait()
+			return errors.Join(checkpointEgress(0), telemetry.flush(time.Now().Unix()))
+		}
 		if err := shutdownGateway(deadline, closeWeb, mod("zapret").(*zapret2).drainProbe, flush, modulePollsDone); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -358,10 +364,10 @@ func main() {
 }
 
 func shutdownGateway(ctx context.Context, stopWeb func(context.Context) error, drain func(), flush func() error, modulePollsDone <-chan struct{}) error {
-	done := make(chan error, 3)
+	done := make(chan error, 2)
 	go func() { done <- stopWeb(ctx) }()
 	go func() { drain(); done <- nil }()
-	go func() { done <- flush() }()
+
 	var result error
 	for i := 0; i < cap(done); i++ {
 		select {
@@ -373,7 +379,13 @@ func shutdownGateway(ctx context.Context, stopWeb func(context.Context) error, d
 	}
 	select {
 	case <-modulePollsDone:
-		return result
+		go func() { done <- flush() }()
+		select {
+		case err := <-done:
+			return errors.Join(result, err)
+		case <-ctx.Done():
+			return errors.Join(result, ctx.Err())
+		}
 	case <-ctx.Done():
 		return errors.Join(result, ctx.Err())
 	}

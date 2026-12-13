@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"time"
+	"vpnguard/internal/work"
 )
 
 type CheckRes struct {
@@ -25,7 +26,10 @@ var (
 	diagRes []CheckRes
 )
 
-func runChecks() []CheckRes {
+var checks work.Flight[[]CheckRes]
+
+func runChecks() []CheckRes { return checks.Do(collectChecks) }
+func collectChecks() []CheckRes {
 	var out []CheckRes
 	for _, m := range Mods {
 		if !moduleOperational(m) || !moduleDesiredReady(m.ID()) {
@@ -35,6 +39,9 @@ func runChecks() []CheckRes {
 			continue
 		}
 		for _, c := range m.Checks() {
+			if workers.Context().Err() != nil {
+				return out
+			}
 			f := c.Run()
 			r := CheckRes{ID: c.ID, Module: m.Name(), Title: c.Title, OK: f.OK, Text: f.Text, Report: f.Report, At: time.Now().Format("15:04:05")}
 			if !f.OK {
@@ -64,7 +71,7 @@ func fixCheck(id string) (string, error) {
 				msg, err := c.Fix()
 				if err == nil {
 					Decide("INFO", "Диагностика: «%s» → %s", c.Title, msg)
-					go m.Tick()
+					requestRefresh(m)
 				}
 				return msg, err
 			}
@@ -75,23 +82,14 @@ func fixCheck(id string) (string, error) {
 func startDiag() {
 	zapretEpoch.CompareAndSwap(nil, &zapretCounterEpoch{})
 	startNetworkTelemetry()
-	go func() {
-		time.Sleep(4 * time.Second)
-		for {
-			runChecks()
-			time.Sleep(60 * time.Second)
+	workers.Every(4*time.Second, time.Minute, func() { runChecks() })
+	var sampler zapretHistorySampler
+	ticks := 0
+	workers.Every(5*time.Second, 5*time.Second, func() {
+		collectHistory(&sampler)
+		ticks++
+		if ticks%6 == 0 {
+			_ = telemetry.flush(time.Now().Unix())
 		}
-	}()
-	go func() {
-		var sampler zapretHistorySampler
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for tick := 1; ; tick++ {
-			<-ticker.C
-			collectHistory(&sampler)
-			if tick%6 == 0 {
-				_ = telemetry.flush(time.Now().Unix())
-			}
-		}
-	}()
+	})
 }

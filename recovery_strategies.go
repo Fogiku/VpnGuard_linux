@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"sync"
 	"time"
+	"vpnguard/internal/storage"
 )
 
 const recoveryExperienceFile = "recovery-experience.json"
@@ -46,10 +46,7 @@ type recoveryExperienceRow struct {
 	Outcome string `json:"outcome"`
 }
 
-var recoveryExperience struct {
-	sync.Mutex
-	rows map[string]recoveryExperienceRow
-}
+var recoveryExperience storage.History[recoveryExperienceRow]
 
 func loadRecoveryExperience() {
 	var rows map[string]recoveryExperienceRow
@@ -61,9 +58,7 @@ func loadRecoveryExperience() {
 			delete(rows, key)
 		}
 	}
-	recoveryExperience.Lock()
-	recoveryExperience.rows = rows
-	recoveryExperience.Unlock()
+	recoveryExperience.Load(rows)
 }
 
 func recoveryExperienceKey(id string, strategy RecoveryStrategy) string {
@@ -74,45 +69,26 @@ func recordRecoveryTrial(key, scope string, result RecoveryTrialResult, now time
 	if Sim || result.Outcome != "passed" && result.Outcome != "failed" {
 		return
 	}
-	recoveryExperience.Lock()
-	defer recoveryExperience.Unlock()
-	rows := recoveryExperience.rows
-	if rows == nil {
-		rows = make(map[string]recoveryExperienceRow)
-		recoveryExperience.rows = rows
-	}
-	row, exists := rows[key]
-	if !exists && len(rows) >= 128 {
-		oldest := ""
-		for other, entry := range rows {
-			if oldest == "" || entry.Last < rows[oldest].Last || entry.Last == rows[oldest].Last && other < oldest {
-				oldest = other
-			}
+	recoveryExperience.Update(func(rows map[string]recoveryExperienceRow) {
+		storage.MakeRoom(rows, key, 128, func(r recoveryExperienceRow) int64 { return r.Last })
+		row := rows[key]
+		if row.Trials >= 256 {
+			row.Trials, row.Passed = row.Trials/2, row.Passed/2
 		}
-		delete(rows, oldest)
-	}
-	if row.Trials >= 256 {
-		row.Trials, row.Passed = row.Trials/2, row.Passed/2
-	}
-	row.Trials++
-	if result.Outcome == "passed" {
-		row.Passed++
-	}
-	row.Scope, row.Outcome, row.Last, row.LastMS = scope, result.Outcome, now.Unix(), result.ElapsedMS
-	rows[key] = row
-	if err := saveJSON(recoveryExperienceFile, rows); err != nil {
+		row.Trials++
+		if result.Outcome == "passed" {
+			row.Passed++
+		}
+		row.Scope, row.Outcome, row.Last, row.LastMS = scope, result.Outcome, now.Unix(), result.ElapsedMS
+		rows[key] = row
+	})
+	if err := recoveryExperience.Checkpoint(0, func(rows map[string]recoveryExperienceRow) error { return saveJSON(recoveryExperienceFile, rows) }); err != nil {
 		Log("WARN", "Опыт восстановления: %v", err)
 	}
 }
 
 func recoveryExperienceView() map[string]recoveryExperienceRow {
-	recoveryExperience.Lock()
-	defer recoveryExperience.Unlock()
-	rows := make(map[string]recoveryExperienceRow, len(recoveryExperience.rows))
-	for key, row := range recoveryExperience.rows {
-		rows[key] = row
-	}
-	return rows
+	return recoveryExperience.View()
 }
 
 // Historical measurements only order candidates. They never certify readiness.
@@ -167,10 +143,9 @@ func runRecoveryTrial(ctx context.Context, id string, req RecoveryTrialRequest) 
 	if p == nil {
 		return RecoveryTrialResult{}, errors.New("неизвестный интернет-выход")
 	}
-	budget := currentResourceBudget()
-	finish, ok := beginOptionalWork(budget.HTTPSDiagnostics, budget)
-	if !ok {
-		return RecoveryTrialResult{}, errors.New("ресурсный лимит диагностики исчерпан")
+	finish, err := recoveries.begin(ctx, id)
+	if err != nil {
+		return RecoveryTrialResult{}, err
 	}
 	defer finish()
 	for _, strategy := range providerRecoveryStrategies(p) {

@@ -119,14 +119,17 @@ func TestReviewShutdownWaits(t *testing.T) {
 	go func() {
 		done <- shutdownGateway(ctx, func(context.Context) error { return nil }, func() { <-release }, func() error { close(flushed); return failure }, modulesDone)
 	}()
-	<-flushed
 	select {
+	case <-flushed:
+		t.Fatal("flushed while background writers were active")
 	case <-done:
 		t.Fatal("exited before probe cleanup")
 	default:
 	}
 	close(release)
 	select {
+	case <-flushed:
+		t.Fatal("flushed before module polls stopped")
 	case <-done:
 		t.Fatal("exited before polling stopped")
 	default:

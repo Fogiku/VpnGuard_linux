@@ -205,7 +205,7 @@ func startGeoEvidence(ctx context.Context) {
 			geoEvidence.Unlock()
 		}
 	})
-	go func() {
+	workers.Go(func() {
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -216,5 +216,5 @@ func startGeoEvidence(ctx context.Context) {
 				collectGeoEvidence(ctx)
 			}
 		}
-	}()
+	})
 }

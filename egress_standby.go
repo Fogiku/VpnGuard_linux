@@ -352,7 +352,7 @@ func wakeStandby() {
 }
 
 func startEgressStandby(ctx context.Context) {
-	go func() {
+	workers.Go(func() {
 		timer := time.NewTicker(10 * time.Second)
 		defer timer.Stop()
 		for {
@@ -365,5 +365,5 @@ func startEgressStandby(ctx context.Context) {
 				}
 			}
 		}
-	}()
+	})
 }

@@ -786,7 +786,7 @@ func (m *zapret2) setLocked(k, v string) error {
 	m.retryAt = time.Time{}
 	m.poolNext = time.Time{}
 	m.checkedAt = time.Time{}
-	go m.Tick()
+	requestRefresh(m)
 	return nil
 }
 func (m *zapret2) Actions() []Action {
@@ -849,15 +849,15 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 			m.startComparison(cfg("zapret.compareRequest", ""))
 			return "Запрошено сравнение с сохранением действующей стратегии", nil
 		}
-		go func() {
+		workers.Go(func() {
 			m.tk.Lock()
 			if cfgBool("zapret.enabled", true) {
 				m.retryAt = time.Time{}
 				m.pick()
 			}
 			m.tk.Unlock()
-			m.Tick()
-		}()
+			refreshAfterJob(m)
+		})
 		return "Подбор запущен, результаты появятся в таблице", nil
 	case "check":
 		check := m.check()

@@ -48,8 +48,7 @@ func processResources() ([]processResource, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, _ := os.ReadFile("/proc/stat")
-	cpu := readCPUSample(string(data))
+	cpu := readHostSample().cpu
 	current := make(map[int]processCounters)
 	rows := make([]processResource, 0)
 	for _, file := range files {

@@ -105,8 +105,8 @@ func startRecoveryApplicationSearch(ctx context.Context) {
 	}
 	wake := applicationSearch.wake
 	applicationSearch.Unlock()
-	go scheduleRecoveryApplicationSearch(ctx)
-	go func() {
+	workers.Go(func() { scheduleRecoveryApplicationSearch(ctx) })
+	workers.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -143,7 +143,7 @@ func startRecoveryApplicationSearch(ctx context.Context) {
 				}
 			}
 		}
-	}()
+	})
 }
 
 func recoverySearchNext(jobs []applicationSearchJob, now time.Time) int {
@@ -401,10 +401,9 @@ func executeApplicationSearch(ctx context.Context, job applicationSearchJob) Rec
 		job.automatic && job.provider != plan.primary && job.provider != plan.reserve {
 		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: "Прикладное наблюдение или политика изменились"}
 	}
-	budget := currentResourceBudget()
-	finish, ok := beginOptionalWork(budget.HTTPSDiagnostics, budget)
-	if !ok {
-		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: "Лимит диагностической нагрузки"}
+	finish, admissionErr := recoveries.begin(ctx, job.provider)
+	if admissionErr != nil {
+		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: admissionErr.Error()}
 	}
 	defer finish()
 	if observation.Diagnosis == "ip-path-suspected" && job.provider == plan.primary {

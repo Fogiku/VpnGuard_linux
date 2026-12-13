@@ -65,7 +65,7 @@ func (s *eventSubscriber) enqueue(event moduleEvent) {
 	s.pending = append(s.pending, event)
 	if !s.running {
 		s.running = true
-		go s.deliver()
+		workers.Go(s.deliver)
 	}
 }
 

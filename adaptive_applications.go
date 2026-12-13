@@ -563,7 +563,7 @@ func startApplicationEvidence(ctx context.Context) {
 	if Sim {
 		return
 	}
-	go func() {
+	workers.Go(func() {
 		attempted := make(map[string]int64)
 		ticker := time.NewTicker(6 * time.Second)
 		defer ticker.Stop()
@@ -577,7 +577,7 @@ func startApplicationEvidence(ctx context.Context) {
 				flushApplicationEvidence(time.Now(), false)
 			}
 		}
-	}()
+	})
 }
 
 func (e *dnsEngine) watchApplications(applications map[string]ApplicationPolicy, automatic bool) {

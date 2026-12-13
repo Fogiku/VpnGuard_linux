@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"vpnguard/internal/dnsmessage"
+	httpprobe "vpnguard/internal/probe"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -19,7 +20,7 @@ func applicationHTTPOutcome(status int) string {
 	switch {
 	case status == http.StatusUnavailableForLegalReasons:
 		return "http-451"
-	case status >= 200 && status < 400:
+	case (httpprobe.HTTP{Status: status}).Available():
 		return "responding"
 	default:
 		return "http-other"

@@ -168,7 +168,7 @@ func (m *zapret2) maintainPool(current int) {
 			!now.Before(m.poolGenerateAfter) {
 			m.poolGenerateAfter = now.Add(15 * time.Minute)
 			m.poolStatus = "Каталог исчерпан: запрошен новый кандидат у локального ИИ"
-			go func() {
+			workers.Go(func() {
 				draft, err := generateZapretDraft(activeName, "youtube", "reserve_capacity", model, "http://127.0.0.1:11434/api/chat")
 				m.tk.Lock()
 				defer m.tk.Unlock()
@@ -182,7 +182,7 @@ func (m *zapret2) maintainPool(current int) {
 				} else {
 					m.poolStatus = draft.Reason
 				}
-			}()
+			})
 		}
 		return
 	}
@@ -198,7 +198,7 @@ func (m *zapret2) maintainPool(current int) {
 			}
 		}
 		history := learnedProfiles(m.poolKey(""))
-		go func() {
+		workers.Go(func() {
 			if !draftRequest.TryLock() {
 				return
 			}
@@ -209,7 +209,7 @@ func (m *zapret2) maintainPool(current int) {
 			if err == nil && !m.stopping.Load() && m.poolKey(activeArgs) == searchKey {
 				m.poolAdvice = family
 			}
-		}()
+		})
 	}
 	draftID := ""
 	if draftErr == nil && d.Args == candidate.Args {
@@ -226,7 +226,7 @@ func (m *zapret2) maintainPool(current int) {
 	m.poolBusy = true
 	m.poolStatus = "Проверяется " + candidate.Name
 	m.setProgress("reserve", "Испытание резерва · "+candidate.Name, 0, 0)
-	go func() {
+	workers.Go(func() {
 		defer m.setProgress("reserve", "", 0, 0)
 		var event uint64
 		if candidate.failureWindow() == time.Hour {
@@ -314,7 +314,7 @@ func (m *zapret2) maintainPool(current int) {
 			return
 		}
 		m.strat = next
-	}()
+	})
 }
 
 type isolatedResult struct {
@@ -340,7 +340,7 @@ func isolatedProbe(args string, targets []string, video string, compare bool, ba
 	return isolatedJob(args, targets, video, compare, base, "", false, "")
 }
 func isolatedJob(args string, targets []string, video string, compare bool, base, component string, reverse bool, activeArgs string) isolatedResult {
-	return isolatedJobContext(context.Background(), args, targets, video, compare, base, component, reverse, activeArgs)
+	return isolatedJobContext(workers.Context(), args, targets, video, compare, base, component, reverse, activeArgs)
 }
 
 func isolatedJobContext(ctx context.Context, args string, targets []string, video string, compare bool, base, component string, reverse bool, activeArgs string) isolatedResult {
@@ -377,10 +377,6 @@ func isolatedJobContext(ctx context.Context, args string, targets []string, vide
 		}
 	}
 	return runIsolatedReserveJobContext(ctx, job, 14*time.Minute)
-}
-
-func runIsolatedReserveJob(job map[string]any, timeout time.Duration) isolatedResult {
-	return runIsolatedReserveJobContext(context.Background(), job, timeout)
 }
 
 func runIsolatedReserveJobContext(ctx context.Context, job map[string]any, timeout time.Duration) isolatedResult {
@@ -494,7 +490,7 @@ func (m *zapret2) installReserveBrowser() (string, error) {
 	}
 	m.poolSetupBusy = true
 	m.poolSetupStatus = "Устанавливается испытательный браузер"
-	go func() {
+	workers.Go(func() {
 		out, code := S.Run(30*time.Minute, reserveSetupScript, "sh", "-s")
 		m.tk.Lock()
 		defer m.tk.Unlock()
@@ -505,7 +501,7 @@ func (m *zapret2) installReserveBrowser() (string, error) {
 			m.poolSetupStatus = "Не удалось установить испытательный браузер"
 			Log("ERROR", "Запуск установщика браузера: %s", firstLine(out))
 		}
-	}()
+	})
 	return "Установка начата. Результат появится под таблицей стратегий.", nil
 }
 

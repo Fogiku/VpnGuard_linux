@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"vpnguard/internal/storage"
 )
 
 const (
@@ -149,24 +150,14 @@ func readNetplanSource(path string) ([]byte, error) {
 
 func digestNetplan(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 
-func syncNetplanDir(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return f.Sync()
-}
+func syncNetplanDir(path string) error { return storage.SyncDir(path) }
 
 func saveNetplanSource(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	if err := savePrivateFile(path, data); err != nil {
-		return err
-	}
-	return syncNetplanDir(dir)
+	return savePrivateFile(path, data)
 }
 
 func (b netplanBackend) removeTrial(j netplanChange) error {
@@ -185,10 +176,7 @@ func (b netplanBackend) removeTrial(j netplanChange) error {
 }
 
 func persistNetplanChange(j netplanChange) error {
-	if err := saveJSON(netplanPendingFile, j); err != nil {
-		return err
-	}
-	return syncRouteDirectory()
+	return saveJSON(netplanPendingFile, j)
 }
 
 func finishNetplanChange(j netplanChange, phase string) error {
@@ -357,7 +345,7 @@ func startNetplanChange(p InterfacePlan, requester string) (netplanChangeView, e
 	}
 	applyMu.Lock()
 	defer applyMu.Unlock()
-	unlock, err := lockRouteFiles()
+	unlock, err := beginNetworkChange()
 	if err != nil {
 		return zero, err
 	}
@@ -367,10 +355,7 @@ func startNetplanChange(p InterfacePlan, requester string) (netplanChangeView, e
 		return zero, err
 	}
 	defer configUnlock()
-	if err = requireNoWGJournal(); err != nil {
-		return zero, err
-	}
-	if hasRoutePending() || routesStarting.Load() {
+	if routesStarting.Load() {
 		return zero, errRoutePending
 	}
 	if err = validNetplanRoles(p); err != nil {

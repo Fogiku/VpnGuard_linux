@@ -104,10 +104,9 @@ func gatewayResources() resourceUsage {
 	if elapsed < time.Second {
 		return c.usage
 	}
-	data, _ := os.ReadFile("/proc/stat")
-	cpu := readCPUSample(string(data))
-	mem, _ := os.ReadFile("/proc/meminfo")
-	u := resourceUsage{RAM: memoryUsage(string(mem)), Disk: resourceDisk(DataDir), AIState: "Ожидание"}
+	sample := readHostSample()
+	cpu := sample.cpu
+	u := resourceUsage{RAM: sample.ram, Disk: resourceDisk(DataDir), AIState: "Ожидание"}
 	if elapsed < 15*time.Second && c.cpu.total > 0 && cpu.total > c.cpu.total && cpu.idle >= c.cpu.idle && cpu.cores == c.cpu.cores {
 		total, idle := cpu.total-c.cpu.total, cpu.idle-c.cpu.idle
 		if idle <= total {

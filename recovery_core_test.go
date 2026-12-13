@@ -95,24 +95,18 @@ func TestRecoveryProviderProofsAndController(t *testing.T) {
 
 func TestRecoveryExperiencePersistsAndDecays(t *testing.T) {
 	oldDir, oldSim := DataDir, Sim
-	recoveryExperience.Lock()
-	oldRows := recoveryExperience.rows
-	recoveryExperience.rows = nil
-	recoveryExperience.Unlock()
+	oldRows := recoveryExperience.View()
+	recoveryExperience.Load(nil)
 	t.Cleanup(func() {
 		DataDir, Sim = oldDir, oldSim
-		recoveryExperience.Lock()
-		recoveryExperience.rows = oldRows
-		recoveryExperience.Unlock()
+		recoveryExperience.Load(oldRows)
 	})
 	DataDir, Sim = t.TempDir(), false
 	now := time.Now()
 	key := func(id string) string { return recoveryExperienceKey("meduza", meduzaRecoveryStrategy(id, "")) }
 	recordRecoveryTrial(key("good"), "maintenance", RecoveryTrialResult{Outcome: "passed", ElapsedMS: 44}, now)
 	recordRecoveryTrial(key("bad"), "maintenance", RecoveryTrialResult{Outcome: "failed", ElapsedMS: 81}, now)
-	recoveryExperience.Lock()
-	recoveryExperience.rows = nil
-	recoveryExperience.Unlock()
+	recoveryExperience.Load(nil)
 	loadRecoveryExperience()
 	rows := recoveryExperienceView()
 	if got := rows[key("good")]; got.Trials != 1 || got.Passed != 1 || got.LastMS != 44 {

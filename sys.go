@@ -3,16 +3,13 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"io"
 	"net"
 	"os"
-	"os/exec"
-	"strconv"
 	"strings"
 	"time"
+	"vpnguard/internal/command"
+	httpprobe "vpnguard/internal/probe"
 )
 
 type Sys interface {
@@ -44,77 +41,15 @@ func runJSONCommand(timeout time.Duration, stdin, name string, args ...string) (
 	return runSystemCommand(timeout, stdin, name, args, true)
 }
 
-type commandWarnings struct{ buffer bytes.Buffer }
-
-func (w *commandWarnings) Write(p []byte) (int, error) {
-	if remaining := 4096 - w.buffer.Len(); remaining > 0 {
-		w.buffer.Write(p[:min(remaining, len(p))])
-	}
-	return len(p), nil
-}
-
 func runSystemCommand(timeout time.Duration, stdin, name string, args []string, jsonOutput bool) (string, string, int) {
 	return runSystemCommandContext(context.Background(), timeout, stdin, name, args, jsonOutput)
 }
-
 func runSystemCommandContext(parent context.Context, timeout time.Duration, stdin, name string, args []string, jsonOutput bool) (string, string, int) {
-	ctx, cancel := context.WithTimeout(parent, timeout)
-	defer cancel()
-	c := exec.CommandContext(ctx, name, args...)
-	c.WaitDelay = 2 * time.Second
-	var out bytes.Buffer
-	var warnings commandWarnings
-	c.Stdout, c.Stderr = &out, &out
-	if jsonOutput {
-		c.Stderr = &warnings
-	}
-	if stdin != "" {
-		c.Stdin = strings.NewReader(stdin)
-	}
-	err := c.Run()
-	if err == nil {
-		return out.String(), warnings.buffer.String(), 0
-	}
-	if ee, ok := err.(*exec.ExitError); ok {
-		return out.String(), warnings.buffer.String(), ee.ExitCode()
-	}
-	if jsonOutput {
-		return out.String(), err.Error(), -1
-	}
-	return out.String() + err.Error(), "", -1
+	return command.Run(parent, timeout, stdin, name, args, jsonOutput, nil)
 }
 func (realSys) Stream(timeout time.Duration, stdin string, line func(string), name string, args ...string) int {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	c := exec.CommandContext(ctx, name, args...)
-	pr, pw := io.Pipe()
-	c.Stdout, c.Stderr = pw, pw
-	if stdin != "" {
-		c.Stdin = strings.NewReader(stdin)
-	}
-	if err := c.Start(); err != nil {
-		line(err.Error())
-		return -1
-	}
-	done := make(chan struct{})
-	go func() {
-		sc := bufio.NewScanner(pr)
-		sc.Buffer(make([]byte, 64*1024), 1<<20)
-		for sc.Scan() {
-			line(sc.Text())
-		}
-		close(done)
-	}()
-	err := c.Wait()
-	pw.Close()
-	<-done
-	if err == nil {
-		return 0
-	}
-	if ee, ok := err.(*exec.ExitError); ok {
-		return ee.ExitCode()
-	}
-	return -1
+	_, _, code := command.Run(workers.Context(), timeout, stdin, name, args, false, line)
+	return code
 }
 func (realSys) ReadFile(p string) (string, error) { b, err := os.ReadFile(p); return string(b), err }
 func (realSys) WriteFile(p, t string, m os.FileMode) error {
@@ -157,21 +92,19 @@ func probe(iface, url string) bool {
 	return ok
 }
 
+var gatewayProbes httpprobe.Engine
+
 // probeMs — то же и время ответа в миллисекундах (для теста протоколов).
 func probeMs(iface, url string) (bool, int) {
 	if iface == "" {
 		return false, -1
 	}
-	out, _ := S.Run(9*time.Second, "", "curl", "-s", "-o", "/dev/null", "-w", "%{http_code} %{time_total}", "--interface", iface, "--max-time", "6", url)
-	f := strings.Fields(out)
-	if len(f) == 0 || len(f[0]) != 3 || f[0] == "000" {
+	h := gatewayProbes.Measure(httpprobe.Key{Interface: iface, Target: url}, func() httpprobe.HTTP {
+		out, code := S.Run(9*time.Second, "", "curl", "--disable", "-s", "-o", "/dev/null", "-w", "%{http_code} %{time_total}", "--interface", iface, "--noproxy", "*", "--max-time", "6", "--", url)
+		return httpprobe.Curl(out, code)
+	})
+	if !h.Available() {
 		return false, -1
 	}
-	ms := -1
-	if len(f) > 1 {
-		if v, err := strconv.ParseFloat(f[1], 64); err == nil {
-			ms = int(v * 1000)
-		}
-	}
-	return true, ms
+	return true, h.Milliseconds
 }

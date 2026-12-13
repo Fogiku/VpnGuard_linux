@@ -77,10 +77,7 @@ func recordRouteEvent(c *routeChange, status string) error {
 }
 
 func persistRouteChange(c *routeChange) error {
-	if err := saveJSON(routePendingFile, c); err != nil {
-		return err
-	}
-	return syncRouteDirectory()
+	return saveJSON(routePendingFile, c)
 }
 func readRouteChange(name string) (*routeChange, error) {
 	b, err := os.ReadFile(filepath.Join(DataDir, name))
@@ -176,7 +173,16 @@ func ensureRouteJournal() (*routeChange, error) {
 		}
 	} else if routeSimulationRunning {
 		directory, id := DataDir, c.ID
-		time.AfterFunc(90*time.Second, func() { recoverSimRouteTimeout(directory, id) })
+		workers.Go(func() {
+			timer := time.NewTimer(90 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-workers.Context().Done():
+				return
+			case <-timer.C:
+				recoverSimRouteTimeout(directory, id)
+			}
+		})
 	}
 	return c, nil
 }
@@ -313,25 +319,11 @@ func recoverSimRouteTimeout(directory, id string) {
 // applyMu сериализует модель, flock — агента и отдельный процесс восстановления.
 func routeOperation(reason string, awaitAck, keepLast bool, fn func() error) error {
 	defer publishRouteApply()
-	unlock, err := lockRouteFiles()
+	unlock, err := beginNetworkChange()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if err := requireNoRelease(); err != nil {
-		return err
-	}
-	if err := requireNoNetplanChange(); err != nil {
-		return err
-	}
-	if err := requireNoWGJournal(); err != nil {
-		return err
-	}
-	if _, err := os.Stat(filepath.Join(DataDir, routePendingFile)); err == nil {
-		return errRoutePending
-	} else if !os.IsNotExist(err) {
-		return err
-	}
 	if !routesStarting.Load() {
 		if _, err := resolveRouteRegistry(true); err != nil {
 			return fmt.Errorf("реестр сетевых ресурсов: %w", err)
@@ -371,9 +363,6 @@ func routeOperation(reason string, awaitAck, keepLast bool, fn func() error) err
 	return finishRouteChange(c, "committed")
 }
 
-func confirmRouteChange(id string) error {
-	return confirmRouteChangeFrom(id, "")
-}
 func confirmRouteChangeFrom(id, requester string) error {
 	applyMu.Lock()
 	defer applyMu.Unlock()

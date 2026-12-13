@@ -283,7 +283,7 @@ func (m *zapret2) startArm(file string, p armPool, c armChoice, active string) {
 	reverse := (p[armKey(c.i, c.v)].OK+p[armKey(c.i, c.v)].Failed+p[armKey(c.i, c.v)].Unknown)%2 == 1
 	video := cfg("zapret.reserveVideo", "jNQXAC9IVRw")
 	activeArgs := m.strat[m.index(active)].Args
-	go func() {
+	workers.Go(func() {
 		res := isolatedJob(candidate.Args, []string{"ytspeed"}, video, false, baseline.Args, armIDs[c.i], reverse, activeArgs)
 		m.tk.Lock()
 		defer m.tk.Unlock()
@@ -301,7 +301,7 @@ func (m *zapret2) startArm(file string, p armPool, c armChoice, active string) {
 			return
 		}
 		m.poolStatus = label + " · " + res.Detail
-	}()
+	})
 }
 
 func (m *zapret2) recheckArms(check siteCheck) {

@@ -2,8 +2,8 @@ package main
 
 import (
 	"net/url"
-	"strconv"
-	"strings"
+	httpprobe "vpnguard/internal/probe"
+
 	"sync"
 	"time"
 )
@@ -29,8 +29,9 @@ var pathDiagnostics struct {
 func diagnoseHTTPSResult(out string, code int) (string, int) {
 	switch code {
 	case 0:
-		status, err := strconv.Atoi(strings.TrimSpace(out))
-		if err != nil || status < 100 || status > 599 {
+		h := httpprobe.Curl(out, code)
+		status := h.Status
+		if !h.Reachable() {
 			return "undetermined", 0
 		}
 		switch {

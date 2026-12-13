@@ -42,18 +42,28 @@ func dnsAddress() string {
 
 func initDNS() {
 	routingDNS = newDNSEngine(exchangeDNS)
-	go func() {
-		for {
-			time.Sleep(5 * time.Second)
-			if cfgBool("dns.enabled", true) && !routesStarting.Load() {
-				routingDNS.refresh()
-			}
+	workers.Every(5*time.Second, 5*time.Second, func() {
+		if cfgBool("dns.enabled", true) && !routesStarting.Load() {
+			routingDNS.refresh()
 		}
-	}()
+	})
 }
-func (m *dnsModule) Tick() {
+func (m *dnsModule) closeListeners() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	if m.stop != nil {
+		m.stop()
+		m.stop = nil
+	}
+	m.publishClients(map[string]*dnsClientListener{}, nil)
+}
+func (m *dnsModule) Tick() { m.TickContext(context.Background()) }
+func (m *dnsModule) TickContext(ctx context.Context) {
+	m.tk.Lock()
+	defer m.tk.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	m.tickLocked()
 }
 func dnsApplyAnswer() error {
@@ -107,6 +117,7 @@ func (m *dnsModule) tickLocked() {
 	routingDNS.mu.Lock()
 	lastError := routingDNS.lastError
 	count := len(routingDNS.entries)
+	drops := fmt.Sprintf("%d / %d", routingDNS.droppedUDP, routingDNS.droppedTCP)
 	routingDNS.mu.Unlock()
 	level, state := 0, "DNS работает"
 	if lastError != "" {
@@ -115,7 +126,7 @@ func (m *dnsModule) tickLocked() {
 	if m.clientError != "" {
 		level, state, lastError = 1, "Не готов DNS для клиентов", m.clientError
 	}
-	m.setSt(level, true, state, lastError, [2]string{"UDP/TCP", m.address}, [2]string{"Кэш", fmt.Sprint(count)}, [2]string{"IPv6", "AAAA отклоняется; IPv6-маршрутизация не управляется"})
+	m.setSt(level, true, state, lastError, [2]string{"Отказано из-за нагрузки UDP / TCP", drops}, [2]string{"UDP/TCP", m.address}, [2]string{"Кэш", fmt.Sprint(count)}, [2]string{"IPv6", "AAAA отклоняется; IPv6-маршрутизация не управляется"})
 }
 func (m *dnsModule) Fields() []Field {
 	return []Field{
@@ -324,7 +335,7 @@ func (m *dnsModule) Metrics() map[string]float64 {
 	}
 	routingDNS.mu.Lock()
 	defer routingDNS.mu.Unlock()
-	return map[string]float64{"cache_entries": float64(len(routingDNS.entries)), "queries": float64(routingDNS.queries), "errors": float64(routingDNS.failures), "refused": float64(routingDNS.refused)}
+	return map[string]float64{"cache_entries": float64(len(routingDNS.entries)), "queries": float64(routingDNS.queries), "errors": float64(routingDNS.failures), "refused": float64(routingDNS.refused), "udp_overload": float64(routingDNS.droppedUDP), "tcp_overload": float64(routingDNS.droppedTCP)}
 }
 func (m *dnsModule) Tables() []Table {
 	if routingDNS == nil {
@@ -386,10 +397,6 @@ func dnsErrorReply(packet []byte, code dnsmessage.RCode) []byte {
 }
 func (e *dnsEngine) serve(packet []byte, apply func() error) []byte {
 	return e.serveWithResolver(packet, apply, e.exchange, true)
-}
-
-func (e *dnsEngine) servePeer(packet []byte, apply func() error, peer net.IP) []byte {
-	return e.servePeerOn(packet, apply, peer, "")
 }
 
 func (e *dnsEngine) servePeerOn(packet []byte, apply func() error, peer net.IP, iface string) []byte {
@@ -524,10 +531,11 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 		udp.Close()
 		return nil, err
 	}
-	slots := make(chan struct{}, 32)
+	udpSlots := dnsBudget{capacity: 24, perIP: 8}
+	tcpSlots := dnsBudget{capacity: 8, perIP: 2}
 	done := make(chan struct{})
 	var once sync.Once
-	go func() {
+	workers.Go(func() {
 		for {
 			buffer := make([]byte, 4097)
 			n, peer, err := udp.ReadFromUDP(buffer)
@@ -541,10 +549,9 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 				continue
 			}
 			packet := buffer[:n]
-			select {
-			case slots <- struct{}{}:
-				go func() {
-					defer func() { <-slots }()
+			if udpSlots.acquire(peer.IP) {
+				workers.Go(func() {
+					defer udpSlots.release(peer.IP)
 					if !policy.allows(peer.IP) {
 						return
 					}
@@ -568,12 +575,15 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 							e.sentDNS(kind, peer.IP.String(), false, reply)
 						}
 					}
-				}()
-			default:
+				})
+			} else {
+				e.mu.Lock()
+				e.droppedUDP++
+				e.mu.Unlock()
 			}
 		}
-	}()
-	go func() {
+	})
+	workers.Go(func() {
 		for {
 			c, err := tcp.Accept()
 			if err != nil {
@@ -584,13 +594,20 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 				c.Close()
 				continue
 			}
-			select {
-			case slots <- struct{}{}:
-				go func() {
+			if tcpSlots.acquire(peer.IP) {
+				workers.Go(func() {
 					defer c.Close()
-					defer func() { <-slots }()
-					for {
-						_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+					defer tcpSlots.release(peer.IP)
+					end := time.Now().Add(20 * time.Second)
+					deadline := func() time.Time {
+						d := time.Now().Add(3 * time.Second)
+						if d.After(end) {
+							return end
+						}
+						return d
+					}
+					for queries := 0; queries < 64 && time.Now().Before(end); queries++ {
+						_ = c.SetReadDeadline(deadline())
 						var size [2]byte
 						if _, err := io.ReadFull(c, size[:]); err != nil {
 							return
@@ -625,17 +642,20 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 							return
 						}
 						binary.BigEndian.PutUint16(size[:], uint16(len(reply)))
-						_ = c.SetWriteDeadline(time.Now().Add(3 * time.Second))
+						_ = c.SetWriteDeadline(deadline())
 						if written, err := c.Write(append(size[:], reply...)); err != nil || written != len(reply)+2 {
 							return
 						}
 						e.sentDNS(kind, peer.IP.String(), true, reply)
 					}
-				}()
-			default:
+				})
+			} else {
+				e.mu.Lock()
+				e.droppedTCP++
+				e.mu.Unlock()
 				c.Close()
 			}
 		}
-	}()
+	})
 	return func() { once.Do(func() { close(done); _ = udp.Close(); _ = tcp.Close() }) }, nil
 }

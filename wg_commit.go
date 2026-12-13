@@ -163,23 +163,11 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 	}
 	applyMu.Lock()
 	defer applyMu.Unlock()
-	unlock, err := lockRouteFiles()
+	unlock, err := beginNetworkChange()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if err = requireNoRelease(); err != nil {
-		return err
-	}
-	if err = requireNoNetplanChange(); err != nil {
-		return err
-	}
-	if hasRoutePending() {
-		return errRoutePending
-	}
-	if err = requireNoWGJournal(); err != nil {
-		return err
-	}
 	rtMu.Lock()
 	oldRoutes := rt
 	nextRoutes, changeRoutes := wgPeerRoutes(rt, m.d, next)
@@ -217,9 +205,6 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 		before.LiveConfig = &live
 	}
 	if err = saveJSON(wgPendingFile, &before); err != nil {
-		return err
-	}
-	if err = syncRouteDirectory(); err != nil {
 		return err
 	}
 	var wrote wgWrites

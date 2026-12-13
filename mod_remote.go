@@ -126,7 +126,7 @@ func (m *remoteMod) Set(k, v string) error {
 	if err := setCfg(k, v); err != nil {
 		return err
 	}
-	go m.Tick()
+	requestRefresh(m)
 	return nil
 }
 func (m *remoteMod) Actions() []Action {

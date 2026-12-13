@@ -468,14 +468,14 @@ func (m *flowModule) maybeDraftFromPending(profileArgs string) {
 			draftWait("Подходящий сигнал обнаружен · действует часовой лимит генерации")
 			return
 		}
-		go func() {
+		workers.Go(func() {
 			d, err := generateZapretDraft(base.Name, scenario, "flow_without_observed_reply", aiModel(), "http://127.0.0.1:11434/api/chat")
 			if err != nil {
 				Log("WARN", "zapret2: генерация по снимку потоков: %v", err)
 				return
 			}
 			Decide("INFO", "zapret2: результат генерации по снимку %s: %s", scenario, d.Status)
-		}()
+		})
 		return
 	}
 	draftWait("Сигнал обнаружен. Для действующей стратегии нет проверенной базы генерации")

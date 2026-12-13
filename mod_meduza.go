@@ -393,10 +393,10 @@ func (m *meduza) startPings(rediscover bool) {
 	if !m.pingRun.TryLock() {
 		return
 	}
-	go func() {
+	workers.Go(func() {
 		defer m.pingRun.Unlock()
 		m.pingAll(rediscover)
-	}()
+	})
 }
 
 // pingAll — пинг до сервера каждого VPN. Адрес берётся из списка VPN, из status (подключённый VPN)
@@ -510,7 +510,7 @@ func (m *meduza) loginQR() (string, error) {
 	m.lg = mdzLogin{Running: true, Until: time.Now().Add(5 * time.Minute)}
 	m.lmu.Unlock()
 	m.loginWork.Add(1)
-	go func() {
+	workers.Go(func() {
 		defer m.loginWork.Done()
 		code := S.Stream(10*time.Minute, "", m.loginLine, "meduzavpn", "login", "--qr", "--json")
 		m.lmu.Lock()
@@ -537,8 +537,8 @@ func (m *meduza) loginQR() (string, error) {
 			}
 			m.finishOperation()
 		}
-		m.Tick()
-	}()
+		refreshAfterJob(m)
+	})
 	// подождать ссылку, чтобы QR появился сразу после нажатия
 	for i := 0; i < 40; i++ {
 		m.lmu.Lock()
@@ -573,7 +573,7 @@ func (m *meduza) loginPassword(email, pass string) (string, error) {
 	m.lg = mdzLogin{Result: "Вход выполнен"}
 	m.lmu.Unlock()
 	m.loginWork.Add(1)
-	go func() {
+	workers.Go(func() {
 		defer m.loginWork.Done()
 		m.tk.Lock()
 		if cfgBool("meduza.enabled", true) {
@@ -581,8 +581,8 @@ func (m *meduza) loginPassword(email, pass string) (string, error) {
 			m.catalog(true)
 		}
 		m.finishOperation()
-		m.Tick()
-	}()
+		refreshAfterJob(m)
+	})
 	return "Вход выполнен", nil
 }
 
@@ -907,13 +907,13 @@ func (m *meduza) checkVersion(force bool) {
 	if f := m.releaseFile(); f != nil {
 		m.remote = pickStr(f, "version")
 		if !routesStarting.Load() && !m.updating && cfgBool("meduza.autoUpdate", false) && m.remote != "" && m.ver != "" && verLess(m.ver, m.remote) {
-			go func() {
+			workers.Go(func() {
 				m.tk.Lock()
 				defer m.finishOperation()
 				if cfgBool("meduza.enabled", true) {
 					m.update()
 				}
-			}()
+			})
 		}
 	}
 }
@@ -1124,15 +1124,15 @@ func (m *meduza) setLocked(k, v string) error {
 	}
 	if (k == "meduza.protocol" || k == "meduza.serviceId") && cfgBool("meduza.enabled", true) {
 		m.override = ""
-		go func() {
+		workers.Go(func() {
 			m.tk.Lock()
 			if cfgBool("meduza.enabled", true) {
 				m.cli("disconnect")
 				m.connect(m.proto())
 			}
 			m.finishOperation()
-			m.Tick()
-		}()
+			refreshAfterJob(m)
+		})
 	}
 	return nil
 }
@@ -1174,7 +1174,7 @@ func (m *meduza) Do(id string, a map[string]string) (string, error) {
 			m.tk.Unlock()
 			return "", errors.New("сначала включите MeduzaVPN")
 		}
-		go m.protoTestLocked()
+		workers.Go(m.protoTestLocked)
 		return "Тест запущен, результаты появятся в таблице", nil
 	}
 	m.tk.Lock()
@@ -1190,7 +1190,7 @@ func (m *meduza) Do(id string, a map[string]string) (string, error) {
 		if !m.connect(m.proto()) {
 			return "", errors.New("подключение не удалось — причина в журнале")
 		}
-		go m.Tick()
+		requestRefresh(m)
 		return "Туннель переподключён", nil
 	case "disconnect":
 		return "Туннель отключён, модуль выключен", m.setLocked("meduza.enabled", "false")
@@ -1205,7 +1205,7 @@ func (m *meduza) Do(id string, a map[string]string) (string, error) {
 			return "", errors.New(firstLine(out))
 		}
 		Decide("WARN", "MeduzaVPN: выполнен выход из аккаунта (из веб-интерфейса)")
-		go m.Tick()
+		requestRefresh(m)
 		return "Выход выполнен", nil
 	case "return":
 		if m.override == "" {
@@ -1215,7 +1215,7 @@ func (m *meduza) Do(id string, a map[string]string) (string, error) {
 		return "Проверен возврат к выбранному протоколу", nil
 	case "restart":
 		run("systemctl", "restart", "meduzavpnd")
-		go m.Tick()
+		requestRefresh(m)
 		return "Служба перезапущена", nil
 	case "refresh":
 		m.catalog(true)
@@ -1265,12 +1265,6 @@ func (m *meduza) Do(id string, a map[string]string) (string, error) {
 
 	}
 	return "", errors.New("неизвестное действие")
-}
-func (m *meduza) protoTest() {
-	if !m.tk.TryLock() {
-		return
-	}
-	m.protoTestLocked()
 }
 func (m *meduza) protoTestLocked() {
 	defer m.finishOperation()

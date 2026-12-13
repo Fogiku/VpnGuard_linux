@@ -2,8 +2,9 @@ package main
 
 import (
 	"maps"
-	"sync"
+
 	"time"
+	"vpnguard/internal/storage"
 )
 
 const egressExperienceFile = "egress-experience.json"
@@ -19,15 +20,17 @@ type egressExperience struct {
 	LastState string `json:"lastState"`
 }
 
-var providerExperience struct {
-	sync.Mutex
-	rows map[string]egressExperience
-}
+var providerExperience storage.History[egressExperience]
 
+func checkpointEgress(interval time.Duration) error {
+	return providerExperience.Checkpoint(interval, func(rows map[string]egressExperience) error {
+		return saveJSON(egressExperienceFile, rows)
+	})
+}
 func loadEgressExperience() {
 	var saved map[string]egressExperience
 	if loadJSON(egressExperienceFile, &saved) && len(saved) <= maxEgressExperience {
-		providerExperience.rows = saved
+		providerExperience.Load(saved)
 	}
 }
 
@@ -56,55 +59,41 @@ func recordEgressExperience(results []qualityResult, now int64) {
 	for i := range results {
 		latest[results[i].ID] = &results[i]
 	}
-	providerExperience.Lock()
-	defer providerExperience.Unlock()
-	if providerExperience.rows == nil {
-		providerExperience.rows = make(map[string]egressExperience)
-	}
-	for _, p := range egressProviders() {
-		e := p.Exit()
-		if e == nil || e.Block {
-			continue
-		}
-		id := p.ID()
-		if _, known := providerExperience.rows[id]; !known && len(providerExperience.rows) >= maxEgressExperience {
-			var oldest string
-			for key, existing := range providerExperience.rows {
-				if oldest == "" || existing.LastAt < providerExperience.rows[oldest].LastAt ||
-					(existing.LastAt == providerExperience.rows[oldest].LastAt && key < oldest) {
-					oldest = key
+	providerExperience.Update(func(rows map[string]egressExperience) {
+		for _, p := range egressProviders() {
+			e := p.Exit()
+			if e == nil || e.Block {
+				continue
+			}
+			id := p.ID()
+			storage.MakeRoom(rows, id, maxEgressExperience, func(e egressExperience) int64 { return e.LastAt })
+			row := rows[id]
+			ready := p.Ready()
+			row.Observed++
+			if ready {
+				row.Ready++
+			}
+			if r := latest[id]; r != nil && r.Loss != nil && r.Sent > 0 {
+				row.Sampled++
+				switch egressObservationState(true, r) {
+				case "no-reply":
+					row.NoReply++
+				case "degraded":
+					row.Degraded++
 				}
 			}
-			delete(providerExperience.rows, oldest)
+			row.LastAt = now
+			row.LastState = egressObservationState(ready, latest[id])
+			rows[id] = row
 		}
-		row := providerExperience.rows[id]
-		ready := p.Ready()
-		row.Observed++
-		if ready {
-			row.Ready++
-		}
-		if r := latest[id]; r != nil && r.Loss != nil && r.Sent > 0 {
-			row.Sampled++
-			switch egressObservationState(true, r) {
-			case "no-reply":
-				row.NoReply++
-			case "degraded":
-				row.Degraded++
-			}
-		}
-		row.LastAt = now
-		row.LastState = egressObservationState(ready, latest[id])
-		providerExperience.rows[id] = row
-	}
-	if err := saveJSON(egressExperienceFile, providerExperience.rows); err != nil && allow("egress.experience.write", 1, time.Minute) {
+	})
+	if err := checkpointEgress(5 * time.Minute); err != nil && allow("egress.experience.write", 1, time.Minute) {
 		Log("WARN", "История выходов: %v", err)
 	}
 }
 
 func egressExperienceView() map[string]egressExperience {
-	providerExperience.Lock()
-	defer providerExperience.Unlock()
-	return maps.Clone(providerExperience.rows)
+	return providerExperience.View()
 }
 
 type diagnosticEgressV1 struct {

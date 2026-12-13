@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"vpnguard/internal/storage"
 )
 
 const wgPendingFile = "wg-pending.json"
@@ -50,20 +51,10 @@ func writeWGConf(path, text string) error {
 	if _, ok := S.(realSys); !ok {
 		return S.WriteFile(path, text, 0600)
 	}
-	if err := savePrivateFile(path, []byte(text)); err != nil {
-		return err
-	}
-	return syncWGConfDirectory(path)
+	return savePrivateFile(path, []byte(text))
 }
 
-func syncWGConfDirectory(path string) error {
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
-}
+func syncWGConfDirectory(path string) error { return storage.SyncDir(filepath.Dir(path)) }
 
 func clearWGJournal() error {
 	if err := os.Remove(filepath.Join(DataDir, wgPendingFile)); err != nil {

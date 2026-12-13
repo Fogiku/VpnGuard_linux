@@ -261,6 +261,6 @@ func (m *meduza) changeLocation(args map[string]string) (string, error) {
 	m.cli("disconnect")
 	m.catAt = time.Time{}
 	Decide("INFO", "MeduzaVPN: запрошена смена локации VPN %s → %s", service, selected.Label)
-	go m.Tick()
+	requestRefresh(m)
 	return "MeduzaVPN принял смену локации: " + selected.Label + ". Ожидайте 1–2 минуты; шлюз переподключится автоматически.", nil
 }

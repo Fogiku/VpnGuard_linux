@@ -21,21 +21,22 @@ type dnsEntry struct {
 	Seen      time.Time
 }
 type dnsEngine struct {
-	flowNames         map[string]dnsEntry
-	videoHosts        map[string]time.Time
-	peers             map[dnsPeerKey]*dnsPeerStats
-	mu                sync.Mutex
-	entries           map[string]dnsEntry
-	applicationNames  map[string]bool
-	autoApplications  bool
-	tracked           map[string]time.Time
-	retry             map[string]time.Time
-	now               func() time.Time
-	exchange          func([]byte) ([]byte, error)
-	queries, failures uint64
-	refused           uint64
-	generation        uint64
-	lastError         string
+	flowNames              map[string]dnsEntry
+	videoHosts             map[string]time.Time
+	peers                  map[dnsPeerKey]*dnsPeerStats
+	mu                     sync.Mutex
+	entries                map[string]dnsEntry
+	applicationNames       map[string]bool
+	autoApplications       bool
+	tracked                map[string]time.Time
+	retry                  map[string]time.Time
+	now                    func() time.Time
+	exchange               func([]byte) ([]byte, error)
+	queries, failures      uint64
+	refused                uint64
+	droppedUDP, droppedTCP uint64
+	generation             uint64
+	lastError              string
 }
 
 var routingDNS *dnsEngine
@@ -404,6 +405,9 @@ func (e *dnsEngine) refresh() {
 	}
 	e.mu.Unlock()
 	for _, name := range roots {
+		if workers.Context().Err() != nil {
+			return
+		}
 		_ = e.query(name)
 		changed = true
 	}

@@ -527,22 +527,11 @@ func networkHistoryValues(values map[string]float64, now int64) {
 }
 
 func startNetworkTelemetry() {
-	go func() {
-		for {
-			collectRuleCounts()
-			if !Sim && !routesStarting.Load() {
-				checkLANReturnPaths()
-			}
-			time.Sleep(10 * time.Second)
+	workers.Every(0, 10*time.Second, func() {
+		collectRuleCounts()
+		if !Sim && !routesStarting.Load() {
+			checkLANReturnPaths()
 		}
-	}()
-	go func() {
-		time.Sleep(10 * time.Second)
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		for {
-			collectQuality()
-			<-ticker.C
-		}
-	}()
+	})
+	workers.Every(10*time.Second, 30*time.Second, collectQuality)
 }

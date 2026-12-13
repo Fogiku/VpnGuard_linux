@@ -10,9 +10,10 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"vpnguard/internal/storage"
 )
 
-const Version = "1.9.147"
+const Version = "1.9.148"
 
 var (
 	DataDir string
@@ -122,27 +123,6 @@ func setConfigValues(values map[string]string) error {
 	return nil
 }
 
-// delCfg — вернуть настройку к значению по умолчанию.
-func delCfg(key string) error {
-	unlock, err := lockConfigWrite()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	cfgMu.Lock()
-	defer cfgMu.Unlock()
-	old, had := cfgMap[key]
-	delete(cfgMap, key)
-	b, _ := json.MarshalIndent(cfgMap, "", "  ")
-	if err := saveFile("config.json", b); err != nil {
-		if had {
-			cfgMap[key] = old
-		}
-		Log("ERROR", "config.json: %v", err)
-		return err
-	}
-	return nil
-}
 func saveFile(name string, b []byte) error {
 	return savePrivateFile(filepath.Join(DataDir, name), b)
 }
@@ -151,28 +131,7 @@ func savePrivateFile(p string, b []byte) error {
 	return saveFileWithMode(p, b, 0o600)
 }
 
-func saveFileWithMode(p string, b []byte, mode os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if err = f.Chmod(mode); err == nil {
-		_, err = f.Write(b)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(tmp, p)
-}
+func saveFileWithMode(p string, b []byte, mode os.FileMode) error { return storage.Replace(p, b, mode) }
 func loadJSON(name string, v any) bool {
 	b, err := os.ReadFile(filepath.Join(DataDir, name))
 	return err == nil && json.Unmarshal(b, v) == nil
@@ -220,18 +179,20 @@ func push(ring *[]LogLine, max int, l LogLine) {
 	}
 }
 
+var diskLog = storage.Journal{FileBytes: 4 << 20, TotalBytes: 32 << 20, Days: 14}
+
 // Log — обычный журнал агента (файл data/logs + последние 500 строк для веба).
 func Log(lvl, format string, a ...any) {
 	now := time.Now()
 	l := LogLine{now.Format("2006-01-02 15:04:05"), lvl, fmt.Sprintf(format, a...)}
+	if len(l.Text) > 16384 {
+		l.Text = l.Text[:16384] + "…"
+	}
 	logMu.Lock()
 	logRing.add(l)
 	logMu.Unlock()
-	dir := filepath.Join(DataDir, "logs")
-	_ = os.MkdirAll(dir, 0o755)
-	if f, err := os.OpenFile(filepath.Join(dir, "vpnguard-"+now.Format("20060102")+".log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-		fmt.Fprintf(f, "%s [%s] %s\n", l.T, l.Lvl, l.Text)
-		f.Close()
+	if err := diskLog.Append(filepath.Join(DataDir, "logs"), now, fmt.Sprintf("%s [%s] %s\n", l.T, l.Lvl, l.Text)); err != nil && allow("agent.log.write", 1, time.Minute) {
+		fmt.Fprintln(os.Stderr, "Запись журнала VpnGuard:", err)
 	}
 }
 

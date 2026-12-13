@@ -58,14 +58,20 @@ func currentResourceBudget() resourceBudget {
 	defer governor.Unlock()
 	now := time.Now()
 	if governor.at.IsZero() || now.Sub(governor.at) >= 5*time.Second {
-		var ram, cpu, memory, io string
+		var cpu, memory, io string
+		var ram *byteUsage
 		if !Sim {
-			ram, _ = S.ReadFile("/proc/meminfo")
+			if liveKernel() {
+				ram = readHostSample().ram
+			} else {
+				data, _ := S.ReadFile("/proc/meminfo")
+				ram = memoryUsage(data)
+			}
 			cpu, _ = S.ReadFile("/proc/pressure/cpu")
 			memory, _ = S.ReadFile("/proc/pressure/memory")
 			io, _ = S.ReadFile("/proc/pressure/io")
 		}
-		governor.budget = computeResourceBudget(memoryUsage(ram), cpu, memory, io)
+		governor.budget = computeResourceBudget(ram, cpu, memory, io)
 		governor.at = now
 	}
 	return governor.budget

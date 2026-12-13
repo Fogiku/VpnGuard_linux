@@ -9,6 +9,7 @@ import (
 	"sort"
 	"sync"
 	"time"
+	"vpnguard/internal/work"
 )
 
 type Status struct {
@@ -156,6 +157,48 @@ type auxer interface{ Aux() bool }
 func isAux(m Module) bool { a, ok := m.(auxer); return ok && a.Aux() }
 
 var Mods []Module
+var workers = work.New()
+var refreshRequests sync.Map
+var detachedRefresh = struct {
+	sync.Mutex
+	pending map[Module]bool
+}{pending: make(map[Module]bool)}
+
+func requestRefresh(m Module) {
+	if workers.Context().Err() != nil {
+		return
+	}
+	if slot, ok := refreshRequests.Load(m); ok {
+		select {
+		case slot.(chan struct{}) <- struct{}{}:
+		default:
+		}
+		return
+	}
+	// Standalone module operations can precede startup of the poll loop.
+	d := &detachedRefresh
+	d.Lock()
+	if _, busy := d.pending[m]; busy {
+		d.pending[m] = true
+		d.Unlock()
+		return
+	}
+	d.pending[m] = false
+	d.Unlock()
+	workers.Go(func() {
+		for {
+			pollModuleOnce(workers.Context(), m)
+			d.Lock()
+			if !d.pending[m] || workers.Context().Err() != nil {
+				delete(d.pending, m)
+				d.Unlock()
+				return
+			}
+			d.pending[m] = false
+			d.Unlock()
+		}
+	})
+}
 
 func Register(m Module) { Mods = append(Mods, m) }
 func mod(id string) Module {
@@ -177,9 +220,12 @@ func startModules(ctx context.Context) <-chan struct{} {
 	var polls sync.WaitGroup
 	polls.Add(len(Mods))
 	for _, m := range Mods {
+		refresh := make(chan struct{}, 1)
+		refreshRequests.Store(m, refresh)
 		go func(m Module) {
+			defer refreshRequests.Delete(m)
 			defer polls.Done()
-			pollModule(ctx, m, initial)
+			pollModule(ctx, m, initial, refresh)
 		}(m)
 	}
 	done := make(chan struct{})
@@ -201,10 +247,10 @@ func startModules(ctx context.Context) <-chan struct{} {
 	return done
 }
 
-func pollModule(ctx context.Context, m Module, initial chan<- struct{}) {
+func pollModule(ctx context.Context, m Module, initial chan<- struct{}, refresh <-chan struct{}) {
 	prev := m.Status().Up
 	for ctx.Err() == nil {
-		if pollModuleOnce(m) && initial != nil {
+		if pollModuleOnce(ctx, m) && initial != nil {
 			initial <- struct{}{}
 			initial = nil
 		}
@@ -220,12 +266,14 @@ func pollModule(ctx context.Context, m Module, initial chan<- struct{}) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-refresh:
+			timer.Stop()
 		case <-timer.C:
 		}
 	}
 }
 
-func pollModuleOnce(m Module) (success bool) {
+func pollModuleOnce(ctx context.Context, m Module) (success bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			Log("ERROR", "модуль %s: сбой в проверке: %v", m.ID(), r)
@@ -235,7 +283,11 @@ func pollModuleOnce(m Module) (success bool) {
 		if requireNoNetplanChange() != nil && (m.ID() == "wg" || m.Exit() != nil) {
 			return true
 		}
-		m.Tick()
+		if poll, ok := m.(interface{ TickContext(context.Context) }); ok {
+			poll.TickContext(ctx)
+		} else {
+			m.Tick()
+		}
 	}
 	return true
 }
@@ -259,4 +311,16 @@ func (r *rate) bps(total float64) float64 {
 }
 func fb(key, title, typ, def, help string, opts ...Opt) Field {
 	return Field{Key: key, Title: title, Type: typ, Value: cfg(key, def), Help: help, Options: opts}
+}
+
+// A job already on a worker may complete synchronously in standalone mode.
+func refreshAfterJob(m Module) {
+	if workers.Context().Err() != nil {
+		return
+	}
+	if _, ok := refreshRequests.Load(m); ok {
+		requestRefresh(m)
+		return
+	}
+	m.Tick()
 }

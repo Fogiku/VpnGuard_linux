@@ -57,9 +57,9 @@ func flowEventProgram() string {
 		"events = types.ModuleType('flow_events')\nexec(" + strconv.QuoteToASCII(flowEventsScript) + ", events.__dict__)\nevents.stream_events()\n"
 }
 func startFlowEvents(r flowEventRunner) *flowEventSession {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(workers.Context())
 	s := &flowEventSession{cancel: cancel, done: make(chan struct{}), last: time.Now()}
-	go func() {
+	workers.Go(func() {
 		defer close(s.done)
 		defer cancel()
 		defer func() { s.mu.Lock(); s.frame = flowEventFrame{}; s.failed = true; s.mu.Unlock() }()
@@ -84,8 +84,8 @@ func startFlowEvents(r flowEventRunner) *flowEventSession {
 			s.last = time.Now()
 			return nil
 		})
-	}()
-	go func() {
+	})
+	workers.Go(func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
@@ -106,7 +106,7 @@ func startFlowEvents(r flowEventRunner) *flowEventSession {
 				}
 			}
 		}
-	}()
+	})
 	return s
 }
 func (s *flowEventSession) stop() {

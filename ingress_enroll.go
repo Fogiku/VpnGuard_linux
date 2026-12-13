@@ -99,10 +99,6 @@ func enrollIngressPrefix(zones []IngressZone, iface string, prefix netip.Prefix,
 	return append(zones, IngressZone{Interface: iface, Role: "lan", Shared: shared, Sources: []string{prefix.String()}}), true
 }
 
-func registerLocalIngress(req ingressEnrollment, requester string) error {
-	return saveLANEnrollment(req, nil, requester)
-}
-
 func saveLANEnrollment(req ingressEnrollment, policy *lanObject, requester string) error {
 	if req.Type == "router" && policy == nil {
 		return errors.New("для регистрации маршрутизатора используйте «Клиенты и сети»")

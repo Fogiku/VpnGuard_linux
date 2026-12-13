@@ -43,10 +43,6 @@ func (s *routeSnapshot) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func ownedRule(line string) ([]string, bool) {
-	return resourceRule(line, legacyRouteResources())
-}
-
 func snapshotRoutes() (*routeSnapshot, error) {
 	resources, err := currentRouteResources()
 	if err != nil {
@@ -91,9 +87,6 @@ func snapshotRoutes() (*routeSnapshot, error) {
 	return s, nil
 }
 
-func ownedDefaults(out string) map[string][]string {
-	return resourceDefaults(out, legacyRouteResources())
-}
 func resourceDefaults(out string, resources []routeResource) map[string][]string {
 	defaults := map[string][]string{}
 	for _, table := range resourceTables(resources) {

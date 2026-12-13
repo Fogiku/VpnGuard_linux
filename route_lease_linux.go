@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"vpnguard/internal/storage"
 )
 
 func lockRouteFiles() (func(), error) {
@@ -28,11 +29,4 @@ func lockGatewayFileWithFlags(name string, flags int) (func(), error) {
 	}
 	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
 }
-func syncRouteDirectory() error {
-	f, err := os.Open(DataDir)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return f.Sync()
-}
+func syncRouteDirectory() error { return storage.SyncDir(DataDir) }

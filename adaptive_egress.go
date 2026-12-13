@@ -17,9 +17,6 @@ type egressRecommendation struct {
 
 // Recommendations compare observed paths only within the configured policy.
 // ICMP scores have meaning only for the same target and registered interface.
-func recommendEgress(id string, policy ExitPolicy, available egressSnapshot, interfaces map[string]string, samples []qualityResult, target string, now time.Time) *egressRecommendation {
-	return rankedEgress(id, policy, available, interfaces, samples, target, now).best()
-}
 
 type egressRanking []egressRecommendation
 

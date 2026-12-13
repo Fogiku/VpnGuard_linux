@@ -23,7 +23,7 @@ func (m *zapret2) startComparison(request string) {
 	targets, video, key := m.targets(), cfg("zapret.reserveVideo", "jNQXAC9IVRw"), m.poolKey("")
 	m.compareBusy = true
 	m.compareStatus = "Начато сравнение в испытательной сети"
-	go func() {
+	workers.Go(func() {
 		defer m.setProgress("compare", "", 0, 0)
 		defer func() { m.tk.Lock(); m.compareBusy = false; m.tk.Unlock() }()
 		valid := func() bool {
@@ -173,5 +173,5 @@ func (m *zapret2) startComparison(request string) {
 			}
 			m.pruneExpired(expired)
 		}
-	}()
+	})
 }

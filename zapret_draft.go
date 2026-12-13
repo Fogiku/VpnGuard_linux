@@ -257,7 +257,7 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 2048, "num_predict": 384, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": instruction}, {"role": "user", "content": string(input)}}})
 	client := http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	updateAI(id, func(e *aiEntry) { e.Request = payload; e.State = "Ожидание ответа Ollama" })
-	resp, err := client.Post(endpoint, "application/json", bytes.NewReader(payload))
+	resp, err := postAI(&client, endpoint, payload)
 	if err != nil {
 		return draft, ollamaRequestError(err)
 	}
@@ -309,13 +309,13 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 	}
 	if !Sim && cfgBool("zapret.reservePool", false) && symptom != "reserve_capacity" {
 		m := mod("zapret").(*zapret2)
-		go func() {
+		workers.Go(func() {
 			m.tk.Lock()
 			defer m.tk.Unlock()
 			if cfgBool("zapret.enabled", true) {
 				m.maintainPool(m.index(m.running))
 			}
-		}()
+		})
 	}
 	return draft, nil
 }
@@ -329,4 +329,13 @@ func ollamaRequestError(err error) error {
 		return errors.New("Истекло время ожидания ответа Ollama при генерации (лимит запроса 10 минут)")
 	}
 	return fmt.Errorf("Ошибка обмена с Ollama: %w", err)
+}
+
+func postAI(client *http.Client, endpoint string, payload []byte) (*http.Response, error) {
+	r, err := http.NewRequestWithContext(workers.Context(), http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	r.Header.Set("Content-Type", "application/json")
+	return client.Do(r)
 }

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -65,8 +66,6 @@ func forecastExit(id string, policy ExitPolicy, available egressSnapshot) map[st
 	}
 	return map[string]string{"current": choose(false, false), "primaryDown": choose(true, false), "bothDown": choose(true, true)}
 }
-
-func buildState() map[string]any { return buildPageState("", 0, "") }
 
 func buildPageState(page string, flowOffset int, flowClient string) map[string]any {
 	window := currentTraffic()
@@ -540,6 +539,16 @@ func webHandler(addr string) http.Handler {
 					return
 				}
 			}
+			reject := func(code int, message string) {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(code)
+				js(w, map[string]string{"error": message})
+			}
+			if !post && r.Method != http.MethodGet {
+				w.Header().Set("Allow", http.MethodGet)
+				reject(http.StatusMethodNotAllowed, "Для чтения требуется GET")
+				return
+			}
 			body := map[string]json.RawMessage{}
 			if post {
 				if r.Method != http.MethodPost || r.Header.Get("X-VG") == "" {
@@ -547,7 +556,20 @@ func webHandler(addr string) http.Handler {
 					js(w, map[string]string{"error": "изменения принимаются только POST-запросом из веб-интерфейса"})
 					return
 				}
-				_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+				data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+				if err != nil {
+					var limit *http.MaxBytesError
+					if errors.As(err, &limit) {
+						reject(http.StatusRequestEntityTooLarge, "Размер запроса превышает 1 МиБ")
+					} else {
+						reject(http.StatusBadRequest, "Не удалось прочитать запрос")
+					}
+					return
+				}
+				if json.Unmarshal(data, &body) != nil || body == nil || !validActionFields(path, body) {
+					reject(http.StatusBadRequest, "Ожидается один корректный объект JSON")
+					return
+				}
 			}
 			host, _, _ := net.SplitHostPort(r.RemoteAddr)
 			body["_flowClient"], _ = json.Marshal(r.URL.Query().Get("client"))
@@ -833,7 +855,11 @@ func webHandler(addr string) http.Handler {
 			return nil, errNoModule
 		}
 		args := map[string]string{}
-		_ = json.Unmarshal(b["args"], &args)
+		if raw, ok := b["args"]; ok {
+			if err := json.Unmarshal(raw, &args); err != nil {
+				return nil, err
+			}
+		}
 		action := str(b, "action")
 		if m.ID() == "awg" && action == "stop" || m.ID() == "meduza" && action == "disconnect" {
 			return "Модуль остановлен", setModuleLifecycle(m.ID(), false)
@@ -1007,13 +1033,15 @@ func webHandler(addr string) http.Handler {
 			return nil, errNoSim
 		}
 		var on bool
-		_ = json.Unmarshal(b["on"], &on)
+		if err := json.Unmarshal(b["on"], &on); err != nil {
+			return nil, errors.New("укажите состояние имитации")
+		}
 		sim.SetFault(str(b, "id"), on)
 		for _, m := range Mods {
 			if !moduleOperational(m) {
 				continue
 			}
-			go m.Tick()
+			requestRefresh(m)
 		}
 		return "Имитация: состояние изменено", nil
 	})
@@ -1023,4 +1051,28 @@ func webHandler(addr string) http.Handler {
 func unifiedRecoveryExperience() map[string]any {
 	return map[string]any{"schemaVersion": 1, "exits": egressExperienceView(), "strategies": strategyExperienceView(),
 		"trials": recoveryExperienceView(), "applications": recoveryApplicationSearchView(), "applicationProfiles": scopedZapretProfilesView()}
+}
+
+func validActionFields(path string, body map[string]json.RawMessage) bool {
+	isString := func(raw json.RawMessage) bool { return len(raw) > 0 && raw[0] == '"' }
+	switch path {
+	case "set":
+		return isString(body["module"]) && isString(body["key"]) && isString(body["value"])
+	case "do":
+		if !isString(body["module"]) || !isString(body["action"]) {
+			return false
+		}
+		if raw, ok := body["args"]; ok {
+			var args map[string]json.RawMessage
+			if json.Unmarshal(raw, &args) != nil || args == nil {
+				return false
+			}
+			for _, v := range args {
+				if !isString(v) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }

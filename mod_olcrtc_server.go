@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	_ "embed"
@@ -10,15 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"vpnguard/internal/command"
 )
 
 //go:embed deploy/vpnguard-olcrtc-peer@.service
@@ -57,34 +54,22 @@ func ensureOlcInstalled() error {
 	if olcInstalled() {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithTimeout(workers.Context(), 30*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-eu")
-	cmd.WaitDelay = 2 * time.Second
-	cmd.Stdin = strings.NewReader(olcInstaller)
 	olcProgress.Lock()
 	olcProgress.start, olcProgress.end = time.Now(), time.Time{}
 	olcProgress.stage, olcProgress.result = "Подготовка установки", ""
 	olcProgress.Unlock()
 
-	var output bytes.Buffer
-	reader, writer := io.Pipe()
-	cmd.Stdout, cmd.Stderr = writer, &output
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		scanner := bufio.NewScanner(reader)
-		for scanner.Scan() {
-			olcProgress.Lock()
-			olcProgress.stage = scanner.Text()
-			olcProgress.Unlock()
-		}
-		reader.Close()
-	}()
-	err := cmd.Run()
-	writer.Close()
-	<-done
-
+	_, output, code := command.Run(ctx, 30*time.Minute, olcInstaller, "sh", []string{"-eu"}, true, func(line string) {
+		olcProgress.Lock()
+		olcProgress.stage = line
+		olcProgress.Unlock()
+	})
+	var err error
+	if code != 0 {
+		err = fmt.Errorf("код выхода %d", code)
+	}
 	olcProgress.Lock()
 	stage := olcProgress.stage
 	olcProgress.end = time.Now()
@@ -94,7 +79,7 @@ func ensureOlcInstalled() error {
 			err = errors.New("превышен предел установки в 30 минут")
 		}
 		err = fmt.Errorf("установка olcRTC, этап «%s»: %w", stage, err)
-		if detail := strings.TrimSpace(output.String()); detail != "" {
+		if detail := strings.TrimSpace(output); detail != "" {
 			err = fmt.Errorf("%w: %s", err, detail)
 		}
 		olcProgress.result = err.Error()

@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"vpnguard/internal/work"
 )
 
 type routeApplyStatus struct {
@@ -89,7 +90,7 @@ var (
 	applied            string
 	previousState      *routeSnapshot
 	applyInfo          string
-	applyTmr           *time.Timer
+	routeBatch         = work.NewBatch(700*time.Millisecond, 3*time.Second)
 	wasDown            sync.Map // выходы, о сбое которых уже записано решение
 )
 
@@ -1172,9 +1173,6 @@ func applyLocked(reason string) error {
 	Log("INFO", "маршруты применены: %s", applyInfo)
 	return nil
 }
-func Rollback() error {
-	return RollbackFrom("")
-}
 func RollbackFrom(requester string) error {
 	applyMu.Lock()
 	defer applyMu.Unlock()
@@ -1223,14 +1221,12 @@ func applySoon(reason string) {
 }
 
 func applySoonWithHistory(reason string, keepLast bool) {
-	rtMu.Lock()
-	defer rtMu.Unlock()
-	if applyTmr != nil {
-		applyTmr.Stop()
-	}
-	applyTmr = time.AfterFunc(700*time.Millisecond, func() { _ = applyRoutes(reason, keepLast) })
+	routeBatch.Request(reason, keepLast, false)
 }
 func startRoutes() {
+	workers.Go(func() {
+		routeBatch.Run(workers.Context(), func(reason string, keep bool) { _ = applyRoutes(reason, keep) })
+	})
 	Subscribe(func(ev, data string) {
 		if routesStarting.Load() {
 			return
@@ -1254,24 +1250,18 @@ func startRoutes() {
 					}
 				}
 			}
-			applySoon(ev + " " + data)
+			routeBatch.Request(ev+" "+data, true, ev == "exit.changed")
 		}
 	})
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for tick := 1; ; tick++ {
-			<-ticker.C
-			if routeDrift() {
-				_ = applyRoutes("восстановление правил ядра", false)
-			} else if tick%10 == 0 {
-				_ = Apply("обновление адресов доменов")
-			}
+	tick := 0
+	workers.Every(time.Minute, time.Minute, func() {
+		tick++
+		if routeDrift() {
+			_ = applyRoutes("восстановление правил ядра", false)
+		} else if tick%10 == 0 {
+			_ = Apply("обновление адресов доменов")
 		}
-	}()
-}
-func setRoutes(n Routes) error {
-	return setRoutesFrom(n, "")
+	})
 }
 func setRoutesFrom(n Routes, requester string) error {
 	return setRoutesRevision(n, requester, "")

@@ -150,7 +150,7 @@ func startEgressRecovery(ctx context.Context) {
 	if Sim {
 		return
 	}
-	go func() {
+	workers.Go(func() {
 		timer := time.NewTicker(20 * time.Second)
 		defer timer.Stop()
 		absent := false
@@ -172,5 +172,5 @@ func startEgressRecovery(ctx context.Context) {
 				absent = missing
 			}
 		}
-	}()
+	})
 }

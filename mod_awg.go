@@ -304,13 +304,13 @@ func (m *awg) Set(k, v string) error {
 			return err
 		}
 		Emit("routes.changed", "awg")
-		go m.Tick()
+		requestRefresh(m)
 		return nil
 	}
 	if err := setCfg(k, v); err != nil {
 		return err
 	}
-	go m.Tick()
+	requestRefresh(m)
 	return nil
 }
 
@@ -426,7 +426,7 @@ func (m *awg) Do(id string, a map[string]string) (string, error) {
 		if err := awgServiceAction("restart", m.unit()); err != nil {
 			return "", err
 		}
-		go m.Tick()
+		requestRefresh(m)
 		return "Туннель перезапущен", nil
 	case "stop":
 		m.tk.Lock()

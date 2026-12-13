@@ -86,7 +86,7 @@ func setupLocalAI(model string) (string, error) {
 	}
 	aiSetup.running, aiSetup.status = true, "Проверка Ollama"
 	aiSetup.Unlock()
-	go func() {
+	workers.Go(func() {
 		msg, err := prepareLocalAI(S, model, func(s string) { aiSetup.Lock(); aiSetup.status = s; aiSetup.Unlock() })
 		aiSetup.Lock()
 		defer aiSetup.Unlock()
@@ -95,7 +95,7 @@ func setupLocalAI(model string) (string, error) {
 		if err != nil {
 			aiSetup.status = err.Error()
 		}
-	}()
+	})
 	return "Начата настройка. Состояние отображается в таблице «Локальный ИИ».", nil
 }
 

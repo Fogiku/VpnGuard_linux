@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -250,7 +249,7 @@ func adviseReserve(model string, names []string, experience []learnedProfile) (s
 	id := beginAI(model, "zapret2", "Приоритет очереди")
 	updateAI(id, func(e *aiEntry) { e.Request = payload; e.State = "Оценка очереди" })
 	client := http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Post("http://127.0.0.1:11434/api/chat", "application/json", bytes.NewReader(payload))
+	resp, err := postAI(&client, "http://127.0.0.1:11434/api/chat", payload)
 	if err != nil {
 		message := "Нет соединения с Ollama"
 		if os.IsTimeout(err) {
