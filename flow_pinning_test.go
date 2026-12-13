@@ -69,8 +69,8 @@ func TestFlowPinningIsolatedKernel(t *testing.T) {
 		{"nsenter", "-t", pid, "-n", "ip", "addr", "add", "10.253.0.2/24", "dev", "client0"},
 		{"nsenter", "-t", pid, "-n", "ip", "link", "set", "client0", "up"},
 		{"nsenter", "-t", pid, "-n", "ip", "route", "add", "default", "via", "10.253.0.1"},
-		{"ip", "link", "add", "out0", "type", "dummy"}, {"ip", "addr", "add", "192.0.2.1/24", "dev", "out0"}, {"ip", "link", "set", "out0", "up"},
-		{"ip", "link", "add", "out1", "type", "dummy"}, {"ip", "addr", "add", "192.0.3.1/24", "dev", "out1"}, {"ip", "link", "set", "out1", "up"},
+		{"ip", "link", "add", "out0", "type", "veth", "peer", "name", "sink0"}, {"ip", "link", "set", "sink0", "up"}, {"ip", "addr", "add", "192.0.2.1/24", "dev", "out0"}, {"ip", "link", "set", "out0", "up"},
+		{"ip", "link", "add", "out1", "type", "veth", "peer", "name", "sink1"}, {"ip", "link", "set", "sink1", "up"}, {"ip", "addr", "add", "192.0.3.1/24", "dev", "out1"}, {"ip", "link", "set", "out1", "up"},
 		{"ip", "route", "add", "default", "dev", "out0"}, {"ip", "route", "add", "default", "dev", "out1", "table", "101"},
 		{"ip", "rule", "add", "fwmark", "0x11", "lookup", "101", "priority", "1101"},
 		{"sysctl", "-w", "net.ipv4.ip_forward=1"},
@@ -93,6 +93,9 @@ func TestFlowPinningIsolatedKernel(t *testing.T) {
 	 chain count { type filter hook forward priority 10; policy accept;
   udp sport 41001 meta mark 0x14 counter comment "old_direct"
   udp sport 41001 meta mark 0x11 counter comment "old_moved"
+  udp sport 41003 ip daddr {198.51.100.11,203.0.113.25} udp dport 9100-9105 oifname "out1" counter comment "service_vpn"
+  udp sport 41003 ip daddr 198.51.100.11 udp dport 9106 oifname "out0" counter comment "other_port"
+  udp sport 41003 ip daddr 198.51.100.12 udp dport 9100 oifname "out0" counter comment "other_direct"
   udp sport 41002 meta mark 0x11 counter comment "new_vpn"
   udp sport {41001,41002} ct mark & 0xff00ffff != 0x80000001 counter comment "foreign_bits_lost"
  }
@@ -188,6 +191,41 @@ n=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);n.bind(('10.253.0.2',41002));n
 	if readCounters()["new_vpn"] != 1 {
 		t.Fatal("pinned flow passed forward after exit failure")
 	}
+	// A watched DNS answer and a static network share the application's port
+	// scope. Check the actual forwarding interface for hits and misses.
+	mod("meduza").(*flowTestExit).setSt(0, true, "up", "")
+	oldDNS := routingDNS
+	defer func() { routingDNS = oldDNS }()
+	routingDNS = newDNSEngine(func(q []byte) ([]byte, error) {
+		return dnsTestResponse(q, dnsTestA("cdn.voice.test", "198.51.100.11", 60)), nil
+	})
+	rt.Services = map[string]routeService{"voice": {Name: "Voice", Domains: []string{"voice.test"}, Addresses: []string{"203.0.113.0/24"}, Ports: []string{"udp:9100-9105"}}}
+	rt.Profiles[0].Rules = []Rule{{ID: "chat", Match: "service:voice", Exit: "meduza"}, {ID: "last", Last: true, Exit: "direct"}}
+	routingDNS.watchServices(rt)
+	q, _ := dnsRequest("cdn.voice.test")
+	reply, err := dnsQuestion(routingDNS.serve(q, func() error { apply(); return nil }), true)
+	if err != nil || len(reply.Answers) != 1 {
+		t.Fatal("missing response", err)
+	}
+	out, code = run("nsenter", "-t", pid, "-n", "python3", "-c", `import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+s.bind(('10.253.0.2',41003))
+for dst in [('198.51.100.11',9100),('203.0.113.25',9105),('198.51.100.11',9106),('198.51.100.12',9100)]:
+    s.sendto(b'voice',dst)`)
+	if code != 0 {
+		t.Fatal(out)
+	}
+	for i := 0; i < 100; i++ {
+		c = readCounters()
+		if c["service_vpn"]+c["other_direct"]+c["other_port"] >= 4 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c["service_vpn"] != 2 || c["other_direct"] != 1 || c["other_port"] != 1 {
+		t.Fatalf("wrong application egress: %v", c)
+	}
+
 }
 
 func TestVPNForwardChecksActualEgress(t *testing.T) {

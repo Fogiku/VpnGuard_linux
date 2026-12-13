@@ -21,7 +21,7 @@ GROUPS = {
         "AmneziaWG Client", "olcRTC", "External TUN", "Добавить выход",
     ],
     "УПРАВЛЕНИЕ ТРАФИКОМ": [
-        "Глобальная политика", "Правила маршрутизации", "DNS", "Потоки и приложения", "Проблемный трафик",
+        "Глобальная политика", "Правила маршрутизации", "Приложения и сервисы", "DNS", "Потоки и приложения", "Проблемный трафик",
     ],
     "АДАПТИВНОЕ УПРАВЛЕНИЕ": [
         "Adaptive Controller", "Поиск стратегий", "База опыта", "Резервы и восстановление", "Искусственный интеллект",
@@ -312,6 +312,49 @@ def replay(binary, executable):
                     ]:
                         visit(name)
                         expect(content.locator(marker).first).to_be_visible()
+
+                    visit("Приложения и сервисы")
+                    content.locator("#service-search").fill("Discord")
+                    discord = content.locator(".service-entry:visible")
+                    expect(discord).to_have_count(1)
+                    discord.get_by_role("button", name="Состав и настройка").click()
+                    editor = page.locator("#service-editor")
+                    assert "discord.com" in editor.locator("#service-domains").input_value().splitlines()
+                    editor.locator("#service-dns summary").click()
+                    expect(editor.locator("#service-live")).to_contain_text("discord.com · 198.18.")
+                    editor.locator("#service-cancel").click()
+                    content.locator("#service-add").click()
+                    editor.locator("#service-name").fill("Example Voice")
+                    editor.locator("#service-domains").fill("Example.org, full:voice.example.net")
+                    editor.locator("#service-addresses").fill("192.0.2.12")
+                    editor.locator("#service-ports").fill("udp:3000-3010, tcp:443")
+                    editor.get_by_role("button", name="Сохранить").click()
+                    expect(editor).to_have_count(0)
+                    visit("Правила маршрутизации")
+                    content.locator("#nrw").select_option(label="Example Voice")
+                    content.locator("#nrx").select_option("direct")
+                    content.locator("#frule button[type=submit]").click()
+                    rule = content.locator("[data-rule]").filter(has_text="Example Voice")
+                    expect(rule).to_contain_text("udp:3000-3010")
+                    rule.get_by_role("button", name="Изменить").click()
+                    assert page.locator("#edit-preset").input_value().startswith("service:")
+                    page.keyboard.press("Escape")
+                    visit("Приложения и сервисы")
+                    entry = content.locator(".service-entry").filter(has_text="Example Voice")
+                    expect(entry.locator("[data-service-delete]")).to_be_disabled()
+                    entry.locator("[data-service-edit]").click()
+                    editor.locator("#service-ports").fill("udp:9000")
+                    editor.get_by_role("button", name="Сохранить").click()
+                    expect(editor).to_have_count(0)
+                    visit("Правила маршрутизации")
+                    expect(rule).to_contain_text("udp:9000")
+                    rule.get_by_role("button", name="Изменить").click()
+                    page.locator("#edit-preset").select_option(label="Discord")
+                    page.locator("#edit-rule button[type=submit]").click()
+                    expect(page.locator("#edit-rule")).to_have_count(0)
+                    saved = json.loads((root / "routes.json").read_text())
+                    assert any("discord.com" in row["domains"] for row in saved["services"].values())
+                    assert any(row["domains"] == ["example.org", "full:voice.example.net"] for row in saved["services"].values())
 
                     visit("Проблемный трафик")
                     content.get_by_role("button", name="Изменить прикладные политики").click()

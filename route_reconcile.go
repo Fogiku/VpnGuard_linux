@@ -94,7 +94,7 @@ func (p compiledRoutes) uncertainDNS(previous Routes, zones []IngressZone) map[s
 	check := func(prefix string, rules []Rule) {
 		for _, rule := range rules {
 			tag := safeRuleTag(prefix + "_" + rule.ID)
-			if text, ok := p.dnsConditions[tag]; ok && !rule.Disabled && matchText(rule) == text {
+			if text, ok := p.dnsConditions[tag]; ok && !rule.Disabled && previous.condition(rule) == text {
 				out[tag] = p.missingDNS[tag]
 			}
 		}

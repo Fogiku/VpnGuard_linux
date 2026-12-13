@@ -82,7 +82,7 @@ func validateRouteEdits(model Routes) error {
 			if rule.Disabled {
 				continue
 			}
-			parts := strings.FieldsFunc(strings.ToLower(matchText(rule)), func(c rune) bool {
+			parts := strings.FieldsFunc(strings.ToLower(model.condition(rule)), func(c rune) bool {
 				return c == ',' || c == ' ' || c == '\n' || c == '\t'
 			})
 			slices.Sort(parts)

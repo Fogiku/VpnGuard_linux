@@ -76,6 +76,7 @@ type Routes struct {
 	Overrides    map[string][]Rule            `json:"overrides"` // IP клиента → правила поверх профиля
 	Policy       map[string]ExitPolicy        `json:"policy"`
 	Global       *GlobalEgressPolicy          `json:"global,omitempty"`
+	Services     map[string]routeService      `json:"services,omitempty"`
 	Applications map[string]ApplicationPolicy `json:"applications,omitempty"`
 	LAN          map[string]lanObject         `json:"lan,omitempty"`
 }
@@ -272,6 +273,9 @@ func matchText(r Rule) string {
 	return r.Match
 }
 func validateRoutes(r *Routes) error {
+	if err := validateServices(r.Services); err != nil {
+		return err
+	}
 	if err := validateGlobalEgress(r.Global); err != nil {
 		return err
 	}
@@ -320,6 +324,12 @@ func validateRoutes(r *Routes) error {
 		for _, x := range rules {
 			if m := findEgress(x.Exit); x.Exit != globalEgressID && (m == nil || m.Exit() == nil) {
 				return errors.New(where + ": у правила «" + x.Title + "» неизвестный выход")
+			}
+			if id, ok := serviceID(x); ok {
+				if _, exists := r.Services[id]; !exists || x.Last || x.Preset != "" {
+					return fmt.Errorf("%s: у правила «%s» неизвестное приложение или совмещены разные условия", where, x.Title)
+				}
+				continue
 			}
 			if name, app := ruleApplication(x); app {
 				if _, ok := r.Applications[name]; !ok || x.Last || x.Preset != "" {
@@ -687,19 +697,29 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			}
 			return
 		}
-		text := matchText(r)
-		match, found := matches[text]
+		text := model.condition(r)
+		id, service := serviceID(r)
+		cacheKey := text
+		if service {
+			cacheKey = "service:" + id
+		}
+		match, found := matches[cacheKey]
 		if !found {
-			match.addresses, match.ports, _ = resolveMatch(text, true, &match.missing)
-			if len(match.addresses) == 0 {
-				for _, token := range strings.FieldsFunc(text, func(c rune) bool { return c == ',' || unicode.IsSpace(c) }) {
-					if reDomain.MatchString(strings.ToLower(strings.TrimSpace(token))) {
-						match.pendingDNS = true
-						break
+			if service {
+				match.addresses, match.ports, match.missing = model.Services[id].resolve()
+				match.pendingDNS = len(match.addresses) == 0
+			} else {
+				match.addresses, match.ports, _ = resolveMatch(text, true, &match.missing)
+				if len(match.addresses) == 0 {
+					for _, token := range strings.FieldsFunc(text, func(c rune) bool { return c == ',' || unicode.IsSpace(c) }) {
+						if reDomain.MatchString(strings.ToLower(strings.TrimSpace(token))) {
+							match.pendingDNS = true
+							break
+						}
 					}
 				}
 			}
-			matches[text] = match
+			matches[cacheKey] = match
 		}
 		if len(match.missing) > 0 {
 			plan.missingDNS[key] = match.missing
@@ -1042,8 +1062,10 @@ func applyLocked(reason string) error {
 	}
 	if routingDNS != nil {
 		rtMu.Lock()
+		model := rt
 		applications, autoApps := rt.Applications, globalApplicationDiscovery(rt.Global)
 		rtMu.Unlock()
+		routingDNS.watchServices(model)
 		routingDNS.watchApplications(applications, autoApps)
 	}
 	reg, err := resolveRouteRegistry(false)
@@ -1327,6 +1349,11 @@ func routeFingerprint(r Routes) string {
 	b, _ := json.Marshal(r)
 	var copy Routes
 	json.Unmarshal(b, &copy)
+	copy.Services = copy.activeServices()
+	for id, s := range copy.Services {
+		s.Name = ""
+		copy.Services[id] = s
+	}
 	for i := range copy.Profiles {
 		copy.Profiles[i].Name = ""
 		for j := range copy.Profiles[i].Rules {

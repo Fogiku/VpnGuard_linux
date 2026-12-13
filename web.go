@@ -295,9 +295,13 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	if page == "clients" {
 		out["lanClients"] = viewLAN(model, zones, now, traffic)
 	}
-	if slices.Contains([]string{"", "routes", "global", "adaptive", "problem-traffic", "egress", "wg-client", "olc", "external-tun", "awg"}, page) {
+	if slices.Contains([]string{"", "routes", "route-services", "global", "adaptive", "problem-traffic", "egress", "wg-client", "olc", "external-tun", "awg"}, page) {
 		routePage := out["routes"].(map[string]any)
 		routePage["configuration"], routePage["revision"] = model, revision
+		if page == "routes" || page == "route-services" {
+			routePage["serviceTemplates"] = serviceTemplates()
+			routePage["serviceDNS"] = routingDNS != nil && cfgBool("dns.enabled", true)
+		}
 		routePage["globalDecision"] = map[string]any{"exit": globalExit, "state": globalState, "reason": globalReason}
 		if problem.IsValid() {
 			routePage["problemTraffic"] = map[string]any{"target": problem.String(), "reserve": reserve, "cause": evidence.Cause, "observedAt": evidence.ObservedAt}
@@ -574,6 +578,7 @@ func webHandler(addr string) http.Handler {
 			host, _, _ := net.SplitHostPort(r.RemoteAddr)
 			body["_flowClient"], _ = json.Marshal(r.URL.Query().Get("client"))
 			body["_offset"], _ = json.Marshal(r.URL.Query().Get("offset"))
+			body["_service"], _ = json.Marshal(r.URL.Query().Get("service"))
 			body["_page"], _ = json.Marshal(r.URL.Query().Get("page"))
 			body["_remoteIP"], _ = json.Marshal(host)
 			body["_routeProtocol"], _ = json.Marshal(r.Header.Get("X-VG-Route-Confirm"))
@@ -907,6 +912,19 @@ func webHandler(addr string) http.Handler {
 			}
 		}
 		return nil, errNoField
+	})
+	api("routes/service-dns", false, func(body map[string]json.RawMessage) (any, error) {
+		id := str(body, "_service")
+		rtMu.Lock()
+		s, ok := rt.Services[id]
+		rtMu.Unlock()
+		if !ok {
+			s, ok = serviceTemplates()[id]
+		}
+		if !ok {
+			return nil, errors.New("неизвестное приложение")
+		}
+		return serviceAnswers(s), nil
 	})
 	api("routes", true, func(b map[string]json.RawMessage) (any, error) {
 		if err := routeProtocol(b); err != nil {

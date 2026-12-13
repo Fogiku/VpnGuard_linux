@@ -49,7 +49,7 @@ const NAVIGATION = [
     ['awg-server', 'AmneziaWG Server'], ['add-ingress', 'Добавить сервис']]],
   ['ИСХОДЯЩИЕ СЕРВИСЫ', [['egress', 'Обзор интернет-выходов'], ['direct', 'Direct'], ['zapret', 'zapret2'], ['meduza', 'MeduzaVPN'],
     ['wg-client', 'WireGuard Client'], ['awg', 'AmneziaWG Client'], ['olc', 'olcRTC'], ['external-tun', 'External TUN'], ['add-egress', 'Добавить выход']]],
-  ['УПРАВЛЕНИЕ ТРАФИКОМ', [['global', 'Глобальная политика'], ['routes', 'Правила маршрутизации'], ['dns', 'DNS'],
+  ['УПРАВЛЕНИЕ ТРАФИКОМ', [['global', 'Глобальная политика'], ['routes', 'Правила маршрутизации'], ['route-services', 'Приложения и сервисы'], ['dns', 'DNS'],
     ['flows', 'Потоки и приложения'], ['problem-traffic', 'Проблемный трафик']]],
   ['АДАПТИВНОЕ УПРАВЛЕНИЕ', [['adaptive', 'Adaptive Controller'], ['strategies', 'Поиск стратегий'], ['experience', 'База опыта'],
     ['recovery', 'Резервы и восстановление'], ['ai', 'Искусственный интеллект']]],
@@ -66,6 +66,7 @@ const navGlyphs = {
   egress:'M11 4H5v16h6m-1-8h11m-4-4 4 4-4 4',
   add:'M12 4v16M4 12h16',
   global:'m9 15 6-6m-8 9-2 2a2 2 0 0 1-3-3l4-4a2 2 0 0 1 3 0m6-2a2 2 0 0 0 3 0l4-4a2 2 0 0 0-3-3l-2 2',
+  'route-services':'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   routes:'M3 4h18l-7 8v6l-4 2v-8z',
   dns:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0zM2 12h20m-10-10c6 5 6 15 0 20-6-5-6-15 0-20z',
   flows:'M3 4h18v16H3z m2 9h3l3-5 3 8 3-4h2',
@@ -528,7 +529,7 @@ function render() {
   const fn = {home: pHome, gateway: pGateway, clients: pClients, 'local-networks': pLocalNetworks,
     ingress: pIngress, lan: pIngress, 'awg-server': pIngress, 'add-ingress': pAddIngress,
     egress: pEgress, direct: pEgress, 'wg-client': pEgress, olc: pEgress, 'external-tun': pEgress, 'add-egress': pAddEgress,
-    global: pGlobal, routes: pRoutes, 'problem-traffic': pProblemTraffic, adaptive: pAdaptive,
+    global: pGlobal, routes: pRoutes, 'route-services': pRouteServices, 'problem-traffic': pProblemTraffic, adaptive: pAdaptive,
     strategies: pStrategies, experience: pExperience, recovery: pRecovery, ai: pAIJournal, modules: pModuleLifecycle, mon: pMon, diag: pDiag, logs: pLogs,
     updates: pUpdates, settings: pSettings, 'ssh-console': pSSHConsole, setup: pSetup, 'remote-api': pExternalAPI }[PAGE] || (M(PAGE) ? pModule : provider ? () => setHtml(egressTable([provider], 'Состояние выхода')) : pHome);
   if (!featureVisible(PAGE) && PAGE !== 'remote-api') {

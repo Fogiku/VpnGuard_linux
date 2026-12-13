@@ -256,6 +256,9 @@ func restoreRouteConfiguration(c *routeChange) error {
 	rtMu.Lock()
 	rt = model
 	rtMu.Unlock()
+	if routingDNS != nil {
+		routingDNS.watchServices(model)
+	}
 	return syncRouteDirectory()
 }
 
