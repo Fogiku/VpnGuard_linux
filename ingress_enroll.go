@@ -221,8 +221,8 @@ func saveLANEnrollment(req ingressEnrollment, policy *lanObject, requester strin
 				values["net.wan"] = detected
 			}
 			if !Sim {
-				if out, code := run("systemctl", "enable", "vpnguard-ingress-guard.service"); code != 0 {
-					return fmt.Errorf("не удалось включить раннюю защиту входов: %s", strings.TrimSpace(out))
+				if err := enableIngressBootGuard("/etc/systemd/system", run); err != nil {
+					return fmt.Errorf("не удалось включить раннюю защиту входов: %w", err)
 				}
 				if err := markRouteKernelChange(); err != nil {
 					return err
