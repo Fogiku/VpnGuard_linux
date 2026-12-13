@@ -96,6 +96,9 @@ func TestFlowPinningIsolatedKernel(t *testing.T) {
   udp sport 41003 ip daddr {198.51.100.11,203.0.113.25} udp dport 9100-9105 oifname "out1" counter comment "service_vpn"
   udp sport 41003 ip daddr 198.51.100.11 udp dport 9106 oifname "out0" counter comment "other_port"
   udp sport 41003 ip daddr 198.51.100.12 udp dport 9100 oifname "out0" counter comment "other_direct"
+  udp sport {41004,41005} ip saddr 10.253.0.2 ip daddr 198.51.100.42 oifname "out1" counter comment "discord_pc1"
+  udp sport {41004,41005} ip saddr 10.253.0.3 ip daddr 198.51.100.42 oifname "out0" counter comment "discord_pc2"
+  udp sport {41004,41005} ip saddr 10.253.0.2 ip daddr 198.51.100.43 oifname "out0" counter comment "other_pc1"
   udp sport 41002 meta mark 0x11 counter comment "new_vpn"
   udp sport {41001,41002} ct mark & 0xff00ffff != 0x80000001 counter comment "foreign_bits_lost"
  }
@@ -226,6 +229,59 @@ for dst in [('198.51.100.11',9100),('203.0.113.25',9105),('198.51.100.11',9106),
 		t.Fatalf("wrong application egress: %v", c)
 	}
 
+	// Same profile, same destination and ports, two client addresses. Only
+	// the first client should use the personal exit, both on WG and LAN.
+	kernelCommand(t, "nsenter", "-t", pid, "-n", "ip", "addr", "add", "10.253.0.3/24", "dev", "client0")
+	wgMod.d.Clients = append(wgMod.d.Clients, &WgClient{IP: "10.253.0.3"})
+	rt.Profiles[0].Rules = []Rule{{ID: "all", Last: true, Exit: "direct"}}
+	rt.Services = serviceTemplates()
+	var discord string
+	for id, s := range rt.Services {
+		if s.Name == "Discord" {
+			discord = id
+		}
+	}
+	if discord == "" {
+		t.Fatal("missing Discord template")
+	}
+	rt.Overrides = map[string][]Rule{"10.253.0.2": {{ID: "chat", Match: "service:" + discord, Exit: "meduza"}}}
+	routingDNS = newDNSEngine(func(q []byte) ([]byte, error) {
+		return dnsTestResponse(q, dnsTestA("gateway.discord.gg", "198.51.100.42", 60)), nil
+	})
+	routingDNS.watchServices(rt)
+	for mode, port := range []string{"41004", "41005"} {
+		if mode == 1 {
+			cfgMap["modules.wg"] = "false"
+			cfgMap[ingressConfigKey] = `[{"interface":"wg_server","role":"lan","sources":["10.253.0.0/24"]}]`
+			rt.Clients = map[string]string{"10.253.0.2": "p1", "10.253.0.3": "p1"}
+		}
+		q, _ = dnsRequest("gateway.discord.gg")
+		reply, err = dnsQuestion(routingDNS.serve(q, func() error { apply(); return nil }), true)
+		if err != nil || len(reply.Answers) != 1 {
+			t.Fatal("missing Discord DNS response", err)
+		}
+		out, code = run("nsenter", "-t", pid, "-n", "python3", "-c", `import socket,sys
+for source in ['10.253.0.2','10.253.0.3']:
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+        sock.bind((source,int(sys.argv[1])))
+        sock.sendto(b'discord',('198.51.100.42',443))
+        if source=='10.253.0.2':
+            sock.sendto(b'other',('198.51.100.43',443))`, port)
+		if code != 0 {
+			t.Fatal(out)
+		}
+		want := float64(mode + 1)
+		for i := 0; i < 100; i++ {
+			c = readCounters()
+			if c["discord_pc1"] == want && c["discord_pc2"] == want && c["other_pc1"] == want {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if c["discord_pc1"] != want || c["discord_pc2"] != want || c["other_pc1"] != want {
+			t.Fatalf("personal policy isolation, LAN=%t: %v", mode == 1, c)
+		}
+	}
 }
 
 func TestVPNForwardChecksActualEgress(t *testing.T) {

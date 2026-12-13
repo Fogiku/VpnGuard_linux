@@ -809,7 +809,7 @@ const saveRT = (rt, quiet) => post('routes', { routes: rt, revision: routeDraftR
 const uid = p => p + Date.now().toString(36) + Math.floor(Math.random() * 99);
 const xopts = (cur, skip, none) => (none ? `<option value=""${cur ? '' : ' selected'}>нет</option>` : '') + S.routes.exits.concat(S.routes.configuration?.global ? [{id:'global',name:'Глобальная политика'}] : []).filter(e => e.id !== skip).map(e => `<option value="${e.id}"${e.id === cur ? ' selected' : ''}>${esc(e.name + (featureState(e.id) ? ' · ' + featureState(e.id) : ''))}</option>`).join('');
 function ruleList() {
-  const P = S.routes.profiles.find(p => p.id === SELP) || S.routes.profiles[0], c = S.routes.clients.find(x => x.ip === SELC && x.profile === P.id);
+  const P = routeGroups(S.routes).find(p => p.id === SELP) || S.routes.profiles[0], c = S.routes.clients.find(x => x.ip === SELC && x.profile === P.id);
   const personal = orderedRules(c?.overrides || []).map((r,i) => ({r,sc:'o',i}));
   const profile = orderedRules(P.rules).map((r,i) => ({r,sc:'p',i}));
   const entries = personal.concat(profile);

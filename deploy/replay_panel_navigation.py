@@ -356,6 +356,49 @@ def replay(binary, executable):
                     assert any("discord.com" in row["domains"] for row in saved["services"].values())
                     assert any(row["domains"] == ["example.org", "full:voice.example.net"] for row in saved["services"].values())
 
+                    # A personal match must not change a shared profile,
+                    # even when another device uses the same service.
+                    pc1, pc2 = "192.168.201.50", "192.168.1.55"
+                    content.locator("#nrw").select_option(label="Discord")
+                    content.locator("#nrx").select_option("block")
+                    content.locator("#nrs").select_option(pc1)
+                    expect(content.locator("#nrs")).to_have_value(pc1)
+                    expect(content.locator("#nrx")).to_have_value("block")
+                    expect(content.locator("#nrw option:checked")).to_have_text("Discord")
+                    content.get_by_role("button", name="+ Личное правило", exact=True).click()
+                    own = content.locator(".rule.ov").filter(has_text="Discord")
+                    expect(own).to_contain_text(pc1)
+                    after = json.loads((root / "routes.json").read_text())
+                    assert after["profiles"] == saved["profiles"]
+                    assert after["overrides"][pc1][0]["exit"] == "block"
+                    assert after["overrides"][pc1][0]["match"].startswith("service:")
+                    assert pc2 not in after["overrides"]
+                    content.locator("#nrs").select_option(pc2)
+                    expect(own).to_have_count(0)
+                    content.locator("#nrs").select_option(pc1)
+                    expect(own).to_contain_text(pc1)
+
+                    # Inheriting the global policy must not hide an existing
+                    # override or allow it to become a profile-wide rule.
+                    visit("Глобальная политика")
+                    content.locator("#global-edit").click()
+                    page.locator("#global-mode").select_option("priority")
+                    page.locator("#global-order").fill("direct")
+                    page.locator("#edit-global button[type=submit]").click()
+                    expect(page.locator("#edit-global")).to_have_count(0)
+                    visit("Правила маршрутизации")
+                    content.locator('[data-selp="global"] .s').click()
+                    expect(content.locator("#nrs")).to_have_value("")
+                    expect(content.locator("#frule button[type=submit]")).to_be_disabled()
+                    content.locator("#nrs").select_option(pc1)
+                    expect(own).to_contain_text(pc1)
+                    expect(content.locator("#nrs option[value=p]")).to_have_count(0)
+                    own.get_by_role("button", name="Изменить").click()
+                    expect(page.locator("#edit-rule")).to_contain_text(pc1)
+                    page.keyboard.press("Escape")
+                    content.locator("#nrs").select_option(pc2)
+                    expect(own).to_have_count(0)
+
                     visit("Проблемный трафик")
                     content.get_by_role("button", name="Изменить прикладные политики").click()
                     initial_policy = {"office": {"url": "https://office.example/", "transport": "quic"}}
