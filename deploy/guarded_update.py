@@ -106,9 +106,21 @@ def gateway_state():
         return json.load(response)['result']
 
 
-def snapshot():
+def snapshot(config):
     state = gateway_state()
-    resources = route_registry.validate_resources(state.get('routeResources', route_registry.legacy_resources()))
+    if state.get('routeResourceError'):
+        raise RuntimeError('route resource registry: ' + state['routeResourceError'])
+    legacy = route_registry.legacy_resources()
+    resources = state.get('routeResources', legacy)
+    # Older agents hide disabled built-ins from health as well as from the UI.
+    # Match the exact projection before restoring the fixed prefix. Additional
+    # assignments must come from the active registry, never the reserved list.
+    disabled = {module for module in ('awg', 'meduza', 'zapret')
+                if config.get(module + '.enabled') in ('false', '0')}
+    visible = [r for r in legacy if r['owner'].split('.')[0] not in disabled]
+    if visible != legacy and isinstance(resources, list) and resources[:len(visible)] == visible:
+        resources = legacy + resources[len(visible):]
+    resources = route_registry.validate_resources(resources)
     tables = run('nft', 'list', 'tables').splitlines()
     return {
         'nft': run('nft', 'list', 'table', 'inet', 'vpnguard') if 'table inet vpnguard' in tables else '',
@@ -406,7 +418,7 @@ def stage_release(directory, job, candidate, version, sha, settings):
             shutil.copyfile(Path(__file__).with_name('audit_conntrack_marks.py'), audit)
             run('/usr/bin/python3', str(audit), '--require-free')
     job.update(sha256=sha, status='prepared', settings=settings, wgInterface=iface,
-               network=snapshot(), identity=identity())
+               network=snapshot(config), identity=identity())
     atomic_json(directory / 'job.json', job)
     try:
         event(job, 'prepared', 'Подготовлена резервная копия агента, настроек и сетевого состояния.')

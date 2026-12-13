@@ -377,10 +377,14 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	if olcVisible(inboundOlc) {
 		out["olcInstall"] = olcInstallStatus()
 	}
-	out["routeResources"] = slices.DeleteFunc(resources, func(r routeResource) bool {
-		m := mod(strings.TrimSuffix(r.Owner, ".raw"))
-		return m != nil && !moduleOperational(m)
-	})
+	// The guarded updater reads health to capture the complete rollback registry.
+	if page != "health" {
+		resources = slices.DeleteFunc(resources, func(r routeResource) bool {
+			m := mod(strings.TrimSuffix(r.Owner, ".raw"))
+			return m != nil && !moduleOperational(m)
+		})
+	}
+	out["routeResources"] = resources
 	if !Sim {
 		out["trafficWindow"] = window
 	}

@@ -86,6 +86,10 @@ func TestLANOnlyRoutesAndPanel(t *testing.T) {
 		}
 	}
 	state := buildPageState("settings", 0, "")
+	healthResources := buildPageState("health", 0, "")["routeResources"].([]routeResource)
+	if err := validateRouteResources(healthResources); err != nil {
+		t.Fatalf("health must return the complete rollback registry: %v", err)
+	}
 	for _, m := range state["modules"].([]map[string]any) {
 		if slices.Contains([]string{"wg", "meduza", "awg", "whitelist-bypass", "olcrtc-server"}, m["id"].(string)) {
 			t.Fatalf("disabled module %s visible", m["id"])

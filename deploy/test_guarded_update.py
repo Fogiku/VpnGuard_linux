@@ -13,6 +13,28 @@ spec.loader.exec_module(guard)
 
 
 class GuardTests(unittest.TestCase):
+    def test_snapshot_with_disabled_modules_preserves_active_extra_vpn(self):
+        legacy = guard.route_registry.legacy_resources()
+        extra = dict(owner='vpn2', mark=0x20, mask=0xffffffff, table='103', priority=1103)
+        config = {'awg.enabled': 'false', 'zapret.enabled': 'false'}
+        visible = [r for r in legacy if r['owner'] in ('meduza', 'direct', 'block')]
+        for prefix in (visible, legacy):
+            with self.subTest(prefix=prefix), patch.object(guard, 'run', return_value=''), patch.object(
+                    guard, 'gateway_state', return_value={'routeResources': prefix + [extra]}):
+                self.assertEqual(guard.snapshot(config)['resources'], legacy + [extra])
+
+    def test_snapshot_rejects_unexpected_omissions_changes_and_agent_errors(self):
+        legacy = guard.route_registry.legacy_resources()
+        visible = [r for r in legacy if r['owner'] != 'awg']
+        for state in ({'routeResources': visible[1:]},
+                      {'routeResources': [dict(visible[0], table='102'), *visible[1:]]},
+                      {'routeResources': legacy, 'routeResourceError': 'invalid saved assignment'}):
+            with self.subTest(state=state), patch.object(guard, 'run') as command, patch.object(
+                    guard, 'gateway_state', return_value=state):
+                with self.assertRaises(RuntimeError):
+                    guard.snapshot({'awg.enabled': 'false'})
+                command.assert_not_called()
+
     def test_dns_settings_are_validated_and_rolled_back_without_wg_restart(self):
         settings = {'dns.serveWG': 'true', 'dns.lanAddress': '192.168.1.66',
                     'dns.allowLAN': '192.168.1.0/24', 'wg.dns': '192.168.15.1'}
