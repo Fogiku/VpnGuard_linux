@@ -9,7 +9,7 @@ func TestColdWireGuardStandbyRequiresPolicyAndReadiness(t *testing.T) {
 	sim := setup(t)
 	old := Mods
 	t.Cleanup(func() { Mods = old })
-	cfgMap["vpn.extraWireGuard"], cfgMap[coldWireGuardKey] = "cold1,cold2", "cold1,cold2"
+	gatewayConfig.values["vpn.extraWireGuard"], gatewayConfig.values[coldWireGuardKey] = "cold1,cold2", "cold1,cold2"
 	p := &flowTestExit{id: "meduza", iface: "mdz0", mark: 0x11, table: 101}
 	cold := &tunnelExit{iface: "cold1"}
 	second := &tunnelExit{iface: "cold2"}

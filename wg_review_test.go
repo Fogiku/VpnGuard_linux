@@ -89,8 +89,8 @@ func TestWGReviewReusedAddress(t *testing.T) {
 }
 
 func TestReviewConfigReadFailure(t *testing.T) {
-	oldDir, oldCfg := DataDir, cfgMap
-	defer func() { DataDir, cfgMap = oldDir, oldCfg }()
+	oldDir, oldCfg := DataDir, gatewayConfig.values
+	defer func() { DataDir, gatewayConfig.values = oldDir, oldCfg }()
 	DataDir = t.TempDir()
 	if err := loadCfg(); err != nil {
 		t.Fatal(err)

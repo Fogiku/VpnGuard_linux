@@ -210,9 +210,9 @@ func TestVPNAssignmentIsolatedKernel(t *testing.T) {
 	if os.Getenv("VPNGUARD_NETNS_TEST") != "1" {
 		t.Skip("requires isolated Linux namespace")
 	}
-	oldS, oldMods, oldData, oldSim, oldCfg := S, Mods, DataDir, Sim, cfgMap
-	defer func() { S, Mods, DataDir, Sim, cfgMap = oldS, oldMods, oldData, oldSim, oldCfg }()
-	S, Sim, DataDir, cfgMap = realSys{}, true, t.TempDir(), map[string]string{"net.wan": "wan0", "net.pinFlows": "true", "dns.enabled": "false"}
+	oldS, oldMods, oldData, oldSim, oldCfg := S, Mods, DataDir, Sim, gatewayConfig.values
+	defer func() { S, Mods, DataDir, Sim, gatewayConfig.values = oldS, oldMods, oldData, oldSim, oldCfg }()
+	S, Sim, DataDir, gatewayConfig.values = realSys{}, true, t.TempDir(), map[string]string{"net.wan": "wan0", "net.pinFlows": "true", "dns.enabled": "false"}
 	out := &tunnelExit{iface: "wg1"}
 	Mods = []Module{&flowTestExit{id: "direct", iface: "wan0", mark: 0x14}, &flowTestExit{id: "block", mark: 0x1f}, out}
 	rt = defaultRoutes()

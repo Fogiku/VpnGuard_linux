@@ -32,6 +32,10 @@ type historyArchive struct {
 	Decisions    []LogLine           `json:"decisions"`
 }
 type historyStore struct {
+	renderMu sync.Mutex
+	revision uint64
+	cached   historyCache
+
 	mu        sync.Mutex
 	writeMu   sync.Mutex
 	samples   []historySample
@@ -69,6 +73,7 @@ func (s *historyStore) add(at int64, values map[string]float64) {
 	values = cleanHistoryValues(values)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.revision++
 	first := 0
 	for first < len(s.samples) && s.samples[first].At <= at-historySeconds {
 		first++
@@ -232,12 +237,44 @@ func (s *historyStore) flush(now int64) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.revision++
 	if err != nil {
 		s.lastError = err.Error()
 		return err
 	}
 	s.savedAt, s.lastError = now, ""
 	return nil
+}
+
+// Immutable, single-entry cache of the complete public JSON envelope.
+// Writers never wait for serialization. A concurrent sample invalidates the
+// revision, so the next reader rebuilds even within the same five-second step.
+type historyResponse []byte
+type historyCache struct {
+	revision uint64
+	step     int64
+	data     historyResponse
+}
+
+func (s *historyStore) historyResponse(now int64) (historyResponse, error) {
+	s.renderMu.Lock()
+	defer s.renderMu.Unlock()
+	s.mu.Lock()
+	revision := s.revision
+	s.mu.Unlock()
+	step := now / historyStep
+	if s.cached.data != nil && s.cached.revision == revision && s.cached.step == step {
+		return s.cached.data, nil
+	}
+	data, err := json.Marshal(struct {
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result"`
+	}{true, s.view(now)})
+	if err != nil {
+		return nil, err
+	}
+	s.cached = historyCache{revision, step, append(data, '\n')}
+	return s.cached.data, nil
 }
 
 func (s *historyStore) view(now int64) map[string]any {

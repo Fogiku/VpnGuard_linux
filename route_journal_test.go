@@ -90,7 +90,7 @@ func TestStartupRecoveryRestoresNetworkKeysOnly(t *testing.T) {
 
 func TestLoadConfigRemovesDeletedKeys(t *testing.T) {
 	DataDir = t.TempDir()
-	cfgMap = map[string]string{"deleted": "old"}
+	gatewayConfig.values = map[string]string{"deleted": "old"}
 	b, _ := json.Marshal(map[string]string{"kept": "value"})
 	if err := saveFile("config.json", b); err != nil {
 		t.Fatal(err)

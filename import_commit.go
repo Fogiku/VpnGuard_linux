@@ -79,9 +79,9 @@ func (m *wgServer) importWithIO(next wgData, settings map[string]string, writeCo
 			}
 		}
 	}
-	cfgMu.Lock()
-	nextConfig := maps.Clone(cfgMap)
-	cfgMu.Unlock()
+	gatewayConfig.writer.Lock()
+	defer gatewayConfig.writer.Unlock()
+	nextConfig := gatewayConfig.snapshot()
 	maps.Copy(nextConfig, settings)
 
 	if err = saveJSON(wgPendingFile, &before); err != nil {
@@ -129,9 +129,7 @@ func (m *wgServer) importWithIO(next wgData, settings map[string]string, writeCo
 	if err = io.finish(&committed); !committed {
 		return err
 	}
-	cfgMu.Lock()
-	cfgMap = nextConfig
-	cfgMu.Unlock()
+	gatewayConfig.publish(nextConfig)
 	m.mu.Lock()
 	m.d = next
 	m.mu.Unlock()

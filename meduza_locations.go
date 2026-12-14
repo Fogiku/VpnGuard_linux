@@ -129,7 +129,7 @@ func meduzaAccountRequest(client *http.Client, token, method, endpoint string, p
 	}
 	req, err := http.NewRequest(method, endpoint, body)
 	if err != nil {
-		return nil, 0, errors.New("Не удалось подготовить запрос MeduzaVPN")
+		return nil, 0, errors.New("не удалось подготовить запрос MeduzaVPN")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
@@ -153,11 +153,11 @@ func (m *meduza) accountAPI(method, path string, payload any) (map[string]any, e
 	for attempt := 0; attempt < 2; attempt++ {
 		raw, err := S.ReadFile("/var/lib/meduzavpn/session.json")
 		if err != nil {
-			return nil, errors.New("Сессия MeduzaVPN не найдена, выполните вход")
+			return nil, errors.New("сессия MeduzaVPN не найдена, выполните вход")
 		}
 		var session map[string]any
 		if json.Unmarshal([]byte(raw), &session) != nil || pickStr(session, "access_token") == "" {
-			return nil, errors.New("Сессия MeduzaVPN недоступна, выполните вход")
+			return nil, errors.New("сессия MeduzaVPN недоступна, выполните вход")
 		}
 		result, status, err := meduzaAccountRequest(meduzaAccountClient, pickStr(session, "access_token"), method, "https://api.meduzavpn.com/api"+path, payload)
 		// Reads can refresh an expired session through the supported CLI. Never replay a change request.
@@ -167,7 +167,7 @@ func (m *meduza) accountAPI(method, path string, payload any) (map[string]any, e
 		}
 		return result, err
 	}
-	return nil, errors.New("Сессия MeduzaVPN истекла, выполните вход")
+	return nil, errors.New("сессия MeduzaVPN истекла, выполните вход")
 }
 func (m *meduza) locationService() (string, error) {
 	service := cfg("meduza.serviceId", "")
@@ -179,7 +179,7 @@ func (m *meduza) locationService() (string, error) {
 	if service == "" && len(m.services) == 1 {
 		return m.services[0].ID, nil
 	}
-	return "", errors.New("Сначала выберите VPN в разделе «Подключение» и обновите список VPN")
+	return "", errors.New("сначала выберите VPN в разделе «Подключение» и обновите список VPN")
 }
 func (m *meduza) availableLocations(service string) ([]mdzLocation, error) {
 	response, err := m.accountAPI(http.MethodGet, "/services/"+url.PathEscape(service)+"/available-locations", nil)
@@ -221,7 +221,7 @@ func (m *meduza) locationAction() (Action, error) {
 }
 func (m *meduza) changeLocation(args map[string]string) (string, error) {
 	if !m.locationChange.TryLock() {
-		return "", errors.New("Запрос смены локации уже выполняется")
+		return "", errors.New("запрос смены локации уже выполняется")
 	}
 	defer m.locationChange.Unlock()
 	service, err := m.locationService()
@@ -229,7 +229,7 @@ func (m *meduza) changeLocation(args map[string]string) (string, error) {
 		return "", err
 	}
 	if args["service"] != service {
-		return "", errors.New("Выбранный VPN изменился. Откройте выбор локации заново")
+		return "", errors.New("выбранный VPN изменился. Откройте выбор локации заново")
 	}
 	locations, err := m.availableLocations(service)
 	if err != nil {
@@ -243,13 +243,13 @@ func (m *meduza) changeLocation(args map[string]string) (string, error) {
 		}
 	}
 	if selected == nil {
-		return "", errors.New("Выберите доступную страну и город")
+		return "", errors.New("выберите доступную страну и город")
 	}
 	m.lmu.Lock()
 	pending := time.Now().Before(m.locationUntil)
 	m.lmu.Unlock()
 	if pending {
-		return "", errors.New("Смена локации уже выполняется, подождите")
+		return "", errors.New("смена локации уже выполняется, подождите")
 	}
 	_, err = m.accountAPI(http.MethodPost, "/services/"+url.PathEscape(service)+"/change-location", map[string]string{"group_id": selected.Group, "city_id": selected.City})
 	if err != nil {

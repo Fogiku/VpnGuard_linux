@@ -86,7 +86,7 @@ func TestSecureDNSDoHAndDoTVerifyCertificate(t *testing.T) {
 
 func TestSecureDNSClientPolicyDoesNotChangeSharedRoutingCache(t *testing.T) {
 	setup(t)
-	cfgMap["dns.secureResolvers"] = `{"clients":{"10.253.0.5":{"transport":"doh","address":"192.0.2.53:443","serverName":"resolver.example","egress":"direct"}}}`
+	gatewayConfig.values["dns.secureResolvers"] = `{"clients":{"10.253.0.5":{"transport":"doh","address":"192.0.2.53:443","serverName":"resolver.example","egress":"direct"}}}`
 	engine := newDNSEngine(func([]byte) ([]byte, error) {
 		t.Fatal("client query fell back to the shared resolver")
 		return nil, nil

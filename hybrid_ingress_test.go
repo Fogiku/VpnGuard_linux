@@ -13,10 +13,10 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 	if os.Getenv("VPNGUARD_NETNS_TEST") != "1" {
 		t.Skip("requires isolated Linux network namespace")
 	}
-	oldS, oldSim, oldData, oldCfg, oldMods := S, Sim, DataDir, cfgMap, Mods
-	t.Cleanup(func() { S, Sim, DataDir, cfgMap, Mods = oldS, oldSim, oldData, oldCfg, oldMods })
+	oldS, oldSim, oldData, oldCfg, oldMods := S, Sim, DataDir, gatewayConfig.values, Mods
+	t.Cleanup(func() { S, Sim, DataDir, gatewayConfig.values, Mods = oldS, oldSim, oldData, oldCfg, oldMods })
 	S, Sim, DataDir = realSys{}, false, t.TempDir()
-	cfgMap = map[string]string{
+	gatewayConfig.values = map[string]string{
 		"net.wan": "shared0", "net.pinFlows": "true",
 		ingressConfigKey: `[{"interface":"shared0","role":"lan","sources":["192.168.90.50/32"],"shared":true}]`,
 	}
@@ -172,7 +172,7 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 		kernelCommand(t, "ip", "route", "add", "192.168.100.0/24", "via", "192.168.90.1", "dev", "shared0")
 		kernelCommand(t, "nsenter", "-t", client, "-n", "ip", "addr", "add", "192.168.100.200/32", "dev", "peer0")
 
-		cfgMap[ingressConfigKey] = `[{"interface":"shared0","role":"lan","sources":["192.168.90.50/32","192.168.100.0/24"],"shared":true}]`
+		gatewayConfig.values[ingressConfigKey] = `[{"interface":"shared0","role":"lan","sources":["192.168.90.50/32","192.168.100.0/24"],"shared":true}]`
 		zones, err := configuredIngress()
 		if err != nil {
 			t.Fatal(err)

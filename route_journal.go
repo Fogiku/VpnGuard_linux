@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-	"vpnguard/internal/storage"
 )
 
 //go:embed deploy/route_guard.py
@@ -135,16 +134,15 @@ func ensureRouteJournal() (*routeChange, error) {
 	}
 	c.RoutesExisted = err == nil
 	c.Network = map[string]*string{}
-	cfgMu.Lock()
+	settings := gatewayConfig.snapshot()
 	for _, key := range []string{"net.pinFlows", "net.localNetworks", ingressConfigKey} {
-		if value, ok := cfgMap[key]; ok {
+		if value, ok := settings[key]; ok {
 			copy := value
 			c.Network[key] = &copy
 		} else {
 			c.Network[key] = nil
 		}
 	}
-	cfgMu.Unlock()
 	c.PeerOwners = wgMod.peerAddresses()
 	if liveKernel() && before.nft != "" {
 		c.FlowScope, err = policyFlowScope()
@@ -191,9 +189,7 @@ func ensureRouteJournal() (*routeChange, error) {
 
 // A route operation may opt in to restoring an additional network setting.
 func saveRouteNetworkKey(change *routeChange, key string) error {
-	cfgMu.Lock()
-	value, exists := cfgMap[key]
-	cfgMu.Unlock()
+	value, exists := gatewayConfig.get(key)
 	change.Network[key] = nil
 	if exists {
 		change.Network[key] = &value
@@ -224,28 +220,16 @@ func restoreRouteConfiguration(c *routeChange) error {
 			return err
 		}
 	}
-	cfgMu.Lock()
-	old := map[string]string{}
-	for k, v := range cfgMap {
-		old[k] = v
-	}
-	for k, v := range c.Network {
-		if v == nil {
-			delete(cfgMap, k)
-		} else {
-			cfgMap[k] = *v
+	if err := gatewayConfig.update(func(next map[string]string) error {
+		for k, v := range c.Network {
+			if v == nil {
+				delete(next, k)
+			} else {
+				next[k] = *v
+			}
 		}
-	}
-	b, err := json.MarshalIndent(cfgMap, "", "  ")
-	if err == nil {
-		err = saveFile("config.json", b)
-	}
-	var committed *storage.DurabilityError
-	if err != nil && !errors.As(err, &committed) {
-		cfgMap = old
-	}
-	cfgMu.Unlock()
-	if err != nil {
+		return saveJSON("config.json", next)
+	}); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(c.Model)

@@ -12,10 +12,10 @@ import (
 
 func TestLANModuleCycleKeepsWGSettings(t *testing.T) {
 	setup(t)
-	cfgMap["dns.serveWG"] = "true"
-	cfgMap["dns.zapretPublic"] = "true"
-	cfgMap["net.wan"] = "eth0"
-	cfgMap[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.30.0/24"]}]`
+	gatewayConfig.values["dns.serveWG"] = "true"
+	gatewayConfig.values["dns.zapretPublic"] = "true"
+	gatewayConfig.values["net.wan"] = "eth0"
+	gatewayConfig.values[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.30.0/24"]}]`
 	before, err := os.ReadFile(filepath.Join(DataDir, "wg.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -66,17 +66,17 @@ func TestLANModuleCycleKeepsWGSettings(t *testing.T) {
 func TestLANOnlyRoutesAndPanel(t *testing.T) {
 	setup(t)
 	for _, key := range []string{"modules.wg", "modules.telemost", "awg.enabled", "meduza.enabled", "modules.olc"} {
-		cfgMap[key] = "false"
+		gatewayConfig.values[key] = "false"
 	}
 	for _, family := range adapterFamilies {
-		cfgMap["modules."+family.page] = "false"
+		gatewayConfig.values["modules."+family.page] = "false"
 	}
-	cfgMap["net.defaultLANProfile"], cfgMap["net.wan"] = "true", "eth0"
-	cfgMap["dns.serveWG"], cfgMap["dns.zapretPublic"] = "true", "true"
+	gatewayConfig.values["net.defaultLANProfile"], gatewayConfig.values["net.wan"] = "true", "eth0"
+	gatewayConfig.values["dns.serveWG"], gatewayConfig.values["dns.zapretPublic"] = "true", "true"
 	rt = defaultRoutes()
 	for _, raw := range []string{"", `[{"interface":"lan0","role":"lan","sources":["192.168.30.0/24"]}]`,
 		`[{"interface":"eth0","role":"lan","shared":true,"sources":["192.168.30.0/24"]}]`} {
-		cfgMap[ingressConfigKey] = raw
+		gatewayConfig.values[ingressConfigKey] = raw
 		rules, _ := Compile()
 		if !strings.Contains(rules, "chain forward") || strings.Contains(rules, wgMod.iface()) || strings.Contains(rules, "wg_public_dns") || strings.Contains(rules, "{  }") || strings.Contains(rules, `ifname ""`) {
 			t.Fatalf("invalid rules without WG: %s", rules)
@@ -109,7 +109,7 @@ func TestLANOnlyRoutesAndPanel(t *testing.T) {
 			t.Fatalf("inactive dependency %s", dep.ID)
 		}
 	}
-	cfgMap["modules.wg"] = "true"
+	gatewayConfig.values["modules.wg"] = "true"
 	if defaultRoutes().Profiles[0].Rules[1].Exit != "direct" {
 		t.Fatal("switch changed default route")
 	}
@@ -117,9 +117,9 @@ func TestLANOnlyRoutesAndPanel(t *testing.T) {
 
 func TestLANOnlyDPISamplingAndConflict(t *testing.T) {
 	setup(t)
-	cfgMap["modules.wg"] = "false"
+	gatewayConfig.values["modules.wg"] = "false"
 	source := wgMod.subnet() + ".10"
-	cfgMap[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["` + source + `/32"]}]`
+	gatewayConfig.values[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["` + source + `/32"]}]`
 	if _, err := configuredIngress(); err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +136,8 @@ func TestLANOnlyDPISamplingAndConflict(t *testing.T) {
 
 func TestLANOnlyDNSAndFallback(t *testing.T) {
 	setup(t)
-	cfgMap["modules.wg"] = "false"
-	cfgMap["zapret.enabled"] = "false"
+	gatewayConfig.values["modules.wg"] = "false"
+	gatewayConfig.values["zapret.enabled"] = "false"
 	previous := routingDNS
 	routingDNS = newDNSEngine(exchangeDNS)
 	t.Cleanup(func() { routingDNS = previous })

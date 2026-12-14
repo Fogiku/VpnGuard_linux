@@ -133,9 +133,8 @@ func TestRefreshCoalescesDuringPoll(t *testing.T) {
 	m := &refreshTestModule{started: make(chan struct{}), gate: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	slot := make(chan struct{}, 1)
-	refreshRequests.Store(m, slot)
-	defer refreshRequests.Delete(m)
+	slot := modulePolls.attach(m)
+	defer modulePolls.detach(m)
 	done := make(chan struct{})
 	go func() { defer close(done); pollModule(ctx, m, nil, slot) }()
 	<-m.started

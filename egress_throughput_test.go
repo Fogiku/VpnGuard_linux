@@ -82,7 +82,7 @@ func checkDPIThroughput(t *testing.T, client, server string, apply func()) {
 	startThroughputFixture(t, server, "198.51.100.5")
 	measureEgressThroughput(t, client, "198.51.100.5", "192.0.2.1", "IPv4 direct", 16, 3)
 
-	cfgMap["flows.enabled"], cfgMap["flows.eventsEnabled"], cfgMap["flows.dpiEnabled"] = "true", "true", "true"
+	gatewayConfig.values["flows.enabled"], gatewayConfig.values["flows.eventsEnabled"], gatewayConfig.values["flows.dpiEnabled"] = "true", "true", "true"
 	key := dpiRouteKey{"10.253.0.2", "198.51.100.5", "tcp", 9002}
 	clientKey := "synthetic-bench-peer"
 	oldPub := wgMod.d.Clients[0].Pub
@@ -94,9 +94,9 @@ func checkDPIThroughput(t *testing.T, client, server string, apply func()) {
 	rules := rt.Profiles[0].Rules
 	defer func() {
 		wgMod.d.Clients[0].Pub = oldPub
-		delete(cfgMap, "flows.enabled")
-		delete(cfgMap, "flows.eventsEnabled")
-		delete(cfgMap, "flows.dpiEnabled")
+		delete(gatewayConfig.values, "flows.enabled")
+		delete(gatewayConfig.values, "flows.eventsEnabled")
+		delete(gatewayConfig.values, "flows.dpiEnabled")
 		rt.Profiles[0].Rules = rules
 		dpiRoutes.Lock()
 		dpiRoutes.hints = oldHints

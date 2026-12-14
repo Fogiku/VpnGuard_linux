@@ -50,13 +50,13 @@ func TestAuditHealthRegistry(t *testing.T) {
 		visible := 6
 		for i, key := range []string{"awg", "meduza", "zapret"} {
 			if mask&(1<<i) != 0 {
-				cfgMap[key+".enabled"] = "false"
+				gatewayConfig.values[key+".enabled"] = "false"
 				visible--
 				if key == "zapret" {
 					visible--
 				}
 			} else {
-				delete(cfgMap, key+".enabled")
+				delete(gatewayConfig.values, key+".enabled")
 			}
 		}
 		state := buildPageState("health", 0, "")
@@ -177,14 +177,14 @@ func TestAuditScopedResolvers(t *testing.T) {
 			peers := wgMod.Clients()
 			a, b, iface := peers[0].IP, peers[1].IP, ""
 			if lan {
-				cfgMap["modules.wg"] = "false"
-				cfgMap["net.wan"] = "eth0"
-				cfgMap[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.201.0/24"]}]`
+				gatewayConfig.values["modules.wg"] = "false"
+				gatewayConfig.values["net.wan"] = "eth0"
+				gatewayConfig.values[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.201.0/24"]}]`
 				a, b, iface = "192.168.201.5", "192.168.201.6", "lan0"
 			}
 			resolver := secureResolver{Transport: "doh", Address: "192.0.2.53:443", ServerName: "resolver.example", Egress: "direct"}
 			settings, _ := json.Marshal(secureDNSSettings{Clients: map[string]secureResolver{a: resolver, b: resolver}})
-			cfgMap["dns.secureResolvers"] = string(settings)
+			gatewayConfig.values["dns.secureResolvers"] = string(settings)
 			m := serviceTestModel(routeService{Name: "Office", Domains: []string{"office.test"}})
 			m.Profiles = append(m.Profiles, Profile{ID: "p2", Name: "two", Rules: []Rule{{ID: "end", Last: true, Exit: "direct"}}})
 			m.Clients[a] = "p1"
@@ -282,12 +282,12 @@ func TestAuditScopedDNSIsolatedKernel(t *testing.T) {
 	t.Cleanup(func() { routingDNS = old })
 	e := newDNSEngine(nil)
 	routingDNS = e
-	cfgMap["wg.iface"] = "lo"
+	gatewayConfig.values["wg.iface"] = "lo"
 	const a, b = "10.99.0.2", "10.99.0.3"
 	wgMod.d.Clients = []*WgClient{{IP: a, Pub: "A"}, {IP: b, Pub: "B"}}
 	resolver := secureResolver{Transport: "doh", Address: "192.0.2.53:443", ServerName: "resolver.example", Egress: "direct"}
 	settings, _ := json.Marshal(secureDNSSettings{Clients: map[string]secureResolver{a: resolver, b: resolver}})
-	cfgMap["dns.secureResolvers"] = string(settings)
+	gatewayConfig.values["dns.secureResolvers"] = string(settings)
 	rt = serviceTestModel(routeService{Name: "Office", Domains: []string{"office.test"}})
 	rt.Profiles[0].Rules[1].Exit = "direct"
 	rt.Profiles = append(rt.Profiles, Profile{ID: "p2", Name: "two", Rules: []Rule{{ID: "other", Match: "service:office", Exit: "zapret"}, {ID: "end", Last: true, Exit: "direct"}}})
@@ -377,7 +377,7 @@ func TestAuditCatalogVersion(t *testing.T) {
 	if first != currentCatalog() {
 		t.Fatal("catalog regenerated")
 	}
-	cfgMap["flows.catalog"] = "Office | full:chat.discord.com"
+	gatewayConfig.values["flows.catalog"] = "Office | full:chat.discord.com"
 	second := currentCatalog()
 	if first == second || first.version == second.version || second.custom.service("chat.discord.com") != "Office" || first.custom.service("chat.discord.com") != "" {
 		t.Fatal("stale catalog")

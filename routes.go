@@ -541,18 +541,116 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	controller.global = model.Global
 	controller.geo = geoApproved(model.Global, controller.now)
 	controller.act = pinFlows
-	problem, problemExit, problemSample := controller.globalHTTPSReserve()
-	udpController := controller
+	appNames, appCountries, appGeo := snapshotRouteGeo(model, byOwner, controller.now, lanPolicies)
+	enabled := cfgBool("zapret.enabled", true)
+	table := routeTable{
+		reg:           reg,
+		model:         model,
+		byOwner:       byOwner,
+		wg:            wg,
+		wan:           wan,
+		sub:           sub,
+		zones:         zones,
+		lanGuard:      lanGuard,
+		lanAccess:     lanAccess,
+		lanGeo:        lanGeo,
+		lanPolicies:   lanPolicies,
+		localNetworks: localNetworks,
+		pinFlows:      pinFlows,
+		exits:         exits,
+		available:     available,
+		interfaces:    interfaces,
+		controller:    controller,
+		appNames:      appNames,
+		appCountries:  appCountries,
+		appGeo:        appGeo,
+		limitMSS:      cfgBool("zapret.limitWgMSS", false),
+		redirectDNS:   enabled && cfgBool("dns.enabled", true) && cfgBool("dns.serveWG", false) && cfgBool("dns.zapretPublic", false),
+	}
+	sets, lines := table.compileSources(&plan, clients)
+	lanPorts := lanEthernetInterfaces(zones)
+	var b strings.Builder
+	table.writeClassifier(&b, sets, lines, lanPorts)
+	table.writeForwarding(&b, lanPorts)
+	table.writeNAT(&b)
+	plan.addSelectors(exits, enabled)
+	plan.sealTable(b.String(), clients)
+	return plan
+}
+
+// A compilation owns one consistent view of the selected exits, policies
+// and topology. Rendering an nft table never performs a second exit lookup.
+type routeTable struct {
+	reg                   routeRegistry
+	model                 Routes
+	byOwner               map[string]routeResource
+	wg                    string
+	wan                   string
+	sub                   string
+	zones                 []IngressZone
+	lanGuard              string
+	lanAccess             string
+	lanGeo                string
+	lanPolicies           []lanNetwork
+	localNetworks         []string
+	pinFlows              bool
+	exits                 []compiledEgress
+	available             egressSnapshot
+	interfaces            map[string]string
+	controller            adaptiveController
+	appNames              []string
+	appCountries          []string
+	appGeo                map[string]map[string]geoProof
+	limitMSS, redirectDNS bool
+}
+
+func snapshotRouteGeo(model Routes, byOwner map[string]routeResource, now time.Time, lanPolicies []lanNetwork) ([]string, []string, map[string]map[string]geoProof) {
+	appGeo := make(map[string]map[string]geoProof)
+	var appNames, appCountries []string
+	for name := range model.Applications {
+		appNames = append(appNames, name)
+	}
+	slices.Sort(appNames)
+	if applicationGeoEnabled(model.Applications) {
+		ids := make([]string, 0, len(byOwner))
+		for id := range byOwner {
+			ids = append(ids, id)
+		}
+		for _, name := range appNames {
+			policy := model.Applications[name]
+			if _, ok := appGeo[policy.Country]; policy.Country != "" && !ok {
+				appGeo[policy.Country] = geoApproved(&GlobalEgressPolicy{Country: policy.Country, Mode: "geo", Order: ids}, now)
+				appCountries = append(appCountries, policy.Country)
+			}
+		}
+	}
+	for _, entry := range lanPolicies {
+		country := entry.Object.Country
+		if _, ok := appGeo[country]; country != "" && !ok {
+			ids := make([]string, 0, len(byOwner))
+			for id := range byOwner {
+				ids = append(ids, id)
+			}
+			appGeo[country] = geoApproved(&GlobalEgressPolicy{Country: country, Mode: "geo", Order: ids}, now)
+			appCountries = append(appCountries, country)
+		}
+	}
+	return appNames, appCountries, appGeo
+}
+
+func (table *routeTable) compileSources(plan *compiledRoutes, clients []WgClient) ([]string, []string) {
+	problem, problemExit, problemSample := table.controller.globalHTTPSReserve()
+	udpController := table.controller
 	dpiEnabled := dpiRoutingEnabled()
-	autoApps := globalApplicationDiscovery(model.Global)
-	hasApps := len(model.Applications) != 0 || autoApps
+	autoApps := globalApplicationDiscovery(table.model.Global)
+	hasApps := len(table.model.Applications) != 0 || autoApps
 	var dpiOwners map[string]string
 	if dpiEnabled {
-		dpiOwners = dpiSourceOwners(model, zones, clients, controller.now)
+		dpiOwners = dpiSourceOwners(table.model, table.zones, clients, table.controller.now)
 	}
 	if dpiEnabled || hasApps {
-		udpController.available = maps.Clone(available)
-		for _, exit := range exits {
+		udpController.available = maps.Clone(table.available)
+		for _, exit := range table.exits {
 			if exit.config != nil && exit.config.TCPOnly {
 				id := exit.resource.Owner
 				status := udpController.available[id]
@@ -569,44 +667,14 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		evidence = applicationEvidenceView()
 		appDecisions = make(map[string][]applicationMatch)
 		if routingDNS != nil && cfgBool("dns.enabled", true) {
-			appDNS = routingDNS.applicationDNS(controller.now)
+			appDNS = routingDNS.applicationDNS(table.controller.now)
 			if autoApps {
-				autoMatches = automaticApplicationMatches(controller, udpController, byOwner, evidence, appDNS, liveApplicationSignals(controller.now))
+				autoMatches = automaticApplicationMatches(table.controller, udpController, table.byOwner, evidence, appDNS, liveApplicationSignals(table.controller.now))
 			}
-		}
-	}
-	appGeo := make(map[string]map[string]geoProof)
-	var appNames, appCountries []string
-	for name := range model.Applications {
-		appNames = append(appNames, name)
-	}
-	slices.Sort(appNames)
-	if applicationGeoEnabled(model.Applications) {
-		ids := make([]string, 0, len(byOwner))
-		for id := range byOwner {
-			ids = append(ids, id)
-		}
-		for _, name := range appNames {
-			policy := model.Applications[name]
-			if _, ok := appGeo[policy.Country]; policy.Country != "" && !ok {
-				appGeo[policy.Country] = geoApproved(&GlobalEgressPolicy{Country: policy.Country, Mode: "geo", Order: ids}, controller.now)
-				appCountries = append(appCountries, policy.Country)
-			}
-		}
-	}
-	for _, entry := range lanPolicies {
-		country := entry.Object.Country
-		if _, ok := appGeo[country]; country != "" && !ok {
-			ids := make([]string, 0, len(byOwner))
-			for id := range byOwner {
-				ids = append(ids, id)
-			}
-			appGeo[country] = geoApproved(&GlobalEgressPolicy{Country: country, Mode: "geo", Order: ids}, controller.now)
-			appCountries = append(appCountries, country)
 		}
 	}
 	var sets, lines []string
-	services := snapshotServices(model, zones, clients)
+	services := snapshotServices(table.model, table.zones, clients)
 	matches := make(map[string]ruleMatch)
 	dpiConditions := make(map[string][]dpiRouteMatch)
 	marks := make(map[string]int)
@@ -614,8 +682,8 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		if value, ok := marks[id]; ok {
 			return value
 		}
-		eff, _, _ := controller.choose(id, model.Policy[id])
-		value := int(byOwner[eff].Mark)
+		eff, _, _ := table.controller.choose(id, table.model.Policy[id])
+		value := int(table.byOwner[eff].Mark)
 		marks[id] = value
 		return value
 	}
@@ -628,19 +696,19 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		exitMark := mark(r.Exit)
 		markRule := func(value int) string {
 			pin := ""
-			if pinFlows {
+			if table.pinFlows {
 				pin = fmt.Sprintf("ct mark set (ct mark & 0xff00ffff) | 0x%x ", value<<16)
 			}
 			return fmt.Sprintf("counter meta mark set 0x%x %sreturn comment %q", value, pin, safeRuleTag(tag))
 		}
 		mk := markRule(exitMark)
 		emitApplicationMatch := func(d applicationMatch) {
-			value := byOwner[d.exit].Mark
+			value := table.byOwner[d.exit].Mark
 			if value == 0 {
-				value = byOwner["block"].Mark
+				value = table.byOwner["block"].Mark
 			}
 			state := ""
-			if pinFlows {
+			if table.pinFlows {
 				state = " ct state new"
 			}
 			lines = append(lines, fmt.Sprintf("    %s%s ip saddr %s ip daddr %s %s dport %d meta time < %q%s %s",
@@ -654,30 +722,30 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			}
 			if r.Exit == globalEgressID && problem.IsValid() {
 				lines = append(lines, fmt.Sprintf("    %s ct state new ip daddr %s tcp dport %d meta time < %q %s",
-					src, problem.Addr(), problem.Port(), pathDiagnosticExpiry(problemSample), markRule(int(byOwner[problemExit].Mark))))
+					src, problem.Addr(), problem.Port(), pathDiagnosticExpiry(problemSample), markRule(int(table.byOwner[problemExit].Mark))))
 			}
 			lines = append(lines, fmt.Sprintf("    %s %s", src, mk))
 			return
 		}
 		if name, app := ruleApplication(r); app {
-			target, err := model.Applications[name].target()
+			target, err := table.model.Applications[name].target()
 			if err != nil {
 				return
 			}
 			if country := target.policy.Country; country != "" {
-				exit := controller.chooseApplicationCountry(r.Exit, country, model.Policy[r.Exit], appGeo[country])
-				mk = markRule(int(byOwner[exit].Mark))
+				exit := table.controller.chooseApplicationCountry(r.Exit, country, table.model.Policy[r.Exit], table.appGeo[country])
+				mk = markRule(int(table.byOwner[exit].Mark))
 			}
-			appController := controller
+			appController := table.controller
 			if target.policy.network() == "udp" {
 				appController = udpController
-				exit, _, _ := appController.choose(r.Exit, model.Policy[r.Exit])
-				mk = markRule(int(byOwner[exit].Mark))
+				exit, _, _ := appController.choose(r.Exit, table.model.Policy[r.Exit])
+				mk = markRule(int(table.byOwner[exit].Mark))
 			}
 			key := name + "/" + r.Exit
 			decisions, found := appDecisions[key]
 			if !found {
-				decisions = applicationRouteMatches(appController, name, target, r.Exit, model.Policy[r.Exit], byOwner, dpiOwners, evidence, appDNS)
+				decisions = applicationRouteMatches(appController, name, target, r.Exit, table.model.Policy[r.Exit], table.byOwner, dpiOwners, evidence, appDNS)
 				appDecisions[key] = decisions
 			}
 			for _, d := range decisions {
@@ -694,20 +762,20 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			}
 			conditions, exists := dpiConditions[label]
 			if !exists {
-				conditions = dpiMatches(label, dpiOwners, controller.now)
+				conditions = dpiMatches(label, dpiOwners, table.controller.now)
 				dpiConditions[label] = conditions
 			}
 			for _, condition := range conditions {
 				matchedMark := mk
 				if condition.protocol == "udp" {
-					eff, _, _ := udpController.choose(r.Exit, model.Policy[r.Exit])
-					matchedMark = markRule(int(byOwner[eff].Mark))
+					eff, _, _ := udpController.choose(r.Exit, table.model.Policy[r.Exit])
+					matchedMark = markRule(int(table.byOwner[eff].Mark))
 				}
 				lines = append(lines, fmt.Sprintf("    %s ct state new %s %s", src, condition.expression, matchedMark))
 			}
 			return
 		}
-		text, match := resolveRuleMatch(model, r, src, services, matches)
+		text, match := resolveRuleMatch(table.model, r, src, services, matches)
 		if len(match.missing) > 0 {
 			plan.missingDNS[key] = match.missing
 			plan.dnsConditions[key] = text
@@ -737,181 +805,189 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			lines = append(lines, "    # правило пропущено: адреса не определились")
 		}
 	}
-	emitSourcePolicies(model, zones, clients, lanPolicies, services, emit, func(set string) { sets = append(sets, set) })
-	var b strings.Builder
+	emitSourcePolicies(table.model, table.zones, clients, table.lanPolicies, services, emit, func(set string) { sets = append(sets, set) })
+	return sets, lines
+}
+
+func (table *routeTable) writeClassifier(b *strings.Builder, sets, lines, lanPorts []string) {
 	b.WriteString("# VpnGuard: создано автоматически, вручную не править\ntable inet vpnguard\ndelete table inet vpnguard\ntable inet vpnguard {\n")
 	b.WriteString(strings.Join(sets, "\n"))
-	lanPorts := lanEthernetInterfaces(zones)
 	if discovery := lanDiscoveryRules(lanPorts); discovery != "" {
 		b.WriteByte('\n')
 		b.WriteString(discovery)
 	}
 	flowRestore := ""
 	localBypass := ""
-	if len(localNetworks) > 0 {
-		localBypass = fmt.Sprintf("    ip daddr { %s } meta mark set 0x14 return comment \"local management bypass\"\n", strings.Join(localNetworks, ", "))
+	if len(table.localNetworks) > 0 {
+		localBypass = fmt.Sprintf("    ip daddr { %s } meta mark set 0x14 return comment \"local management bypass\"\n", strings.Join(table.localNetworks, ", "))
 	}
-	if pinFlows {
+	if table.pinFlows {
 		// Зарезервированы только биты 16..23 ct mark; остальные биты сохраняются.
 		// Восстанавливаем маршрут на управляемых входах WG и LAN.
 		var marks []string
-		for _, r := range reg.reserved {
+		for _, r := range table.reg.reserved {
 			if r.Mark <= 0xff {
 				marks = append(marks, fmt.Sprintf("0x%08x", r.Mark<<16))
 			}
 		}
 		flowRestore = "    ct mark & 0x00ff0000 { " + strings.Join(marks, ", ") + " } meta mark set (ct mark & 0x00ff0000) >> 16 return\n"
 	}
-	if wg == "" && len(zones) == 0 {
+	if table.wg == "" && len(table.zones) == 0 {
 		// No admitted client interface.
-	} else if len(zones) == 0 {
-		fmt.Fprintf(&b, "\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname != \"%s\" return\n%s%s%s\n  }\n", wg, localBypass, flowRestore, strings.Join(lines, "\n"))
+	} else if len(table.zones) == 0 {
+		fmt.Fprintf(b, "\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname != \"%s\" return\n%s%s%s\n  }\n", table.wg, localBypass, flowRestore, strings.Join(lines, "\n"))
 	} else {
 		b.WriteString("\n  chain classify {\n    type filter hook prerouting priority mangle; policy accept;\n")
-		if wg != "" {
-			fmt.Fprintf(&b, "    iifname %q goto client_policy\n", wg)
+		if table.wg != "" {
+			fmt.Fprintf(b, "    iifname %q goto client_policy\n", table.wg)
 		}
-		for _, zone := range zones {
+		for _, zone := range table.zones {
 			if zone.Shared {
-				fmt.Fprintf(&b, "    %s ct direction original meta mark set 0 goto client_policy\n", ingressSource(zone))
+				fmt.Fprintf(b, "    %s ct direction original meta mark set 0 goto client_policy\n", ingressSource(zone))
 			} else {
-				fmt.Fprintf(&b, "    iifname %q meta mark set 0\n", zone.Interface)
-				fmt.Fprintf(&b, "    %s goto client_policy\n", ingressSource(zone))
+				fmt.Fprintf(b, "    iifname %q meta mark set 0\n", zone.Interface)
+				fmt.Fprintf(b, "    %s goto client_policy\n", ingressSource(zone))
 			}
 		}
 		lanPreflight := ""
-		if len(lanPolicies) != 0 {
+		if len(table.lanPolicies) != 0 {
 			lanPreflight = "    jump lan_verify\n"
-			if lanAccess != "" {
+			if table.lanAccess != "" {
 				lanPreflight += "    jump lan_access\n"
 			}
 		}
-		fmt.Fprintf(&b, "  }\n  chain client_policy {\n%s%s%s%s\n  }\n", lanPreflight, localBypass, flowRestore, strings.Join(lines, "\n"))
-		if len(lanPolicies) != 0 {
-			fmt.Fprintf(&b, "  chain lan_verify {\n    iifname %s fib saddr type local counter drop\n    iifname %s fib saddr . iif oif missing counter drop\n%s  }\n", ingressInterfaces(zones), ingressInterfaces(zones), lanGuard)
+		fmt.Fprintf(b, "  }\n  chain client_policy {\n%s%s%s%s\n  }\n", lanPreflight, localBypass, flowRestore, strings.Join(lines, "\n"))
+		if len(table.lanPolicies) != 0 {
+			fmt.Fprintf(b, "  chain lan_verify {\n    iifname %s fib saddr type local counter drop\n    iifname %s fib saddr . iif oif missing counter drop\n%s  }\n", ingressInterfaces(table.zones), ingressInterfaces(table.zones), table.lanGuard)
 			b.WriteString("  chain lan_services {\n    type filter hook input priority filter; policy accept;\n    ip protocol {tcp, udp} th dport 53 jump lan_verify\n  }\n")
 		}
-		if lanAccess != "" {
-			fmt.Fprintf(&b, "  chain lan_access {\n%s  }\n", lanAccess)
+		if table.lanAccess != "" {
+			fmt.Fprintf(b, "  chain lan_access {\n%s  }\n", table.lanAccess)
 		}
 	}
-	if len(localNetworks) > 0 {
-		fmt.Fprintf(&b, "  chain management_output {\n    type route hook output priority mangle; policy accept;\n    meta mark & 0x40000000 != 0 return\n    ip daddr { %s } meta mark set 0x14 comment \"local management bypass\"\n  }\n", strings.Join(localNetworks, ", "))
+	if len(table.localNetworks) > 0 {
+		fmt.Fprintf(b, "  chain management_output {\n    type route hook output priority mangle; policy accept;\n    meta mark & 0x40000000 != 0 return\n    ip daddr { %s } meta mark set 0x14 comment \"local management bypass\"\n  }\n", strings.Join(table.localNetworks, ", "))
 	}
+}
+func (table *routeTable) writeForwarding(b *strings.Builder, lanPorts []string) {
 	b.WriteString("  chain forward {\n    type filter hook forward priority filter; policy accept;\n")
 	if len(lanPorts) != 0 {
-		fmt.Fprintf(&b, "    iifname { %s } jump lan_admission\n", strings.Join(lanPorts, ", "))
+		fmt.Fprintf(b, "    iifname { %s } jump lan_admission\n", strings.Join(lanPorts, ", "))
 	}
-	if wg != "" {
-		fmt.Fprintf(&b, "    iifname %q meta nfproto ipv6 counter drop\n", wg)
-		fmt.Fprintf(&b, "    oifname %q meta nfproto ipv6 counter drop\n", wg)
+	if table.wg != "" {
+		fmt.Fprintf(b, "    iifname %q meta nfproto ipv6 counter drop\n", table.wg)
+		fmt.Fprintf(b, "    oifname %q meta nfproto ipv6 counter drop\n", table.wg)
 	}
-	ingress := fmt.Sprintf("%q", wg)
-	if len(zones) != 0 {
-		ingress = strings.Replace(ingressInterfaces(zones), "{ ", "{ "+ingress+", ", 1)
+	ingress := fmt.Sprintf("%q", table.wg)
+	if len(table.zones) != 0 {
+		ingress = strings.Replace(ingressInterfaces(table.zones), "{ ", "{ "+ingress+", ", 1)
 	}
-	if wg == "" {
-		ingress = ingressInterfaces(zones)
+	if table.wg == "" {
+		ingress = ingressInterfaces(table.zones)
 	}
-	hasIngress := wg != "" || len(zones) > 0
-	for _, name := range appNames {
-		if target, err := model.Applications[name].target(); err == nil && hasIngress && target.policy.Country != "" {
-			fmt.Fprintf(&b, "    iifname %s ip daddr %s tcp dport %d jump app_geo_%s\n", ingress, target.addr.Addr(), target.addr.Port(), target.policy.Country)
+	hasIngress := table.wg != "" || len(table.zones) > 0
+	for _, name := range table.appNames {
+		if target, err := table.model.Applications[name].target(); err == nil && hasIngress && target.policy.Country != "" {
+			fmt.Fprintf(b, "    iifname %s ip daddr %s tcp dport %d jump app_geo_%s\n", ingress, target.addr.Addr(), target.addr.Port(), target.policy.Country)
 		}
 	}
-	if z, ok := byOwner["zapret"]; ok && wg != "" && cfgBool("zapret.limitWgMSS", false) && pinFlows {
+	if z, ok := table.byOwner["zapret"]; ok && table.wg != "" && table.limitMSS && table.pinFlows {
 		for _, direction := range []struct{ iface, port string }{{"iifname", "dport"}, {"oifname", "sport"}} {
-			fmt.Fprintf(&b, "    %s %q ct mark & 0x00ff0000 == 0x%x tcp %s 443 tcp flags & syn == syn tcp option maxseg size > 1200 counter tcp option maxseg size set 1200\n", direction.iface, wg, z.Mark<<16, direction.port)
+			fmt.Fprintf(b, "    %s %q ct mark & 0x00ff0000 == 0x%x tcp %s 443 tcp flags & syn == syn tcp option maxseg size > 1200 counter tcp option maxseg size set 1200\n", direction.iface, table.wg, z.Mark<<16, direction.port)
 		}
 	}
-	if len(localNetworks) > 0 {
-		fmt.Fprintf(&b, "    meta mark 0x14 ip daddr { %s } return comment \"local management bypass\"\n", strings.Join(localNetworks, ", "))
+	if len(table.localNetworks) > 0 {
+		fmt.Fprintf(b, "    meta mark 0x14 ip daddr { %s } return comment \"local management bypass\"\n", strings.Join(table.localNetworks, ", "))
 	}
-	fmt.Fprintf(&b, "    meta mark 0x%x counter drop\n", byOwner["block"].Mark)
-	if hasIngress && model.Global.strictGeo() {
-		fmt.Fprintf(&b, "    iifname %s ct direction original jump geo_gate\n", ingress)
+	fmt.Fprintf(b, "    meta mark 0x%x counter drop\n", table.byOwner["block"].Mark)
+	if hasIngress && table.model.Global.strictGeo() {
+		fmt.Fprintf(b, "    iifname %s ct direction original jump geo_gate\n", ingress)
 	}
-	if lanGeo != "" {
+	if table.lanGeo != "" {
 		b.WriteString("    ct direction original jump lan_geo\n")
 	}
 	// A missing private-table route can fall through to main before the next health check.
-	for _, exit := range exits {
+	for _, exit := range table.exits {
 		r, e := exit.resource, exit.config
 		if !hasIngress || r.Table == "" {
 			continue
 		}
 		if e == nil || e.Iface == "" {
-			fmt.Fprintf(&b, "    iifname %s meta mark 0x%x counter drop\n", ingress, r.Mark)
+			fmt.Fprintf(b, "    iifname %s meta mark 0x%x counter drop\n", ingress, r.Mark)
 			continue
 		}
 		if e.TCPOnly {
-			fmt.Fprintf(&b, "    iifname %s meta mark 0x%x meta l4proto != tcp counter drop\n", ingress, r.Mark)
+			fmt.Fprintf(b, "    iifname %s meta mark 0x%x meta l4proto != tcp counter drop\n", ingress, r.Mark)
 		}
 		if r.Table == "main" {
 			// Inter-client and routed LAN destinations may legitimately use another local interface.
-			fmt.Fprintf(&b, "    iifname %s ct direction original ip daddr != { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } meta mark 0x%x oifname != %q counter drop\n", ingress, r.Mark, e.Iface)
+			fmt.Fprintf(b, "    iifname %s ct direction original ip daddr != { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } meta mark 0x%x oifname != %q counter drop\n", ingress, r.Mark, e.Iface)
 		} else {
-			fmt.Fprintf(&b, "    iifname %s meta mark 0x%x oifname != %q counter drop\n", ingress, r.Mark, e.Iface)
+			fmt.Fprintf(b, "    iifname %s meta mark 0x%x oifname != %q counter drop\n", ingress, r.Mark, e.Iface)
 		}
 	}
-	if pinFlows {
+	if table.pinFlows {
 		// Старый поток при отказе выхода не должен провалиться в main и обойти запрет.
-		for _, exit := range exits {
+		for _, exit := range table.exits {
 			if e := exit.config; e != nil && !e.Block && !exit.up {
-				fmt.Fprintf(&b, "    meta mark 0x%x counter drop comment \"pinned exit unavailable\"\n", exit.resource.Mark)
+				fmt.Fprintf(b, "    meta mark 0x%x counter drop comment \"pinned exit unavailable\"\n", exit.resource.Mark)
 			}
 		}
-		for _, r := range reg.reserved {
-			if _, active := byOwner[r.Owner]; !active {
-				fmt.Fprintf(&b, "    meta mark 0x%x counter drop comment \"pinned exit removed\"\n", r.Mark)
+		for _, r := range table.reg.reserved {
+			if _, active := table.byOwner[r.Owner]; !active {
+				fmt.Fprintf(b, "    meta mark 0x%x counter drop comment \"pinned exit removed\"\n", r.Mark)
 			}
 		}
 	}
 	b.WriteString("  }\n")
-	if lanGeo != "" {
-		fmt.Fprintf(&b, "  chain lan_geo {\n%s  }\n", lanGeo)
+	if table.lanGeo != "" {
+		fmt.Fprintf(b, "  chain lan_geo {\n%s  }\n", table.lanGeo)
 	}
 	if len(lanPorts) != 0 {
-		b.WriteString(lanAdmissionChain(zones))
+		b.WriteString(lanAdmissionChain(table.zones))
 	}
-	for _, country := range appCountries {
-		fmt.Fprintf(&b, "  chain app_geo_%s {\n", country)
-		b.WriteString(geoGateRules(appGeo[country], byOwner, available, interfaces))
+	for _, country := range table.appCountries {
+		fmt.Fprintf(b, "  chain app_geo_%s {\n", country)
+		b.WriteString(geoGateRules(table.appGeo[country], table.byOwner, table.available, table.interfaces))
 		b.WriteString("    counter drop comment \"app geo unverified\"\n  }\n")
 	}
-	if model.Global.strictGeo() {
+	if table.model.Global.strictGeo() {
 		b.WriteString("  chain geo_gate {\n")
-		b.WriteString(geoGateRules(controller.geo, byOwner, available, interfaces))
+		b.WriteString(geoGateRules(table.controller.geo, table.byOwner, table.available, table.interfaces))
 		b.WriteString("    counter drop comment \"geo unverified\"\n  }\n")
 	}
-	if available["zapret"].up {
-		mark := byOwner["zapret"].Mark
-		q := fmt.Sprintf("meta mark 0x%x oifname \"%s\"", mark, wan)
+	if table.available["zapret"].up {
+		mark := table.byOwner["zapret"].Mark
+		q := fmt.Sprintf("meta mark 0x%x oifname \"%s\"", mark, table.wan)
 		incoming := ""
-		if pinFlows && hasIngress {
-			incoming = fmt.Sprintf("    iifname %q oifname %s ct direction reply ct mark & 0x00ff0000 == 0x%x counter comment \"zapret.in\"\n", wan, ingress, mark<<16)
+		if table.pinFlows && hasIngress {
+			incoming = fmt.Sprintf("    iifname %q oifname %s ct direction reply ct mark & 0x00ff0000 == 0x%x counter comment \"zapret.in\"\n", table.wan, ingress, mark<<16)
 		}
 		b.WriteString(zapretCounterChain(q, incoming))
 	}
-	if wg != "" && cfgBool("zapret.enabled", true) && cfgBool("dns.enabled", true) && cfgBool("dns.serveWG", false) && cfgBool("dns.zapretPublic", false) {
-		fmt.Fprintf(&b, "  chain wg_public_dns {\n    type nat hook prerouting priority dstnat; policy accept;\n")
-		fmt.Fprintf(&b, "    iifname %q ip saddr %s.0/24 meta mark 0x%x ip daddr { 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment \"wg.zapret.dns\"\n  }\n", wg, sub, byOwner["zapret"].Mark)
+}
+func (table *routeTable) writeNAT(b *strings.Builder) {
+	if table.wg != "" && table.redirectDNS {
+		fmt.Fprintf(b, "  chain wg_public_dns {\n    type nat hook prerouting priority dstnat; policy accept;\n")
+		fmt.Fprintf(b, "    iifname %q ip saddr %s.0/24 meta mark 0x%x ip daddr { 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1 } meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment \"wg.zapret.dns\"\n  }\n", table.wg, table.sub, table.byOwner["zapret"].Mark)
 	}
-	b.WriteString(ingressAccountingRules(zones, wg))
+	b.WriteString(ingressAccountingRules(table.zones, table.wg))
 	b.WriteString("  chain nat {\n    type nat hook postrouting priority srcnat; policy accept;\n")
-	if wg != "" {
-		fmt.Fprintf(&b, "    ip saddr %s.0/24 oifname != %q masquerade\n", sub, wg)
+	if table.wg != "" {
+		fmt.Fprintf(b, "    ip saddr %s.0/24 oifname != %q masquerade\n", table.sub, table.wg)
 	}
-	for _, zone := range zones {
-		if len(localNetworks) != 0 {
-			fmt.Fprintf(&b, "    %s ip daddr { %s } return\n", ingressSource(zone), strings.Join(localNetworks, ", "))
+	for _, zone := range table.zones {
+		if len(table.localNetworks) != 0 {
+			fmt.Fprintf(b, "    %s ip daddr { %s } return\n", ingressSource(zone), strings.Join(table.localNetworks, ", "))
 		}
-		fmt.Fprintf(&b, "    %s oifname != %q meta mark != 0 masquerade\n", ingressSource(zone), zone.Interface)
+		fmt.Fprintf(b, "    %s oifname != %q meta mark != 0 masquerade\n", ingressSource(zone), zone.Interface)
 		if zone.Shared {
-			fmt.Fprintf(&b, "    %s oifname %q ct direction original meta mark { 0x13, 0x14 } masquerade\n", ingressSource(zone), zone.Interface)
+			fmt.Fprintf(b, "    %s oifname %q ct direction original meta mark { 0x13, 0x14 } masquerade\n", ingressSource(zone), zone.Interface)
 		}
 	}
 	b.WriteString("  }\n}\n")
+}
+func (plan *compiledRoutes) addSelectors(exits []compiledEgress, enabled bool) {
 	for _, exit := range exits {
 		r, e := exit.resource, exit.config
 		if e == nil || e.Iface == "" || e.Block {
@@ -936,10 +1012,12 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 	}
 	// nfqws2 raw packets must bypass tunnel-wide default routing too.
-	if cfgBool("zapret.enabled", true) {
+	if enabled {
 		plan.afterNFT = append(plan.afterNFT, []string{"rule", "del", "from", "all", "fwmark", "0x40000000/0x40000000", "lookup", "main", "priority", "1201"}, []string{"rule", "add", "fwmark", "0x40000000/0x40000000", "lookup", "main", "priority", "1201"})
 	}
-	script := b.String()
+}
+
+func (plan *compiledRoutes) sealTable(script string, clients []WgClient) {
 	// The empty chain travels with the atomic table replacement and with rollback snapshots.
 	encoded, _ := json.Marshal([]any{script, plan.beforeNFT, plan.afterNFT})
 	owners := make(map[string]string, len(clients))
@@ -948,7 +1026,6 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	}
 	marker := fmt.Sprintf("  chain vg_policy_%x { }\n  chain %s { }\n", sha256.Sum256(encoded), wgOwnerChain(owners))
 	plan.nft = strings.Replace(script, "table inet vpnguard {\n", "table inet vpnguard {\n"+marker, 1)
-	return plan
 }
 
 // Apply применяет маршруты, если они изменились. Ошибка nft оставляет прежние правила в силе.

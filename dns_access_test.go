@@ -13,9 +13,9 @@ import (
 )
 
 func TestDNSClientSettingsAndACL(t *testing.T) {
-	old := cfgMap
-	defer func() { cfgMap = old }()
-	cfgMap = map[string]string{}
+	old := gatewayConfig.values
+	defer func() { gatewayConfig.values = old }()
+	gatewayConfig.values = map[string]string{}
 	for _, overrides := range []map[string]string{
 		{"dns.lanAddress": "0.0.0.0", "dns.allowLAN": "192.168.1.0/24"},
 		{"dns.lanAddress": "1.1.1.1", "dns.allowLAN": "192.168.1.0/24"},

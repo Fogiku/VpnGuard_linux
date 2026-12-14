@@ -84,8 +84,7 @@ func TestMeduzaPingAndProfiles(t *testing.T) {
 	}
 	m := mod("meduza").(*meduza)
 	m.catalog(true)
-	m.pingRun.Lock()
-	m.pingRun.Unlock()
+	waitForMeduzaPings(m)
 	if got := m.pingText("nl-1"); got != "38 мс" {
 		t.Errorf("пинг nl-1 по ICMP: %q", got)
 	}

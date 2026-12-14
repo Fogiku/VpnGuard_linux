@@ -147,175 +147,13 @@ func (s *simSys) Run(_ time.Duration, stdin, name string, a ...string) (string, 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	arg := func(i int) string {
-		if i < len(a) {
-			return a[i]
-		}
-		return ""
-	}
-	after := func(flag string) string {
-		for i, x := range a {
-			if x == flag {
-				return arg(i + 1)
-			}
-		}
-		return ""
-	}
+	args := simArgs(a)
+	arg, after := args.arg, args.after
 	switch name {
 	case "systemctl":
-		u := arg(1)
-		if u == "--no-block" {
-			u = arg(2)
-		}
-		if strings.HasPrefix(u, "wg-quick@") || strings.HasPrefix(u, "awg-quick@") {
-			u = strings.TrimSuffix(u, ".service")
-		}
-		switch arg(0) {
-		case "enable", "disable":
-			if u == "--now" {
-				s.units[arg(2)] = arg(0) == "enable"
-			}
-		case "list-units":
-			var lines []string
-			for unit, up := range s.units {
-				if up && strings.HasPrefix(unit, "vpnguard-olcrtc-peer@") {
-					lines = append(lines, unit+" loaded active running")
-				}
-			}
-			return strings.Join(lines, "\n"), 0
-		case "is-enabled":
-			return "enabled\n", 0
-		case "is-active":
-			if s.units[u] {
-				return "active\n", 0
-			}
-			return "inactive\n", 3
-		case "start", "restart":
-			s.units[u] = true
-			if u == "meduzavpnd" {
-				s.fault["meduza.daemon"], s.mdzConn = false, false
-			}
-		case "stop":
-			s.units[u] = false
-			if u == "meduzavpnd" {
-				s.mdzConn = false
-			}
-		}
-		return "", 0
+		return s.serviceCommand(args)
 	case "meduzavpn":
-		if !s.units["meduzavpnd"] {
-			return "no daemon: meduzavpnd is not running\n", 3
-		}
-		switch arg(0) {
-		case "status":
-			signed := !s.fault["meduza.login"]
-			acct := ""
-			if signed {
-				acct = s.mdzAcct
-			}
-			names := map[string]string{"nl-1": "Нидерланды", "de-2": "Германия", "fi-1": "Финляндия"}
-			rx := 0.0
-			if s.mdzConn {
-				rx = 4e6
-			}
-			return fmt.Sprintf(`{"daemon_running":true,"signed_in":%v,"signed_in_as":"%s","connected":%v,"protocol":"%s","service":"%s","service_name":"%s","interface":"mdz0","endpoint":"%s:443","rx_bytes":%.0f,"tx_bytes":%.0f,"since_unix":%d,"date_renews":"2027-01-15"}`,
-				signed, acct, s.mdzConn, s.mdzProto, s.mdzSvc, names[s.mdzSvc], simHosts[s.mdzSvc], s.grow("mdz.rx", rx), s.grow("mdz.tx", rx/10), time.Now().Add(-47*time.Minute).Unix()), 0
-		case "version":
-			return "meduzavpn 1.2.79+355\ndaemon 1.2.79+355, control protocol 3\n", 0
-		case "logout":
-			s.fault["meduza.login"], s.mdzConn = true, false
-			return "Signed out.\n", 0
-		case "profile":
-			if s.fault["meduza.login"] {
-				return "not signed in (run `meduzavpn login`)\n", 2
-			}
-			h := simHosts[after("--service")]
-			switch after("--service") {
-			case "nl-1":
-				return "[Interface]\nPrivateKey = (имитация)\nAddress = 10.66.0.2/32\n\n[Peer]\nPublicKey = x\nEndpoint = " + h + ":51820\nAllowedIPs = 0.0.0.0/0\n", 0
-			case "de-2":
-				return "vless://0f6c1a2e-1111-2222-3333-444455556666@" + h + ":443?security=reality&type=tcp#de-2\n", 0
-			case "fi-1":
-				return "client\ndev tun\nremote " + h + " 1194\n", 0
-			}
-			return "unknown service\n", 1
-		case "devices":
-			if s.fault["meduza.login"] {
-				return "not signed in\n", 2
-			}
-			all := map[string]string{"101": `{"id":101,"device_name":"gw","platform":"linux","app_version":"1.2.79","ip":"203.0.113.5","login_method":"qr","last_seen_at":"сейчас","current":true}`,
-				"102": `{"id":102,"device_name":"Pixel 8","platform":"android","app_version":"1.2.80","ip":"203.0.113.9","login_method":"password","last_seen_at":"вчера"}`,
-				"103": `{"id":103,"device_name":"MacBook","platform":"macos","app_version":"1.2.77","ip":"198.51.100.4","login_method":"password","last_seen_at":"12.10.2026"}`}
-			switch arg(1) {
-			case "revoke":
-				var keep []string
-				for _, d := range s.devices {
-					if d != arg(2) {
-						keep = append(keep, d)
-					}
-				}
-				s.devices = keep
-				return "ok\n", 0
-			case "revoke-others":
-				s.devices = []string{"101"}
-				return "ok\n", 0
-			}
-			var rows []string
-			for _, d := range s.devices {
-				rows = append(rows, all[d])
-			}
-			return `{"devices":[` + strings.Join(rows, ",") + `]}`, 0
-		case "config":
-			conf := map[string]any{}
-			_ = json.Unmarshal([]byte(s.files[mdzConfPath]), &conf)
-			switch arg(1) {
-			case "set":
-				k := arg(2)
-				switch {
-				case k == "exclude_routes" || k == "routes" || k == "dns":
-					conf[k] = a[3:]
-				case arg(3) == "true" || arg(3) == "false":
-					conf[k] = arg(3) == "true"
-				default:
-					conf[k] = arg(3)
-				}
-			case "unset":
-				delete(conf, arg(2))
-			}
-			b, _ := json.MarshalIndent(conf, "", "  ")
-			s.files[mdzConfPath] = string(b)
-			return "", 0
-		case "list":
-			if s.fault["meduza.login"] {
-				return "not signed in\n", 2
-			}
-			if arg(1) == "--protocols" {
-				return `{"protocols":[{"id":"ultra","name":"ULTRA"},{"id":"vless2","name":"VLESS Reality"},{"id":"wireguard","name":"WireGuard"},{"id":"openvpn","name":"OpenVPN"}]}`, 0
-			}
-			return `{"services":[{"id":"nl-1","name":"Нидерланды","country":"NL"},{"id":"de-2","name":"Германия","country":"DE"},{"id":"fi-1","name":"Финляндия","country":"FI"}]}`, 0
-		case "connect":
-			if s.fault["meduza.login"] {
-				return "not signed in\n", 2
-			}
-			if p := after("--protocol"); p != "" {
-				s.mdzProto = p
-			}
-			if len(a) > 1 && !strings.HasPrefix(a[1], "--") {
-				s.mdzSvc = a[1]
-			}
-			s.mdzConn = true
-			return "connected\n", 0
-		case "disconnect":
-			s.mdzConn = false
-			return "disconnected\n", 0
-		case "login":
-			if strings.TrimSpace(stdin) == "wrong" {
-				return "invalid email or password\n", 1
-			}
-			s.fault["meduza.login"] = false
-			s.mdzAcct = after("--email")
-			return "Signed in.\n", 0
-		}
+		return s.meduzaCommand(args, stdin)
 	case "ping":
 		h := arg(len(a) - 1)
 		count := after("-c")
@@ -348,42 +186,7 @@ func (s *simSys) Run(_ time.Duration, stdin, name string, a ...string) (string, 
 	case "sha256sum":
 		return "0000  " + arg(0) + "\n", 0
 	case "curl":
-		if u := arg(len(a) - 1); strings.HasSuffix(u, "release.json") {
-			return `{"version":"1.2.80+360","files":[{"key":"meduzavpn_amd64.deb","version":"1.2.80+360","sha256":"0000","url":"https://example.invalid/meduzavpn_amd64.deb"}]}`, 0
-		}
-		if after("-w") == "%{time_connect}" {
-			if s.fault["inet"] {
-				return "0.000", 28
-			}
-			return "0.061", 0
-		}
-		iface, url := after("--interface"), arg(len(a)-1)
-		if iface == "192.168.1.50" {
-			iface = "eth0"
-		}
-		ok := s.ifaceOK(iface)
-		if ok && iface == "eth0" && reBlocked.MatchString(url) {
-			ok = s.zapretOK()
-		}
-		if ok {
-			if strings.Contains(url, "report_mapping") {
-				return "provider mapping sn-simulated", 0
-			}
-			if after("-w") == "" && strings.Contains(url, "youtube.com") {
-				return `<script src="/s/player/simulated/player_ias.vflset/en_US/base.js"></script>`, 0
-			}
-			if strings.Contains(after("-w"), "size_download") {
-				if strings.Contains(url, "/base.js") {
-					return "200 1048576 1.0 0.05 0.1", 0
-				}
-				return "200 0 0.092 0.05 0.08", 0
-			}
-			if iface == "mdz0" && s.mdzProto != "ultra" {
-				return "200 0.184", 0
-			}
-			return "200 0.092", 0
-		}
-		return "000 6.0", 28
+		return s.curlCommand(args)
 	case "ip":
 		if arg(0) == "route" && arg(1) == "get" {
 			return "1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.50 uid 0\n", 0
@@ -423,33 +226,7 @@ func (s *simSys) Run(_ time.Duration, stdin, name string, a ...string) (string, 
 			return "", 1
 		}
 	case "wg":
-		switch arg(0) {
-		case "showconf":
-			return "[Interface]\n" + s.files["/etc/wireguard/"+arg(1)+".conf"], 0
-		case "genkey", "genpsk":
-			return simKey() + "\n", 0
-		case "pubkey":
-			h := sha256.Sum256([]byte(strings.TrimSpace(stdin)))
-			return base64.StdEncoding.EncodeToString(h[:]) + "\n", 0
-		case "show":
-			if arg(2) == "peers" && mod("wg-out-"+arg(1)) != nil {
-				return "simulated-peer\n", 0
-			}
-			if arg(2) == "listen-port" {
-				return confVal(s.files["/etc/wireguard/"+arg(1)+".conf"], "ListenPort") + "\n", 0
-			}
-			out := "PRIV\tPUB\t51820\toff\n"
-			conf := s.files["/etc/wireguard/"+arg(1)+".conf"]
-			for i, blk := range strings.Split(conf, "[Peer]")[1:] {
-				pub, ip := confVal(blk, "PublicKey"), strings.TrimSuffix(confVal(blk, "AllowedIPs"), "/32")
-				hs, bps := time.Now().Unix()-int64(10+i*7), float64(300000*(i+1))
-				if i%4 == 2 {
-					hs, bps = time.Now().Unix()-3*86400, 0
-				}
-				out += fmt.Sprintf("%s\tPSK\t192.0.2.%d:5%04d\t%s/32\t%d\t%.0f\t%.0f\t25\n", pub, 10+i, i, ip, hs, s.grow("wg.rx."+ip, bps/6), s.grow("wg.tx."+ip, bps))
-			}
-			return out, 0
-		}
+		return s.wireguardCommand(args, stdin)
 	case "sysctl":
 		return "1\n", 0
 	case "timedatectl":
@@ -461,6 +238,258 @@ func (s *simSys) Run(_ time.Duration, stdin, name string, a ...string) (string, 
 		return "Filesystem Use%\n/dev/sda2 37%\n", 0
 	case "journalctl":
 		return time.Now().Format("Jan 02 15:04:05") + " gw " + arg(1) + "[812]: (имитация) служба работает штатно\n", 0
+	}
+	return "", 0
+}
+
+type simArgs []string
+
+func (a simArgs) arg(i int) string {
+	if i < 0 || i >= len(a) {
+		return ""
+	}
+	return a[i]
+}
+func (a simArgs) after(flag string) string {
+	for i, x := range a {
+		if x == flag {
+			return a.arg(i + 1)
+		}
+	}
+	return ""
+}
+
+func (s *simSys) serviceCommand(a simArgs) (string, int) {
+	arg := a.arg
+	u := arg(1)
+	if u == "--no-block" {
+		u = arg(2)
+	}
+	if strings.HasPrefix(u, "wg-quick@") || strings.HasPrefix(u, "awg-quick@") {
+		u = strings.TrimSuffix(u, ".service")
+	}
+	switch arg(0) {
+	case "enable", "disable":
+		if u == "--now" {
+			s.units[arg(2)] = arg(0) == "enable"
+		}
+	case "list-units":
+		var lines []string
+		for unit, up := range s.units {
+			if up && strings.HasPrefix(unit, "vpnguard-olcrtc-peer@") {
+				lines = append(lines, unit+" loaded active running")
+			}
+		}
+		return strings.Join(lines, "\n"), 0
+	case "is-enabled":
+		return "enabled\n", 0
+	case "is-active":
+		if s.units[u] {
+			return "active\n", 0
+		}
+		return "inactive\n", 3
+	case "start", "restart":
+		s.units[u] = true
+		if u == "meduzavpnd" {
+			s.fault["meduza.daemon"], s.mdzConn = false, false
+		}
+	case "stop":
+		s.units[u] = false
+		if u == "meduzavpnd" {
+			s.mdzConn = false
+		}
+	}
+	return "", 0
+}
+
+func (s *simSys) meduzaCommand(a simArgs, stdin string) (string, int) {
+	arg := a.arg
+	after := a.after
+	if !s.units["meduzavpnd"] {
+		return "no daemon: meduzavpnd is not running\n", 3
+	}
+	switch arg(0) {
+	case "status":
+		signed := !s.fault["meduza.login"]
+		acct := ""
+		if signed {
+			acct = s.mdzAcct
+		}
+		names := map[string]string{"nl-1": "Нидерланды", "de-2": "Германия", "fi-1": "Финляндия"}
+		rx := 0.0
+		if s.mdzConn {
+			rx = 4e6
+		}
+		return fmt.Sprintf(`{"daemon_running":true,"signed_in":%v,"signed_in_as":"%s","connected":%v,"protocol":"%s","service":"%s","service_name":"%s","interface":"mdz0","endpoint":"%s:443","rx_bytes":%.0f,"tx_bytes":%.0f,"since_unix":%d,"date_renews":"2027-01-15"}`,
+			signed, acct, s.mdzConn, s.mdzProto, s.mdzSvc, names[s.mdzSvc], simHosts[s.mdzSvc], s.grow("mdz.rx", rx), s.grow("mdz.tx", rx/10), time.Now().Add(-47*time.Minute).Unix()), 0
+	case "version":
+		return "meduzavpn 1.2.79+355\ndaemon 1.2.79+355, control protocol 3\n", 0
+	case "logout":
+		s.fault["meduza.login"], s.mdzConn = true, false
+		return "Signed out.\n", 0
+	case "profile":
+		if s.fault["meduza.login"] {
+			return "not signed in (run `meduzavpn login`)\n", 2
+		}
+		h := simHosts[after("--service")]
+		switch after("--service") {
+		case "nl-1":
+			return "[Interface]\nPrivateKey = (имитация)\nAddress = 10.66.0.2/32\n\n[Peer]\nPublicKey = x\nEndpoint = " + h + ":51820\nAllowedIPs = 0.0.0.0/0\n", 0
+		case "de-2":
+			return "vless://0f6c1a2e-1111-2222-3333-444455556666@" + h + ":443?security=reality&type=tcp#de-2\n", 0
+		case "fi-1":
+			return "client\ndev tun\nremote " + h + " 1194\n", 0
+		}
+		return "unknown service\n", 1
+	case "devices":
+		if s.fault["meduza.login"] {
+			return "not signed in\n", 2
+		}
+		all := map[string]string{"101": `{"id":101,"device_name":"gw","platform":"linux","app_version":"1.2.79","ip":"203.0.113.5","login_method":"qr","last_seen_at":"сейчас","current":true}`,
+			"102": `{"id":102,"device_name":"Pixel 8","platform":"android","app_version":"1.2.80","ip":"203.0.113.9","login_method":"password","last_seen_at":"вчера"}`,
+			"103": `{"id":103,"device_name":"MacBook","platform":"macos","app_version":"1.2.77","ip":"198.51.100.4","login_method":"password","last_seen_at":"12.10.2026"}`}
+		switch arg(1) {
+		case "revoke":
+			var keep []string
+			for _, d := range s.devices {
+				if d != arg(2) {
+					keep = append(keep, d)
+				}
+			}
+			s.devices = keep
+			return "ok\n", 0
+		case "revoke-others":
+			s.devices = []string{"101"}
+			return "ok\n", 0
+		}
+		var rows []string
+		for _, d := range s.devices {
+			rows = append(rows, all[d])
+		}
+		return `{"devices":[` + strings.Join(rows, ",") + `]}`, 0
+	case "config":
+		conf := map[string]any{}
+		_ = json.Unmarshal([]byte(s.files[mdzConfPath]), &conf)
+		switch arg(1) {
+		case "set":
+			k := arg(2)
+			switch {
+			case k == "exclude_routes" || k == "routes" || k == "dns":
+				conf[k] = a[3:]
+			case arg(3) == "true" || arg(3) == "false":
+				conf[k] = arg(3) == "true"
+			default:
+				conf[k] = arg(3)
+			}
+		case "unset":
+			delete(conf, arg(2))
+		}
+		b, _ := json.MarshalIndent(conf, "", "  ")
+		s.files[mdzConfPath] = string(b)
+		return "", 0
+	case "list":
+		if s.fault["meduza.login"] {
+			return "not signed in\n", 2
+		}
+		if arg(1) == "--protocols" {
+			return `{"protocols":[{"id":"ultra","name":"ULTRA"},{"id":"vless2","name":"VLESS Reality"},{"id":"wireguard","name":"WireGuard"},{"id":"openvpn","name":"OpenVPN"}]}`, 0
+		}
+		return `{"services":[{"id":"nl-1","name":"Нидерланды","country":"NL"},{"id":"de-2","name":"Германия","country":"DE"},{"id":"fi-1","name":"Финляндия","country":"FI"}]}`, 0
+	case "connect":
+		if s.fault["meduza.login"] {
+			return "not signed in\n", 2
+		}
+		if p := after("--protocol"); p != "" {
+			s.mdzProto = p
+		}
+		if len(a) > 1 && !strings.HasPrefix(a[1], "--") {
+			s.mdzSvc = a[1]
+		}
+		s.mdzConn = true
+		return "connected\n", 0
+	case "disconnect":
+		s.mdzConn = false
+		return "disconnected\n", 0
+	case "login":
+		if strings.TrimSpace(stdin) == "wrong" {
+			return "invalid email or password\n", 1
+		}
+		s.fault["meduza.login"] = false
+		s.mdzAcct = after("--email")
+		return "Signed in.\n", 0
+	}
+	return "", 0
+}
+
+func (s *simSys) curlCommand(a simArgs) (string, int) {
+	arg := a.arg
+	after := a.after
+	if u := arg(len(a) - 1); strings.HasSuffix(u, "release.json") {
+		return `{"version":"1.2.80+360","files":[{"key":"meduzavpn_amd64.deb","version":"1.2.80+360","sha256":"0000","url":"https://example.invalid/meduzavpn_amd64.deb"}]}`, 0
+	}
+	if after("-w") == "%{time_connect}" {
+		if s.fault["inet"] {
+			return "0.000", 28
+		}
+		return "0.061", 0
+	}
+	iface, url := after("--interface"), arg(len(a)-1)
+	if iface == "192.168.1.50" {
+		iface = "eth0"
+	}
+	ok := s.ifaceOK(iface)
+	if ok && iface == "eth0" && reBlocked.MatchString(url) {
+		ok = s.zapretOK()
+	}
+	if ok {
+		if strings.Contains(url, "report_mapping") {
+			return "provider mapping sn-simulated", 0
+		}
+		if after("-w") == "" && strings.Contains(url, "youtube.com") {
+			return `<script src="/s/player/simulated/player_ias.vflset/en_US/base.js"></script>`, 0
+		}
+		if strings.Contains(after("-w"), "size_download") {
+			if strings.Contains(url, "/base.js") {
+				return "200 1048576 1.0 0.05 0.1", 0
+			}
+			return "200 0 0.092 0.05 0.08", 0
+		}
+		if iface == "mdz0" && s.mdzProto != "ultra" {
+			return "200 0.184", 0
+		}
+		return "200 0.092", 0
+	}
+	return "000 6.0", 28
+}
+
+func (s *simSys) wireguardCommand(a simArgs, stdin string) (string, int) {
+	arg := a.arg
+	switch arg(0) {
+	case "showconf":
+		return "[Interface]\n" + s.files["/etc/wireguard/"+arg(1)+".conf"], 0
+	case "genkey", "genpsk":
+		return simKey() + "\n", 0
+	case "pubkey":
+		h := sha256.Sum256([]byte(strings.TrimSpace(stdin)))
+		return base64.StdEncoding.EncodeToString(h[:]) + "\n", 0
+	case "show":
+		if arg(2) == "peers" && mod("wg-out-"+arg(1)) != nil {
+			return "simulated-peer\n", 0
+		}
+		if arg(2) == "listen-port" {
+			return confVal(s.files["/etc/wireguard/"+arg(1)+".conf"], "ListenPort") + "\n", 0
+		}
+		out := "PRIV\tPUB\t51820\toff\n"
+		conf := s.files["/etc/wireguard/"+arg(1)+".conf"]
+		for i, blk := range strings.Split(conf, "[Peer]")[1:] {
+			pub, ip := confVal(blk, "PublicKey"), strings.TrimSuffix(confVal(blk, "AllowedIPs"), "/32")
+			hs, bps := time.Now().Unix()-int64(10+i*7), float64(300000*(i+1))
+			if i%4 == 2 {
+				hs, bps = time.Now().Unix()-3*86400, 0
+			}
+			out += fmt.Sprintf("%s\tPSK\t192.0.2.%d:5%04d\t%s/32\t%d\t%.0f\t%.0f\t25\n", pub, 10+i, i, ip, hs, s.grow("wg.rx."+ip, bps/6), s.grow("wg.tx."+ip, bps))
+		}
+		return out, 0
 	}
 	return "", 0
 }

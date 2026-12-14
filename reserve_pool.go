@@ -157,35 +157,69 @@ func (m *zapret2) maintainPool(current int) {
 	}
 	model := aiModel()
 	if candidate.Args == "" {
-		m.poolStatus = "Готовых кандидатов нет: ранее испытанные семейства ожидают перепроверки"
-		for _, attempt := range state.Families {
-			if attempt.Next.After(now) && attempt.Next.Before(m.poolNext) {
-				m.poolNext = attempt.Next
-			}
-		}
-		if len(m.poolSlots(current, now)) < reservePoolTarget && model != "" &&
-			!strings.HasSuffix(strings.ToLower(model), ":cloud") && !strings.HasSuffix(strings.ToLower(model), "-cloud") &&
-			!now.Before(m.poolGenerateAfter) {
-			m.poolGenerateAfter = now.Add(15 * time.Minute)
-			m.poolStatus = "Каталог исчерпан: запрошен новый кандидат у локального ИИ"
-			workers.Go(func() {
-				draft, err := generateZapretDraft(activeName, "youtube", "reserve_capacity", model, "http://127.0.0.1:11434/api/chat")
-				m.tk.Lock()
-				defer m.tk.Unlock()
-				if m.stopping.Load() || m.running != activeName || m.poolKey(activeArgs) != searchKey || m.poolBusy {
-					return
-				}
-				if err != nil {
-					m.poolStatus = "Пополнение очереди: " + err.Error()
-				} else if draft.Status == "draft" {
-					m.maintainPool(m.index(m.running))
-				} else {
-					m.poolStatus = draft.Reason
-				}
-			})
-		}
+		m.replenishPool(current, now, model, activeName, activeArgs, searchKey, state)
 		return
 	}
+	m.requestPoolAdvice(now, model, queue, candidate, activeArgs, searchKey)
+	draftID := ""
+	if draftErr == nil && d.Args == candidate.Args {
+		draftID = d.SHA256 + d.Created
+		m.poolDraftAttempt = draftID
+		m.poolDraftActive = draftID
+		m.poolDraftResult = ""
+	}
+	stored := slices.ContainsFunc(m.strat, func(s zStrategy) bool { return s.Args == candidate.Args })
+
+	key := m.poolKey(candidate.Args)
+	video := cfg("zapret.reserveVideo", "jNQXAC9IVRw")
+	targets := m.targets()
+	m.poolBusy = true
+	m.poolStatus = "Проверяется " + candidate.Name
+	m.setProgress("reserve", "Испытание резерва · "+candidate.Name, 0, 0)
+	workers.Go(func() {
+		defer m.setProgress("reserve", "", 0, 0)
+		var event uint64
+		if candidate.failureWindow() == time.Hour {
+			event = beginAI("", candidate.Name, "Испытание резерва")
+		}
+		trial := isolatedProbe(candidate.Args, targets, video, false, activeArgs)
+
+		job := reserveTrialJob{candidate: candidate, activeName: activeName, armFile: armFile, key: key, draftID: draftID, stored: stored, state: state}
+		m.completeReserveTrial(job, trial, event)
+	})
+}
+
+func (m *zapret2) replenishPool(current int, now time.Time, model, activeName, activeArgs, searchKey string, state reserveSearchState) {
+	m.poolStatus = "Готовых кандидатов нет: ранее испытанные семейства ожидают перепроверки"
+	for _, attempt := range state.Families {
+		if attempt.Next.After(now) && attempt.Next.Before(m.poolNext) {
+			m.poolNext = attempt.Next
+		}
+	}
+	if len(m.poolSlots(current, now)) < reservePoolTarget && model != "" &&
+		!strings.HasSuffix(strings.ToLower(model), ":cloud") && !strings.HasSuffix(strings.ToLower(model), "-cloud") &&
+		!now.Before(m.poolGenerateAfter) {
+		m.poolGenerateAfter = now.Add(15 * time.Minute)
+		m.poolStatus = "Каталог исчерпан: запрошен новый кандидат у локального ИИ"
+		workers.Go(func() {
+			draft, err := generateZapretDraft(activeName, "youtube", "reserve_capacity", model, "http://127.0.0.1:11434/api/chat")
+			m.tk.Lock()
+			defer m.tk.Unlock()
+			if m.stopping.Load() || m.running != activeName || m.poolKey(activeArgs) != searchKey || m.poolBusy {
+				return
+			}
+			if err != nil {
+				m.poolStatus = "Пополнение очереди: " + err.Error()
+			} else if draft.Status == "draft" {
+				m.maintainPool(m.index(m.running))
+			} else {
+				m.poolStatus = draft.Reason
+			}
+		})
+	}
+}
+
+func (m *zapret2) requestPoolAdvice(now time.Time, model string, queue []searchChoice, candidate zStrategy, activeArgs, searchKey string) {
 	if model != "" && !strings.HasSuffix(strings.ToLower(model), ":cloud") && !strings.HasSuffix(strings.ToLower(model), "-cloud") && len(queue) > 2 && !now.Before(m.poolGenerateAfter) {
 		m.poolGenerateAfter = now.Add(15 * time.Minute)
 		var names []string
@@ -211,110 +245,98 @@ func (m *zapret2) maintainPool(current int) {
 			}
 		})
 	}
-	draftID := ""
-	if draftErr == nil && d.Args == candidate.Args {
-		draftID = d.SHA256 + d.Created
-		m.poolDraftAttempt = draftID
-		m.poolDraftActive = draftID
-		m.poolDraftResult = ""
-	}
-	stored := slices.ContainsFunc(m.strat, func(s zStrategy) bool { return s.Args == candidate.Args })
+}
 
-	key := m.poolKey(candidate.Args)
-	video := cfg("zapret.reserveVideo", "jNQXAC9IVRw")
-	targets := m.targets()
-	m.poolBusy = true
-	m.poolStatus = "Проверяется " + candidate.Name
-	m.setProgress("reserve", "Испытание резерва · "+candidate.Name, 0, 0)
-	workers.Go(func() {
-		defer m.setProgress("reserve", "", 0, 0)
-		var event uint64
-		if candidate.failureWindow() == time.Hour {
-			event = beginAI("", candidate.Name, "Испытание резерва")
+type reserveTrialJob struct {
+	candidate                         zStrategy
+	activeName, armFile, key, draftID string
+	stored                            bool
+	state                             reserveSearchState
+}
+
+func (m *zapret2) completeReserveTrial(job reserveTrialJob, trial isolatedResult, event uint64) {
+	candidate, activeName, armFile, key, draftID, stored, state := job.candidate, job.activeName, job.armFile, job.key, job.draftID, job.stored, job.state
+	passed, measured, status := trial.Passed, trial.Measured, trial.Detail
+	m.tk.Lock()
+	defer m.tk.Unlock()
+	m.poolBusy = false
+	m.poolStatus = status
+	m.poolLastTrial = time.Now().UTC().Format("15:04:05 UTC") + " · " + candidate.Name + " · " + status
+	if draftID != "" {
+		m.poolDraftActive = ""
+		m.poolDraftResult = status
+		if measured {
+			m.poolNext = time.Now().Add(time.Minute)
 		}
-		trial := isolatedProbe(candidate.Args, targets, video, false, activeArgs)
-		passed, measured, status := trial.Passed, trial.Measured, trial.Detail
-		m.tk.Lock()
-		defer m.tk.Unlock()
-		m.poolBusy = false
-		m.poolStatus = status
-		m.poolLastTrial = time.Now().UTC().Format("15:04:05 UTC") + " · " + candidate.Name + " · " + status
-		if draftID != "" {
-			m.poolDraftActive = ""
-			m.poolDraftResult = status
-			if measured {
-				m.poolNext = time.Now().Add(time.Minute)
-			}
+	}
+	if event != 0 {
+		finishAIEvent(event, status)
+	}
+	if m.stopping.Load() || workers.Context().Err() != nil || !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) || m.running != "" && m.running != activeName {
+		return
+	}
+	state.record(reserveFamily(candidate.Args), passed, measured, time.Now(), trial.RetryEndurance)
+	m.poolSearchMetrics = state.summary()
+	m.poolNext = time.Now().Add(time.Minute)
+	if !measured {
+		if draftID != "" && m.poolDraftRetry != draftID {
+			m.poolDraftRetry = draftID
+			m.poolRetryAt = time.Now().Add(time.Minute)
+			m.poolNext = time.Now().Add(time.Minute)
 		}
-		if event != 0 {
-			finishAIEvent(event, status)
-		}
-		if !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) || m.running != "" && m.running != activeName {
-			return
-		}
-		state.record(reserveFamily(candidate.Args), passed, measured, time.Now(), trial.RetryEndurance)
-		m.poolSearchMetrics = state.summary()
-		m.poolNext = time.Now().Add(time.Minute)
-		if !measured {
-			if draftID != "" && m.poolDraftRetry != draftID {
-				m.poolDraftRetry = draftID
-				m.poolRetryAt = time.Now().Add(time.Minute)
-				m.poolNext = time.Now().Add(time.Minute)
-			}
-			return
-		}
-		full := 0
-		if passed {
-			full = 1
-		}
-		m.learnResult(candidate.Args, "reserve_browser_90s", full, 1, status, trial.Focus)
-		if !passed && trial.Focus != "" {
-			if recipe, ok := readRecipe(candidate.Args); ok {
-				p := readArmPool(armFile)
-				for i, v := range recipe {
-					if (trial.Focus == "discord" && i == 1) || (trial.Focus == "video" && (i == 0 || i == 3)) {
-						k := armKey(i, v)
-						a := p[k]
-						if a.valid(time.Now()) && time.Since(a.Last) > 30*time.Minute {
-							a.Next = time.Now()
-							p[k] = a
-						}
+		return
+	}
+	full := 0
+	if passed {
+		full = 1
+	}
+	m.learnResult(candidate.Args, "reserve_browser_90s", full, 1, status, trial.Focus)
+	if !passed && trial.Focus != "" {
+		if recipe, ok := readRecipe(candidate.Args); ok {
+			p := readArmPool(armFile)
+			for i, v := range recipe {
+				if (trial.Focus == "discord" && i == 1) || (trial.Focus == "video" && (i == 0 || i == 3)) {
+					k := armKey(i, v)
+					a := p[k]
+					if a.valid(time.Now()) && time.Since(a.Last) > 30*time.Minute {
+						a.Next = time.Now()
+						p[k] = a
 					}
 				}
-				if err := saveJSON(armFile, p); err != nil {
-					Log("WARN", "zapret2: %v", err)
-				}
+			}
+			if err := saveJSON(armFile, p); err != nil {
+				Log("WARN", "zapret2: %v", err)
 			}
 		}
-		// Continue on the next scheduler tick once this isolated worker has exited.
-		m.poolNext = time.Time{}
-		if candidate.failureWindow() == time.Hour {
-			m.updateDraftFailure(candidate, key, passed)
-		}
-		next := slices.Clone(m.strat)
-		i := slices.IndexFunc(next, func(s zStrategy) bool { return s.Args == candidate.Args })
-		if i < 0 {
-			if stored || !passed {
-				return
-			} // Deleted while the test was running.
-			if slices.ContainsFunc(next, func(s zStrategy) bool { return s.Name == candidate.Name }) {
-				return
-			}
-			next = append(next, candidate)
-			i = len(next) - 1
-		}
-		next[i].Proof = &reserveProof{Key: key, Checked: time.Now().UTC(), Passed: passed}
-		next[i].Last = status
-		if next[i].failureExpired(key, passed, time.Now()) && m.canPrune(next[i]) {
-			next = slices.Delete(next, i, i+1)
-			m.poolStatus = "Удалена стратегия после повторной неудачной проверки: " + candidate.Name
-		}
-		if err := saveJSON("zapret2.json", next); err != nil {
-			m.poolStatus = "Ошибка сохранения результата"
+	}
+	// Continue on the next scheduler tick once this isolated worker has exited.
+	m.poolNext = time.Time{}
+	if candidate.failureWindow() == time.Hour {
+		m.updateDraftFailure(candidate, key, passed)
+	}
+	next := slices.Clone(m.strat)
+	i := slices.IndexFunc(next, func(s zStrategy) bool { return s.Args == candidate.Args })
+	if i < 0 {
+		if stored || !passed {
+			return
+		} // Deleted while the test was running.
+		if slices.ContainsFunc(next, func(s zStrategy) bool { return s.Name == candidate.Name }) {
 			return
 		}
-		m.strat = next
-	})
+		next = append(next, candidate)
+		i = len(next) - 1
+	}
+	next[i].Proof = &reserveProof{Key: key, Checked: time.Now().UTC(), Passed: passed}
+	next[i].Last = status
+	if next[i].failureExpired(key, passed, time.Now()) && m.canPrune(next[i]) {
+		next = slices.Delete(next, i, i+1)
+		m.poolStatus = "Удалена стратегия после повторной неудачной проверки: " + candidate.Name
+	}
+	if err := saveJSON("zapret2.json", next); err != nil {
+		m.poolStatus = "Ошибка сохранения результата"
+		return
+	}
+	m.strat = next
 }
 
 type isolatedResult struct {

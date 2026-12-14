@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -375,19 +376,19 @@ func profileHost(text string) string {
 }
 
 // measure — задержка до сервера в обход туннелей: ICMP с интерфейса провайдера, если ICMP закрыт — время TCP-соединения.
-func measure(hostport string) (float64, string) {
+func measure(ctx context.Context, hostport string) (float64, string) {
 	host, port, err := net.SplitHostPort(hostport)
 	if err != nil {
 		host, port = hostport, ""
 	}
 	w := wanIface()
-	out, code := S.Run(10*time.Second, "", "ping", "-n", "-q", "-c", "3", "-W", "2", "-I", w, host)
+	out, code := runProbeCommand(ctx, 10*time.Second, "ping", "-n", "-q", "-c", "3", "-W", "2", "-I", w, host)
 	if x := reRtt.FindStringSubmatch(out); code == 0 && x != nil {
 		v, _ := strconv.ParseFloat(x[1], 64)
 		return v, "ICMP"
 	}
 	if port != "" {
-		out, _ = S.Run(6*time.Second, "", "curl", "-s", "-o", "/dev/null", "-w", "%{time_connect}", "--connect-timeout", "3", "--max-time", "4", "--interface", w, "http://"+net.JoinHostPort(host, port)+"/")
+		out, _ = runProbeCommand(ctx, 6*time.Second, "curl", "-s", "-o", "/dev/null", "-w", "%{time_connect}", "--connect-timeout", "3", "--max-time", "4", "--interface", w, "http://"+net.JoinHostPort(host, port)+"/")
 		if v, err := strconv.ParseFloat(strings.TrimSpace(out), 64); err == nil && v > 0 {
 			return v * 1000, "TCP"
 		}
@@ -423,11 +424,16 @@ func (m *meduza) startPings(selected string) error {
 		}
 		services = services[i : i+1]
 	}
-	workers.Go(func() { defer m.pingRun.Unlock(); m.pingAll(services, protocol, selected, generation) })
+	workers.Go(func() {
+		defer m.pingRun.Unlock()
+		// Each command has a deadline. A shared fixed deadline would starve
+		// the last entries of large catalogs on every refresh.
+		m.pingAll(workers.Context(), services, protocol, selected, generation)
+	})
 	return nil
 }
 
-func (m *meduza) pingAll(services []mdzItem, protocol, selected string, generation uint64) {
+func (m *meduza) pingAll(ctx context.Context, services []mdzItem, protocol, selected string, generation uint64) {
 	m.pmu.Lock()
 	loaded := len(m.pings) > 0
 	m.pmu.Unlock()
@@ -451,7 +457,7 @@ func (m *meduza) pingAll(services []mdzItem, protocol, selected string, generati
 	defer m.busy("")
 	for _, s := range services {
 		m.pmu.Lock()
-		if generation != m.pingGeneration || workers.Context().Err() != nil {
+		if generation != m.pingGeneration || ctx.Err() != nil {
 			m.pmu.Unlock()
 			return
 		}
@@ -462,7 +468,7 @@ func (m *meduza) pingAll(services []mdzItem, protocol, selected string, generati
 			p.Host = s.Host
 		}
 		if p.Host == "" || selected != "" {
-			out, code := m.cli("profile", "--service", s.ID, "--protocol", protocol)
+			out, code := runProbeCommand(ctx, time.Duration(cfgInt("meduza.connectTimeoutSec", 90)+30)*time.Second, "meduzavpn", "profile", "--service", s.ID, "--protocol", protocol)
 			if h := profileHost(out); code == 0 && h != "" {
 				p.Host = h
 			}
@@ -470,18 +476,21 @@ func (m *meduza) pingAll(services []mdzItem, protocol, selected string, generati
 		if p.Host == "" {
 			p.Ms, p.How = -1, "адрес сервера не найден"
 		} else {
-			p.Ms, p.How = measure(p.Host)
+			p.Ms, p.How = measure(ctx, p.Host)
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		p.At = time.Now().Format("15:04")
 		m.pmu.Lock()
 		// Do not overwrite a refreshed location with an old in-flight probe.
-		if generation == m.pingGeneration && m.pings[s.ID] == before {
+		if ctx.Err() == nil && generation == m.pingGeneration && m.pings[s.ID] == before {
 			m.pings[s.ID] = p
 		}
 		m.pmu.Unlock()
 	}
 	m.pmu.Lock()
-	if generation != m.pingGeneration {
+	if ctx.Err() != nil || generation != m.pingGeneration {
 		m.pmu.Unlock()
 		return
 	}

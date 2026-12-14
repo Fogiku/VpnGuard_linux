@@ -33,12 +33,12 @@ func (s *importTestSys) WriteFile(path, contents string, mode os.FileMode) error
 
 func setupImportFiles(t *testing.T) *importTestSys {
 	t.Helper()
-	oldDir, oldSys, oldCfg, oldState := DataDir, S, cfgMap, wgMod.d
-	t.Cleanup(func() { DataDir, S, cfgMap, wgMod.d = oldDir, oldSys, oldCfg, oldState })
+	oldDir, oldSys, oldCfg, oldState := DataDir, S, gatewayConfig.values, wgMod.d
+	t.Cleanup(func() { DataDir, S, gatewayConfig.values, wgMod.d = oldDir, oldSys, oldCfg, oldState })
 	DataDir = t.TempDir()
 	sys := &importTestSys{Sys: newSim()}
 	S = sys
-	cfgMap = map[string]string{}
+	gatewayConfig.values = map[string]string{}
 	wgMod.d = wgData{}
 	return sys
 }

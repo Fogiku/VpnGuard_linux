@@ -10,7 +10,7 @@ import (
 
 func TestRouteServiceTemplates(t *testing.T) {
 	setup(t)
-	cfgMap["flows.catalog"] = "Office | full:chat.example.org\nDiscord | custom.example.org"
+	gatewayConfig.values["flows.catalog"] = "Office | full:chat.example.org\nDiscord | custom.example.org"
 	templates := serviceTemplates()
 	if err := validateServices(templates); err != nil {
 		t.Fatal(err)
@@ -118,7 +118,7 @@ func TestRouteServicePassiveDNS(t *testing.T) {
 	}
 	s.Addresses = []string{"192.0.2.0/24"}
 	rt.Services["office"] = s
-	cfgMap["dns.enabled"] = "false"
+	gatewayConfig.values["dns.enabled"] = "false"
 	nft := compileRoutesForTest(t).nft
 	if !strings.Contains(nft, "192.0.2.0/24") || !strings.Contains(nft, "udp dport 5000-5100") {
 		t.Fatal("missing static route")

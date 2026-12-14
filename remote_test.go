@@ -153,24 +153,24 @@ func TestRemoteDiagnostics(t *testing.T) {
 }
 
 func TestRemoteSettingsSaveFailure(t *testing.T) {
-	oldDir, oldConfig := DataDir, cfgMap
-	t.Cleanup(func() { DataDir, cfgMap = oldDir, oldConfig })
+	oldDir, oldConfig := DataDir, gatewayConfig.values
+	t.Cleanup(func() { DataDir, gatewayConfig.values = oldDir, oldConfig })
 	DataDir = filepath.Join(t.TempDir(), "missing")
 	for _, enabled := range []string{"false", "true"} {
 		before := map[string]string{
 			"remote.enabled": enabled, "remote.token": "test-token-before-change",
 			"remote.until": time.Now().Add(time.Hour).Format(time.RFC3339),
 		}
-		cfgMap = maps.Clone(before)
+		gatewayConfig.values = maps.Clone(before)
 		for _, action := range []string{"enable", "newtoken", "disable"} {
 			if msg, err := remMod.Do(action, nil); err == nil || msg != "" {
 				t.Fatalf("%s reported success after save failure", action)
 			}
-			if !maps.Equal(before, cfgMap) {
+			if !maps.Equal(before, gatewayConfig.values) {
 				t.Fatalf("%s changed active settings after save failure", action)
 			}
 		}
-		if err := remMod.Set("remote.hours", "4"); err == nil || !maps.Equal(before, cfgMap) {
+		if err := remMod.Set("remote.hours", "4"); err == nil || !maps.Equal(before, gatewayConfig.values) {
 			t.Fatal("setting update did not propagate save failure")
 		}
 	}

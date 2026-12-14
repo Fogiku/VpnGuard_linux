@@ -14,8 +14,7 @@ func setup(t testing.TB) *simSys {
 	if m, ok := mod("meduza").(*meduza); ok {
 		t.Cleanup(func() {
 			m.loginWork.Wait()
-			m.pingRun.Lock()
-			m.pingRun.Unlock()
+			waitForMeduzaPings(m)
 		})
 	}
 	Sim = true
@@ -24,7 +23,7 @@ func setup(t testing.TB) *simSys {
 	limMu.Unlock()
 	sim := newSim()
 	S = sim
-	cfgMap = map[string]string{}
+	gatewayConfig.values = map[string]string{}
 	wgMod.d = wgData{}
 	wgMod.ensure()
 	for _, n := range []string{"Телефон", "Телевизор"} {
@@ -137,4 +136,10 @@ func TestParsersAndLimits(t *testing.T) {
 		t.Error("четвёртое действие за окно должно быть запрещено")
 	}
 	_ = os.Remove("data-sim")
+}
+
+// Synchronize with the worker that publishes the ping cache before teardown.
+func waitForMeduzaPings(m *meduza) {
+	m.pingRun.Lock()
+	defer m.pingRun.Unlock()
 }

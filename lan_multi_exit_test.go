@@ -14,13 +14,13 @@ func TestLANWGMultiExitKernel(t *testing.T) {
 	if os.Getenv("VPNGUARD_NETNS_TEST") != "1" || os.Getenv("VPNGUARD_TEST_WG_PATH") != "1" {
 		t.Skip("requires disposable Linux netns with WireGuard and nft_queue")
 	}
-	oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt := S, Sim, DataDir, cfgMap, Mods, wgMod.d, rt
+	oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt := S, Sim, DataDir, gatewayConfig.values, Mods, wgMod.d, rt
 	t.Cleanup(func() {
-		S, Sim, DataDir, cfgMap, Mods, wgMod.d, rt = oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt
+		S, Sim, DataDir, gatewayConfig.values, Mods, wgMod.d, rt = oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt
 	})
 	S, Sim, DataDir = realSys{}, false, t.TempDir()
 	const lan, wg, dest = "192.168.111.2", "10.99.0.2", "198.18.92.2"
-	cfgMap = map[string]string{"wg.subnet": "10.99.0", "net.wan": "out0", "net.pinFlows": "true", ingressConfigKey: `[{"interface":"lan0","role":"lan","sources":["192.168.111.0/24"]}]`}
+	gatewayConfig.values = map[string]string{"wg.subnet": "10.99.0", "net.wan": "out0", "net.pinFlows": "true", ingressConfigKey: `[{"interface":"lan0","role":"lan","sources":["192.168.111.0/24"]}]`}
 	kernelCommand(t, "ip", "link", "set", "lo", "up")
 	kernelCommand(t, "sysctl", "-w", "net.ipv4.ip_forward=1")
 	kernelCommand(t, "sysctl", "-w", "net.ipv4.conf.all.rp_filter=0")

@@ -69,7 +69,7 @@ func (e *dnsEngine) storeLocked(entries map[string]dnsEntry, limit int, name str
 	return true
 }
 
-var errDNSCapacity = errors.New("Лимит адресов DNS. Действующие записи сохранены, новый ответ не выдан")
+var errDNSCapacity = errors.New("ответ не выдан. Лимит адресов DNS исчерпан, действующие записи сохранены")
 
 func (e *dnsEngine) fullLocked() bool {
 	e.capacityFailures++

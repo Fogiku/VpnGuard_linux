@@ -12,9 +12,11 @@ func TestDNSBoundEgressIsolatedKernel(t *testing.T) {
 	if os.Getenv("VPNGUARD_NETNS_TEST") != "1" {
 		t.Skip("requires isolated Linux network namespace")
 	}
-	oldS, oldSim, oldCfg, oldMods, oldData, oldRoutes := S, Sim, cfgMap, Mods, DataDir, rt
-	t.Cleanup(func() { S, Sim, cfgMap, Mods, DataDir, rt = oldS, oldSim, oldCfg, oldMods, oldData, oldRoutes })
-	S, Sim, cfgMap, DataDir, rt = realSys{}, false, map[string]string{}, t.TempDir(), defaultRoutes()
+	oldS, oldSim, oldCfg, oldMods, oldData, oldRoutes := S, Sim, gatewayConfig.values, Mods, DataDir, rt
+	t.Cleanup(func() {
+		S, Sim, gatewayConfig.values, Mods, DataDir, rt = oldS, oldSim, oldCfg, oldMods, oldData, oldRoutes
+	})
+	S, Sim, gatewayConfig.values, DataDir, rt = realSys{}, false, map[string]string{}, t.TempDir(), defaultRoutes()
 	Mods = nil
 	type path struct {
 		id, iface, peer, local, resolver string
@@ -67,7 +69,7 @@ s.sendto(reply, peer)
 		t.Fatal(err)
 	}
 	for _, p := range paths {
-		cfgMap["dns.egress"], cfgMap["dns.upstream"] = p.id, p.resolver+":5354"
+		gatewayConfig.values["dns.egress"], gatewayConfig.values["dns.upstream"] = p.id, p.resolver+":5354"
 		reply, err := exchangeDNS(query)
 		if err != nil {
 			t.Fatalf("%s: %v", p.id, err)

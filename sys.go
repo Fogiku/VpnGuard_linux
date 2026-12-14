@@ -32,6 +32,19 @@ func (realSys) Run(timeout time.Duration, stdin, name string, args ...string) (s
 	return output, code
 }
 
+// Cancellable reads are separate from transactional commands, whose
+// rollback may still need the OS after the background group stops.
+func runProbeCommand(ctx context.Context, timeout time.Duration, name string, args ...string) (string, int) {
+	if ctx.Err() != nil {
+		return "", -1
+	}
+	if _, real := S.(realSys); !real {
+		return S.Run(timeout, "", name, args...)
+	}
+	out, _, code := runSystemCommandContext(ctx, timeout, "", name, args, false)
+	return out, code
+}
+
 // JSON readers need unmodified stdout. Limit auxiliary diagnostics even when a command is noisy.
 func runJSONCommand(timeout time.Duration, stdin, name string, args ...string) (string, string, int) {
 	if _, ok := S.(realSys); !ok {

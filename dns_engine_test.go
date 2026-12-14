@@ -69,7 +69,7 @@ func TestDNSRootLossKeepsOnlyLiveSubdomain(t *testing.T) {
 	old := routingDNS
 	t.Cleanup(func() { routingDNS = old })
 	routingDNS = engine
-	cfgMap["dns.enabled"] = "true"
+	gatewayConfig.values["dns.enabled"] = "true"
 	var missing []string
 	got, _, err := resolveMatch("example.test", true, &missing)
 	if err != nil || strings.Join(got, ",") != "192.0.2.2" || strings.Join(missing, ",") != "example.test" {
@@ -99,10 +99,10 @@ func TestDNSExistingResolverReadOnly(t *testing.T) {
 	if os.Getenv("VPNGUARD_DNS_LIVE_TEST") != "1" {
 		t.Skip("requires existing systemd-resolved; read-only DNS test")
 	}
-	oldSim, oldCfg := Sim, cfgMap
+	oldSim, oldCfg := Sim, gatewayConfig.values
 	Sim = false
-	cfgMap = map[string]string{"dns.upstream": "127.0.0.53:53"}
-	defer func() { Sim, cfgMap = oldSim, oldCfg }()
+	gatewayConfig.values = map[string]string{"dns.upstream": "127.0.0.53:53"}
+	defer func() { Sim, gatewayConfig.values = oldSim, oldCfg }()
 	e := newDNSEngine(exchangeDNS)
 	if addresses := e.lookup("example.com"); len(addresses) == 0 {
 		t.Fatal("existing resolver returned no positive-TTL A records", e.lastError)
@@ -192,10 +192,10 @@ func TestDNSExchangeTCPFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer udp.Close()
-	oldSim, oldCfg := Sim, cfgMap
+	oldSim, oldCfg := Sim, gatewayConfig.values
 	Sim = false
-	cfgMap = map[string]string{"dns.upstream": address}
-	defer func() { Sim, cfgMap = oldSim, oldCfg }()
+	gatewayConfig.values = map[string]string{"dns.upstream": address}
+	defer func() { Sim, gatewayConfig.values = oldSim, oldCfg }()
 	go func() {
 		buffer := make([]byte, 4096)
 		n, peer, err := udp.ReadFromUDP(buffer)
@@ -350,12 +350,12 @@ func TestDNSTTLRefreshIsolatedKernel(t *testing.T) {
 	if os.Getenv("VPNGUARD_NETNS_TEST") != "1" {
 		t.Skip("requires isolated Linux namespace")
 	}
-	oldS, oldSim, oldDir, oldCfg, oldMods, oldDNS, oldWg, oldRT := S, Sim, DataDir, cfgMap, Mods, routingDNS, wgMod.d, rt
+	oldS, oldSim, oldDir, oldCfg, oldMods, oldDNS, oldWg, oldRT := S, Sim, DataDir, gatewayConfig.values, Mods, routingDNS, wgMod.d, rt
 	defer func() {
-		S, Sim, DataDir, cfgMap, Mods, routingDNS, wgMod.d, rt = oldS, oldSim, oldDir, oldCfg, oldMods, oldDNS, oldWg, oldRT
+		S, Sim, DataDir, gatewayConfig.values, Mods, routingDNS, wgMod.d, rt = oldS, oldSim, oldDir, oldCfg, oldMods, oldDNS, oldWg, oldRT
 	}()
 	S, Sim, DataDir = realSys{}, true, t.TempDir()
-	cfgMap = map[string]string{"net.wan": "lo", "net.pinFlows": "true"}
+	gatewayConfig.values = map[string]string{"net.wan": "lo", "net.pinFlows": "true"}
 	Mods = nil
 	for _, m := range []*flowTestExit{{id: "direct", iface: "lo", mark: 0x14}, {id: "meduza", iface: "vpn0", mark: 0x11, table: 101}, {id: "block", mark: 0x1f}} {
 		m.setSt(0, true, "up", "")
@@ -459,7 +459,7 @@ func TestDNSSwitchDuringQuery(t *testing.T) {
 func TestDNSCapacityFailureIsAtomic(t *testing.T) {
 	setup(t)
 	const host = "office.test"
-	cfgMap["flows.enabled"] = "true"
+	gatewayConfig.values["flows.enabled"] = "true"
 	e := newDNSEngine(nil)
 	e.watchServices(serviceTestModel(routeService{Name: "office", Domains: []string{host}}))
 	ctx := peerDNSContext{ip: "192.168.201.50"}

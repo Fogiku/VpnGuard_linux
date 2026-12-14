@@ -90,10 +90,10 @@ func TestPolicyLANIngressIsolatedKernel(t *testing.T) {
 	if os.Getenv("VPNGUARD_NETNS_TEST") != "1" {
 		t.Skip("requires isolated Linux network namespace")
 	}
-	oldS, oldSim, oldData, oldCfg, oldMods := S, Sim, DataDir, cfgMap, Mods
-	t.Cleanup(func() { S, Sim, DataDir, cfgMap, Mods = oldS, oldSim, oldData, oldCfg, oldMods })
+	oldS, oldSim, oldData, oldCfg, oldMods := S, Sim, DataDir, gatewayConfig.values, Mods
+	t.Cleanup(func() { S, Sim, DataDir, gatewayConfig.values, Mods = oldS, oldSim, oldData, oldCfg, oldMods })
 	S, Sim, DataDir = realSys{}, false, t.TempDir()
-	cfgMap = map[string]string{
+	gatewayConfig.values = map[string]string{
 		"net.wan": "uplink0", "net.pinFlows": "true",
 		ingressConfigKey: `[{"interface":"lan0","role":"lan","sources":["192.168.111.0/24"]}]`,
 	}

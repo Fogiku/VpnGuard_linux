@@ -29,14 +29,14 @@ func TestDisabledManagedServicesCannotRestartFromModuleActions(t *testing.T) {
 
 func TestManagedIngressStartsOnlyDeclaredSafeService(t *testing.T) {
 	sim := setup(t)
-	cfgMap["net.wan"] = "eth0"
-	cfgMap[ingressConfigKey] = `[{"interface":"wg_customer","role":"wireguard-server","sources":["192.168.80.0/24"],"managed":true}]`
+	gatewayConfig.values["net.wan"] = "eth0"
+	gatewayConfig.values[ingressConfigKey] = `[{"interface":"wg_customer","role":"wireguard-server","sources":["192.168.80.0/24"],"managed":true}]`
 	zones, err := configuredIngress()
 	if err != nil {
 		t.Fatal(err)
 	}
 	profile := "[Interface]\nTable = off\nAddress = 192.168.80.1/24\n[Peer]\nAllowedIPs = 192.168.80.24/32\n"
-	if _, err := parseIngress(strings.Replace(cfgMap[ingressConfigKey], "wireguard-server", "lan", 1), wgMod.iface(), wgMod.subnet()); err == nil {
+	if _, err := parseIngress(strings.Replace(gatewayConfig.values[ingressConfigKey], "wireguard-server", "lan", 1), wgMod.iface(), wgMod.subnet()); err == nil {
 		t.Fatal("management was enabled for a non-VPN ingress")
 	}
 	if err = zones[0].validateServiceProfile(strings.Replace(profile, "192.168.80.24/32", "0.0.0.0/0", 1)); err == nil {

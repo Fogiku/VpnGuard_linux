@@ -170,47 +170,108 @@ func isAux(m Module) bool { a, ok := m.(auxer); return ok && a.Aux() }
 
 var Mods []Module
 var workers = work.New()
-var refreshRequests sync.Map
-var detachedRefresh = struct {
-	sync.Mutex
-	pending map[Module]bool
-}{pending: make(map[Module]bool)}
 
-func requestRefresh(m Module) {
-	if workers.Context().Err() != nil {
-		return
-	}
-	if slot, ok := refreshRequests.Load(m); ok {
-		select {
-		case slot.(chan struct{}) <- struct{}{}:
-		default:
-		}
-		return
-	}
-	// Standalone module operations can precede startup of the poll loop.
-	d := &detachedRefresh
-	d.Lock()
-	if _, busy := d.pending[m]; busy {
-		d.pending[m] = true
-		d.Unlock()
-		return
-	}
-	d.pending[m] = false
-	d.Unlock()
-	workers.Go(func() {
-		for {
-			pollModuleOnce(workers.Context(), m)
-			d.Lock()
-			if !d.pending[m] || workers.Context().Err() != nil {
-				delete(d.pending, m)
-				d.Unlock()
-				return
-			}
-			d.pending[m] = false
-			d.Unlock()
-		}
-	})
+// A scheduler owns both startup requests and the live poll channels.
+// Slot registration and pending flags share a lock, so the handoff cannot
+// lose a refresh. No module code runs under that lock.
+type moduleScheduler struct {
+	mu      sync.Mutex
+	group   *work.Group
+	slots   map[Module]chan struct{}
+	pending map[Module]*moduleRefresh
 }
+
+func newModuleScheduler(group *work.Group) *moduleScheduler {
+	return &moduleScheduler{group: group, slots: make(map[Module]chan struct{}), pending: make(map[Module]*moduleRefresh)}
+}
+
+var modulePolls = newModuleScheduler(workers)
+
+func (s *moduleScheduler) attach(m Module) chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	slot := make(chan struct{}, 1)
+	s.slots[m] = slot
+	return slot
+}
+func (s *moduleScheduler) detach(m Module) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.slots, m)
+}
+func (s *moduleScheduler) signalLocked(m Module) bool {
+	ch := s.slots[m]
+	if ch == nil {
+		return false
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+	return true
+}
+func (s *moduleScheduler) request(m Module, inline bool) {
+	ctx := s.group.Context()
+	s.mu.Lock()
+	if ctx.Err() != nil || s.signalLocked(m) {
+		s.mu.Unlock()
+		return
+	}
+	if running := s.pending[m]; running != nil {
+		running.again = true
+		s.mu.Unlock()
+		return
+	}
+	task := &moduleRefresh{done: make(chan struct{})}
+	s.pending[m] = task
+	s.mu.Unlock()
+	if inline {
+		s.drain(ctx, m, task)
+		return
+	}
+	s.group.Go(func() { s.drain(ctx, m, task) })
+}
+
+type moduleRefresh struct {
+	again bool
+	done  chan struct{}
+}
+
+func (s *moduleScheduler) drain(ctx context.Context, m Module, task *moduleRefresh) {
+	for {
+		if ctx.Err() == nil {
+			pollModuleOnce(ctx, m)
+		}
+		s.mu.Lock()
+		if !task.again || ctx.Err() != nil || s.signalLocked(m) {
+			delete(s.pending, m)
+			close(task.done)
+			s.mu.Unlock()
+			return
+		}
+		task.again = false
+		s.mu.Unlock()
+	}
+}
+
+// A detached refresh started before attach must finish before the first
+// periodic poll. Requests during the handoff are coalesced in the slot.
+func (s *moduleScheduler) awaitStartup(ctx context.Context, m Module) bool {
+	s.mu.Lock()
+	task := s.pending[m]
+	s.mu.Unlock()
+	if task == nil {
+		return ctx.Err() == nil
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-task.done:
+		return ctx.Err() == nil
+	}
+}
+
+func requestRefresh(m Module) { modulePolls.request(m, false) }
 
 func Register(m Module) { Mods = append(Mods, m) }
 func mod(id string) Module {
@@ -232,12 +293,13 @@ func startModules(ctx context.Context) <-chan struct{} {
 	var polls sync.WaitGroup
 	polls.Add(len(Mods))
 	for _, m := range Mods {
-		refresh := make(chan struct{}, 1)
-		refreshRequests.Store(m, refresh)
+		refresh := modulePolls.attach(m)
 		go func(m Module) {
-			defer refreshRequests.Delete(m)
 			defer polls.Done()
-			pollModule(ctx, m, initial, refresh)
+			defer modulePolls.detach(m)
+			if modulePolls.awaitStartup(ctx, m) {
+				pollModule(ctx, m, initial, refresh)
+			}
 		}(m)
 	}
 	done := make(chan struct{})
@@ -326,13 +388,4 @@ func fb(key, title, typ, def, help string, opts ...Opt) Field {
 }
 
 // A job already on a worker may complete synchronously in standalone mode.
-func refreshAfterJob(m Module) {
-	if workers.Context().Err() != nil {
-		return
-	}
-	if _, ok := refreshRequests.Load(m); ok {
-		requestRefresh(m)
-		return
-	}
-	m.Tick()
-}
+func refreshAfterJob(m Module) { modulePolls.request(m, true) }

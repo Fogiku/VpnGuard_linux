@@ -45,18 +45,18 @@ func TestOrderedEgressReservesAndDisabledInstances(t *testing.T) {
 }
 
 func TestAdaptiveCompilerUsesMetricsOnlyWithPinning(t *testing.T) {
-	oldMods, oldDir, oldSim, oldSys, oldCfg := Mods, DataDir, Sim, S, cfgMap
+	oldMods, oldDir, oldSim, oldSys, oldCfg := Mods, DataDir, Sim, S, gatewayConfig.values
 	networkTelemetry.Lock()
 	oldQuality, oldPrevious := networkTelemetry.Quality, networkTelemetry.Previous
 	networkTelemetry.Unlock()
 	t.Cleanup(func() {
-		Mods, DataDir, Sim, S, cfgMap = oldMods, oldDir, oldSim, oldSys, oldCfg
+		Mods, DataDir, Sim, S, gatewayConfig.values = oldMods, oldDir, oldSim, oldSys, oldCfg
 		networkTelemetry.Lock()
 		networkTelemetry.Quality, networkTelemetry.Previous = oldQuality, oldPrevious
 		networkTelemetry.Unlock()
 	})
 	DataDir, Sim, S = t.TempDir(), true, newSim()
-	cfgMap = map[string]string{"net.pinFlows": "true", "net.wan": "out0"}
+	gatewayConfig.values = map[string]string{"net.pinFlows": "true", "net.wan": "out0"}
 	primary := &flowTestExit{id: "meduza", iface: "out1", mark: 0x11, table: 101}
 	reserve := &flowTestExit{id: "awg", iface: "out2", mark: 0x12, table: 102}
 	primary.setSt(0, true, "up", "")
@@ -90,7 +90,7 @@ func TestAdaptiveCompilerUsesMetricsOnlyWithPinning(t *testing.T) {
 		!strings.Contains(script, `ct mark & 0x00ff0000 { `) {
 		t.Fatal("new flows did not select the better reserve, or pinned-flow restoration is missing")
 	}
-	cfgMap["net.pinFlows"] = "false"
+	gatewayConfig.values["net.pinFlows"] = "false"
 	script = compileRouteModel(reg, model, peers).nft
 	if !strings.Contains(script, `meta mark set 0x11 return comment "p1_last"`) {
 		t.Fatal("enabled adaptive policy without flow pinning")

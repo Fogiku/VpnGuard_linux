@@ -94,7 +94,21 @@ func main() {
 		fmt.Fprintln(os.Stderr, "--write-wg-config требует --import на Linux без --sim")
 		os.Exit(2)
 	}
-	Sim = *sim
+
+	runGatewayCommand(gatewayOptions{
+		sim: *sim, listen: *listen, data: *data, panelPassword: *panelPassword, netplanRollback: *netplanRollback,
+		networkCheck: *networkCheck, ingressGuard: *ingressGuard, imp: *imp, writeWg: *writeWg,
+	})
+}
+
+type gatewayOptions struct {
+	sim, panelPassword, networkCheck, ingressGuard, writeWg bool
+	listen, data, netplanRollback, imp                      string
+}
+
+// Keep the instance lease until all background work has drained.
+func runGatewayCommand(opts gatewayOptions) {
+	Sim = opts.sim
 	if runtime.GOOS != "linux" && !Sim {
 		fmt.Println("На этой системе доступен только режим имитации: запустите с --sim")
 		os.Exit(2)
@@ -104,13 +118,13 @@ func main() {
 	if Sim {
 		DataDir, S, addr = "data-sim", newSim(), "127.0.0.1:8766"
 	}
-	if *data != "" {
-		DataDir = *data
+	if opts.data != "" {
+		DataDir = opts.data
 	}
-	if *listen != "" {
-		addr = *listen
+	if opts.listen != "" {
+		addr = opts.listen
 	}
-	if *panelPassword {
+	if opts.panelPassword {
 		if Sim || os.Geteuid() != 0 {
 			fmt.Fprintln(os.Stderr, "пароль панели доступен администратору шлюза через sudo")
 			os.Exit(1)
@@ -131,17 +145,17 @@ func main() {
 		fmt.Println("не удалось создать папку данных:", err)
 		os.Exit(1)
 	}
-	if *netplanRollback != "" {
+	if opts.netplanRollback != "" {
 		if Sim {
 			os.Exit(2)
 		}
-		if err := runNetplanRecovery(*netplanRollback, false); err != nil {
+		if err := runNetplanRecovery(opts.netplanRollback, false); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
 	}
-	if !*networkCheck && !*ingressGuard {
+	if !opts.networkCheck && !opts.ingressGuard {
 		unlock, err := lockGatewayInstance()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "не удалось занять каталог данных; проверьте, не работает ли агент или импорт с этим каталогом:", err)
@@ -149,7 +163,7 @@ func main() {
 		}
 		defer unlock()
 	}
-	if !Sim && !*networkCheck && !*ingressGuard && *imp == "" {
+	if !Sim && !opts.networkCheck && !opts.ingressGuard && opts.imp == "" {
 		if err := runNetplanRecovery("", true); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -159,7 +173,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	if *ingressGuard {
+	if opts.ingressGuard {
 		zones, err := configuredIngress()
 		if err == nil && len(zones) != 0 && !Sim {
 			if out, code := S.Run(10*time.Second, ingressGuardRules(zones, activeWGInterface()), "nft", "-f", "-"); code != 0 {
@@ -172,7 +186,7 @@ func main() {
 		}
 		return
 	}
-	if *networkCheck {
+	if opts.networkCheck {
 		if err := validateStartupNetwork(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
@@ -180,8 +194,13 @@ func main() {
 		fmt.Println("NETWORK_POLICY_OK")
 		return
 	}
+
+	recoverGateway(opts, addr)
+}
+
+func recoverGateway(opts gatewayOptions, addr string) {
 	var deferWGGuard bool
-	if *imp == "" && !Sim && wgEnabled() {
+	if opts.imp == "" && !Sim && wgEnabled() {
 		var err error
 		deferWGGuard, err = prepareWGBootGuard(wgMod.iface(), installWGBootGuard)
 		if err != nil {
@@ -201,8 +220,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	if *imp != "" {
-		r, err := importWindows(*imp, *writeWg)
+	if opts.imp != "" {
+		r, err := importWindows(opts.imp, opts.writeWg)
 		if err != nil {
 			fmt.Println("импорт не выполнен:", err)
 			os.Exit(1)
@@ -210,6 +229,12 @@ func main() {
 		fmt.Print(r)
 		return
 	}
+
+	initializeGateway()
+	runGatewayServices(addr, deferWGGuard)
+}
+
+func initializeGateway() {
 	exits, err := configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""), cfg("vpn.externalTUN", ""), extraTransportSettings()...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -250,6 +275,9 @@ func main() {
 			Log("ERROR", "Остановка отключённого модуля: %v", err)
 		}
 	}
+}
+
+func runGatewayServices(addr string, deferWGGuard bool) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()
 	routeAgentRunning = true

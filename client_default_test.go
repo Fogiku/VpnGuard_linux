@@ -10,7 +10,7 @@ import (
 func clientDefaultFixture(t *testing.T) string {
 	t.Helper()
 	setup(t)
-	cfgMap["wg.iface"] = "lo"
+	gatewayConfig.values["wg.iface"] = "lo"
 	wgMod.d.Clients = []*WgClient{{IP: "127.0.0.2"}, {IP: "127.0.0.3"}}
 	rt = Routes{
 		Profiles: []Profile{{ID: "p1", Name: "Profile", Rules: []Rule{

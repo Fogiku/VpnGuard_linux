@@ -52,14 +52,14 @@ func TestAWGManualSwitchFailure(t *testing.T) {
 }
 
 func TestAWGSelectionWriteFailure(t *testing.T) {
-	oldSys, oldDir, oldCfg := S, DataDir, cfgMap
-	defer func() { S, DataDir, cfgMap = oldSys, oldDir, oldCfg }()
+	oldSys, oldDir, oldCfg := S, DataDir, gatewayConfig.values
+	defer func() { S, DataDir, gatewayConfig.values = oldSys, oldDir, oldCfg }()
 	DataDir = t.TempDir()
 	if err := os.Mkdir(filepath.Join(DataDir, "config.json"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	for _, enabled := range []string{"true", "false"} {
-		cfgMap = map[string]string{"awg.active": "original", "awg.enabled": enabled}
+		gatewayConfig.values = map[string]string{"awg.active": "original", "awg.enabled": enabled}
 		fake := &awgManualFailure{}
 		S = fake
 		m := &awg{}

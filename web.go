@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -178,9 +177,16 @@ func collectPanelModules(page string, flowOffset int, flowClient string, window 
 	return panelModules{mods: mods, exits: exits, available: available, interfaces: interfaces, level: level, problems: problems}
 }
 
-func buildPageState(page string, flowOffset int, flowClient string) map[string]any {
-	window := currentTraffic()
-	panel := collectPanelModules(page, flowOffset, flowClient, window)
+// Route and client views share one model, clock and resource observation.
+type panelRouting struct {
+	model       Routes
+	peers       []WgClient
+	controller  adaptiveController
+	resources   []routeResource
+	resourceErr error
+}
+
+func collectPanelRouting(page string, panel panelModules) panelRouting {
 	available, interfaces, exits := panel.available, panel.interfaces, panel.exits
 	pinFlows := cfgBool("net.pinFlows", false)
 	var samples, previousSamples []qualityResult
@@ -202,7 +208,6 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	} else {
 		samples, previousSamples = nil, nil
 	}
-	info := routeApplyView.Load()
 	rtMu.Lock()
 	model := rt
 	peers := wgMod.Clients()
@@ -253,15 +258,10 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		}
 		exit["ifDown"] = policy.IfDown
 	}
-	zones, _ := configuredIngress()
-	var prefixes map[string][]string
-	if page == "routes" || page == "" {
-		prefixes = profileRulePrefixes(model, zones)
-	}
-	var profs []map[string]any
-	for _, p := range model.Profiles {
-		profs = append(profs, map[string]any{"id": p.ID, "name": p.Name, "rules": viewRules(p.Rules, model.Policy, controller, prefixes[p.ID]...)})
-	}
+	return panelRouting{model, peers, controller, resources, resourceErr}
+}
+func (r panelRouting) clients(page string, window *trafficWindow, zones []IngressZone) ([]map[string]any, map[string]ingressClientTraffic, map[string]lanObservation) {
+	model, peers, controller, now := r.model, r.peers, r.controller, r.controller.now
 	clients := make([]map[string]any, 0)
 	for _, c := range peers {
 		var tx, rx any = c.Tx, c.Rx
@@ -318,6 +318,27 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			"overrides": viewRules(model.Overrides[c.IP], model.Policy, controller, "ov_"+c.IP)})
 	}
 
+	return clients, traffic, observed
+}
+
+func buildPageState(page string, flowOffset int, flowClient string) map[string]any {
+	window := currentTraffic()
+	panel := collectPanelModules(page, flowOffset, flowClient, window)
+	routing := collectPanelRouting(page, panel)
+	model, peers, controller := routing.model, routing.peers, routing.controller
+	resources, resourceErr := routing.resources, routing.resourceErr
+	now, pinFlows, exits := controller.now, controller.act, panel.exits
+	info := routeApplyView.Load()
+	zones, _ := configuredIngress()
+	var prefixes map[string][]string
+	if page == "routes" || page == "" {
+		prefixes = profileRulePrefixes(model, zones)
+	}
+	var profs []map[string]any
+	for _, p := range model.Profiles {
+		profs = append(profs, map[string]any{"id": p.ID, "name": p.Name, "rules": viewRules(p.Rules, model.Policy, controller, prefixes[p.ID]...)})
+	}
+	clients, traffic, observed := routing.clients(page, window, zones)
 	globalExit, globalState, globalReason := controller.chooseGlobal()
 	problem, reserve, evidence := controller.globalHTTPSReserve()
 
@@ -354,6 +375,44 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			routePage["problemTraffic"] = map[string]any{"target": problem.String(), "reserve": reserve, "cause": evidence.Cause, "observedAt": evidence.ObservedAt}
 		}
 	}
+	addPanelDetails(out, page, zones, now)
+	// The updater needs all active assignments, including the fixed prefix.
+	// Keep the legacy health field complete for older rollback helpers.
+	if page == "health" {
+		if resourceErr == nil {
+			out["routeRegistry"] = map[string]any{"version": 1, "resources": resources}
+		}
+	} else {
+		resources = slices.DeleteFunc(slices.Clone(resources), func(r routeResource) bool {
+			m := mod(strings.TrimSuffix(r.Owner, ".raw"))
+			return m != nil && !moduleOperational(m)
+		})
+	}
+	out["routeResources"] = resources
+	if !Sim {
+		out["trafficWindow"] = window
+	}
+	out["zapretRecovery"] = latestReserveRecovery()
+	out["dpiHistory"] = flowsMod.diagnosticDPI()
+	out["flowLifecycle"] = flowsMod.lifecycle()
+	out["networkTelemetry"] = networkTelemetryView()
+	out["panelFeatures"] = panelFeatures()
+	out["diagnosticProviderConfigured"] = configuredDiagnosticProvider() != ""
+	out["dnsService"] = dnsMod.clientStatus()
+	if resourceErr != nil {
+		out["routeResourceError"] = resourceErr.Error()
+	}
+	if sim, ok := S.(*simSys); ok {
+		f := sim.Faults()
+		var fl []map[string]any
+		for _, x := range simFaults {
+			fl = append(fl, map[string]any{"id": x[0], "title": x[1], "on": f[x[0]]})
+		}
+		out["faults"] = fl
+	}
+	return out
+}
+func addPanelDetails(out map[string]any, page string, zones []IngressZone, now time.Time) {
 	if slices.Contains([]string{"gateway", "local-networks", "ingress", "lan", "wg", "awg-server", "mon", "add-ingress"}, page) {
 		view := map[string]any{"ingress": ingressDefinitions(zones)}
 		if page == "gateway" {
@@ -424,41 +483,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	if olcVisible(inboundOlc) {
 		out["olcInstall"] = olcInstallStatus()
 	}
-	// The updater needs all active assignments, including the fixed prefix.
-	// Keep the legacy health field complete for older rollback helpers.
-	if page == "health" {
-		if resourceErr == nil {
-			out["routeRegistry"] = map[string]any{"version": 1, "resources": resources}
-		}
-	} else {
-		resources = slices.DeleteFunc(slices.Clone(resources), func(r routeResource) bool {
-			m := mod(strings.TrimSuffix(r.Owner, ".raw"))
-			return m != nil && !moduleOperational(m)
-		})
-	}
-	out["routeResources"] = resources
-	if !Sim {
-		out["trafficWindow"] = window
-	}
-	out["zapretRecovery"] = latestReserveRecovery()
-	out["dpiHistory"] = flowsMod.diagnosticDPI()
-	out["flowLifecycle"] = flowsMod.lifecycle()
-	out["networkTelemetry"] = networkTelemetryView()
-	out["panelFeatures"] = panelFeatures()
-	out["diagnosticProviderConfigured"] = configuredDiagnosticProvider() != ""
-	out["dnsService"] = dnsMod.clientStatus()
-	if resourceErr != nil {
-		out["routeResourceError"] = resourceErr.Error()
-	}
-	if sim, ok := S.(*simSys); ok {
-		f := sim.Faults()
-		var fl []map[string]any
-		for _, x := range simFaults {
-			fl = append(fl, map[string]any{"id": x[0], "title": x[1], "on": f[x[0]]})
-		}
-		out["faults"] = fl
-	}
-	return out
+
 }
 func webToken() string {
 	if token := cfg("web.token", ""); token != "" {
@@ -472,22 +497,22 @@ func webToken() string {
 		return ""
 	}
 	defer unlock()
-	cfgMu.Lock()
-	defer cfgMu.Unlock()
-	if token := cfgMap["web.token"]; token != "" {
-		return token
-	}
-	b := make([]byte, 18)
-	if _, err := rand.Read(b); err != nil {
+	var token string
+	err = gatewayConfig.update(func(next map[string]string) error {
+		if token = next["web.token"]; token != "" {
+			return nil
+		}
+		b := make([]byte, 18)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		token = hex.EncodeToString(b)
+		next["web.token"] = token
+		return saveJSON("config.json", next)
+	})
+	if err != nil {
 		return ""
 	}
-	token := hex.EncodeToString(b)
-	next := maps.Clone(cfgMap)
-	next["web.token"] = token
-	if err := saveJSON("config.json", next); err != nil {
-		return ""
-	}
-	cfgMap = next
 	return token
 }
 func sessionCookie(token, expires string) string {
@@ -643,6 +668,14 @@ func webHandler(addr string) http.Handler {
 				js(w, map[string]any{"error": err.Error()})
 				return
 			}
+			// Shared history bytes contain no requester-specific fields. This
+			// fast path runs only after the common authentication and method checks.
+			if data, ok := res.(historyResponse); ok {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				_, _ = w.Write(data)
+				return
+			}
 			js(w, map[string]any{"ok": true, "result": res})
 		})
 	}
@@ -689,6 +722,36 @@ func webHandler(addr string) http.Handler {
 		}
 		authError(w, r, http.StatusUnauthorized, 0, "неверный пароль")
 	})
+	registerOverviewAPI(api, str)
+	registerRecoveryAPI(api, apiContext, str, routeProtocol)
+	registerDiagnosticsAPI(api, str, routeProtocol)
+	registerExperimentsAPI(api, str)
+	registerModuleAPI(api, str, routeProtocol)
+	registerNetworkAPI(api, str, routeProtocol)
+	api("sim", true, func(b map[string]json.RawMessage) (any, error) {
+		sim, ok := S.(*simSys)
+		if !ok {
+			return nil, errNoSim
+		}
+		var on bool
+		if err := json.Unmarshal(b["on"], &on); err != nil {
+			return nil, errors.New("укажите состояние имитации")
+		}
+		sim.SetFault(str(b, "id"), on)
+		for _, m := range Mods {
+			if !moduleOperational(m) {
+				continue
+			}
+			requestRefresh(m)
+		}
+		return "Имитация: состояние изменено", nil
+	})
+	return mux
+}
+
+type contextRegistrar func(string, bool, func(context.Context, map[string]json.RawMessage) (any, error))
+
+func registerOverviewAPI(api apiRegistrar, str apiText) {
 	api("repository/check", false, func(map[string]json.RawMessage) (any, error) {
 		r, err := fetchRelease()
 		if err != nil {
@@ -775,6 +838,9 @@ func webHandler(addr string) http.Handler {
 		}
 		return "Эталонные версии и SHA-256 сохранены", setCfg(dependencyIntegrityKey, string(data))
 	})
+}
+
+func registerRecoveryAPI(api apiRegistrar, apiContext contextRegistrar, str apiText, routeProtocol apiProtocol) {
 	api("log", false, func(map[string]json.RawMessage) (any, error) { return snapshotAgentLog(), nil })
 	api("recovery/catalog", false, func(map[string]json.RawMessage) (any, error) {
 		return map[string]any{"schemaVersion": 1, "providers": recoveryProvidersView(), "experience": recoveryExperienceView()}, nil
@@ -812,6 +878,9 @@ func webHandler(addr string) http.Handler {
 	api("route-trial", true, func(b map[string]json.RawMessage) (any, error) {
 		return previewRoute(str(b, "client"), str(b, "exit"))
 	})
+}
+
+func registerDiagnosticsAPI(api apiRegistrar, str apiText, routeProtocol apiProtocol) {
 	api("nft", false, func(map[string]json.RawMessage) (any, error) {
 		s, ip := Compile()
 		return map[string]any{"script": s, "ip": ip}, nil
@@ -826,7 +895,7 @@ func webHandler(addr string) http.Handler {
 		if store == nil {
 			store = &historyStore{}
 		}
-		return store.view(time.Now().Unix()), nil
+		return store.historyResponse(time.Now().Unix())
 	})
 	api("diag/explanation", false, func(map[string]json.RawMessage) (any, error) {
 		return explainDiagnosticSnapshot(readDiagnosticSnapshotV1()), nil
@@ -852,6 +921,9 @@ func webHandler(addr string) http.Handler {
 		}
 		return inboundOlc.clientConfig(str(b, "name"))
 	})
+}
+
+func registerExperimentsAPI(api apiRegistrar, str apiText) {
 	api("zapret-admit-reserve", true, func(b map[string]json.RawMessage) (any, error) {
 		var r reserveReport
 		if err := json.Unmarshal(b["report"], &r); err != nil {
@@ -908,6 +980,9 @@ func webHandler(addr string) http.Handler {
 		}
 		return trialZapretArgs("ИИ-черновик", args, "http")
 	})
+}
+
+func registerModuleAPI(api apiRegistrar, str apiText, routeProtocol apiProtocol) {
 	api("do", true, func(b map[string]json.RawMessage) (any, error) {
 		if err := requireNoNetplanChange(); err != nil {
 			return nil, err
@@ -974,26 +1049,6 @@ func webHandler(addr string) http.Handler {
 		}
 		return nil, errNoField
 	})
-	registerNetworkAPI(api, str, routeProtocol)
-	api("sim", true, func(b map[string]json.RawMessage) (any, error) {
-		sim, ok := S.(*simSys)
-		if !ok {
-			return nil, errNoSim
-		}
-		var on bool
-		if err := json.Unmarshal(b["on"], &on); err != nil {
-			return nil, errors.New("укажите состояние имитации")
-		}
-		sim.SetFault(str(b, "id"), on)
-		for _, m := range Mods {
-			if !moduleOperational(m) {
-				continue
-			}
-			requestRefresh(m)
-		}
-		return "Имитация: состояние изменено", nil
-	})
-	return mux
 }
 
 func unifiedRecoveryExperience() map[string]any {

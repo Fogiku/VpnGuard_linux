@@ -83,12 +83,7 @@ func parseDNSLANNetworks(value string) ([]*net.IPNet, string, error) {
 }
 
 func readDNSClientSettings(overrides map[string]string) (dnsClientSettings, error) {
-	cfgMu.Lock()
-	values := make(map[string]string, len(cfgMap))
-	for k, v := range cfgMap {
-		values[k] = v
-	}
-	cfgMu.Unlock()
+	values := gatewayConfig.snapshot()
 	for k, v := range overrides {
 		values[k] = v
 	}

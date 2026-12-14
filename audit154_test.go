@@ -47,8 +47,8 @@ func TestWGRollbackPublicationBoundaries(t *testing.T) {
 						next := prepareWG154(t)
 						original := wgMod.d.Pub
 						if exists {
-							cfgMap["wg.port"] = "51820"
-							for name, v := range map[string]any{"config.json": cfgMap, "routes.json": rt, "wg.json": wgMod.d} {
+							gatewayConfig.values["wg.port"] = "51820"
+							for name, v := range map[string]any{"config.json": gatewayConfig.values, "routes.json": rt, "wg.json": wgMod.d} {
 								mustImportTest(t, saveJSON(name, v))
 							}
 						}
@@ -165,7 +165,7 @@ func TestMeduzaPingPublication(t *testing.T) {
 	for _, change := range []string{"stable", "protocol", "location"} {
 		t.Run(change, func(t *testing.T) {
 			setupImportFiles(t)
-			cfgMap["net.wan"] = "wan0"
+			gatewayConfig.values["net.wan"] = "wan0"
 			s := &auditPingSys{Sys: newSim(), started: make(chan string, 1), resume: make(chan struct{})}
 			S = s
 			m := &meduza{services: []mdzItem{{ID: "x"}, {ID: "y"}}, pings: map[string]mdzPing{"x": {Host: "192.0.2.1", Ms: 25}}, override: "old"}

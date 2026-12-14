@@ -50,17 +50,17 @@ func readLatestDraft() (zapretDraft, error) {
 	var draft zapretDraft
 	data, err := os.ReadFile(filepath.Join(DataDir, latestDraftFile))
 	if errors.Is(err, os.ErrNotExist) {
-		return draft, errors.New("Сохранённого черновика пока нет")
+		return draft, errors.New("сохранённого черновика пока нет")
 	}
 	if err != nil {
 		return draft, err
 	}
 	if err := json.Unmarshal(data, &draft); err != nil {
-		return draft, errors.New("Не удалось прочитать сохранённый черновик")
+		return draft, errors.New("не удалось прочитать сохранённый черновик")
 	}
 	args, err := compileDraftSteps(draft.Steps)
 	if err != nil || draft.Status != "draft" || draft.Args != args || draft.SHA256 != draftHash(args) {
-		return zapretDraft{}, errors.New("Содержимое черновика не соответствует сохранённой ревизии")
+		return zapretDraft{}, errors.New("содержимое черновика не соответствует сохранённой ревизии")
 	}
 	draft.BaseSHA256 = draftHash(draft.Original)
 	return draft, nil
@@ -263,7 +263,7 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return draft, fmt.Errorf("Ollama вернул HTTP %d; проверьте имя и наличие модели", resp.StatusCode)
+		return draft, fmt.Errorf("ошибка запроса. Ollama вернул HTTP %d; проверьте имя и наличие модели", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16385))
 	updateAI(id, func(e *aiEntry) { e.Response = string(raw) })
@@ -322,13 +322,13 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 
 func ollamaRequestError(err error) error {
 	if errors.Is(err, syscall.ECONNREFUSED) {
-		return errors.New("Ollama отклонил соединение: проверьте службу ollama на шлюзе")
+		return errors.New("ошибка запроса. Ollama отклонил соединение: проверьте службу ollama на шлюзе")
 	}
 	var e net.Error
 	if errors.As(err, &e) && e.Timeout() {
-		return errors.New("Истекло время ожидания ответа Ollama при генерации (лимит запроса 10 минут)")
+		return errors.New("истекло время ожидания ответа Ollama при генерации (лимит запроса 10 минут)")
 	}
-	return fmt.Errorf("Ошибка обмена с Ollama: %w", err)
+	return fmt.Errorf("ошибка обмена с Ollama: %w", err)
 }
 
 func postAI(client *http.Client, endpoint string, payload []byte) (*http.Response, error) {

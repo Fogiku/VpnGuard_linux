@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"vpnguard/internal/storage"
 )
 
 // Take a private copy for editing. Readers keep seeing committed peers until
@@ -135,32 +136,29 @@ func writeWGSettings(settings map[string]string, save func(string, any) error, r
 	if len(settings) == 0 {
 		return nil
 	}
-	cfgMu.Lock()
-	defer cfgMu.Unlock()
-	next := maps.Clone(cfgMap)
-	for k, v := range settings {
-		if !slices.Contains(wgKeys, k) {
-			return fmt.Errorf("неизвестная настройка %s", k)
+	return gatewayConfig.update(func(next map[string]string) error {
+		for k, v := range settings {
+			if !slices.Contains(wgKeys, k) {
+				return fmt.Errorf("неизвестная настройка %s", k)
+			}
+			if v == "\x00" {
+				delete(next, k)
+			} else {
+				next[k] = v
+			}
 		}
-		if v == "\x00" {
-			delete(next, k)
-		} else {
-			next[k] = v
+		if removeEmpty && len(next) == 0 {
+			err := os.Remove(filepath.Join(DataDir, "config.json"))
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			if err := syncRouteDirectory(); err != nil {
+				return &storage.DurabilityError{Err: err}
+			}
+			return nil
 		}
-	}
-	if removeEmpty && len(next) == 0 {
-		err := os.Remove(filepath.Join(DataDir, "config.json"))
-		if err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		cfgMap = next
-		return syncRouteDirectory()
-	}
-	err := save("config.json", next)
-	if publishedWGFile(err) {
-		cfgMap = next
-	}
-	return err
+		return save("config.json", next)
+	})
 }
 
 // Caller serializes WG mutations with tk. applyMu also excludes a concurrent

@@ -34,12 +34,12 @@ func TestFlowPinningIsolatedKernel(t *testing.T) {
 	if os.Getenv("VPNGUARD_NETNS_TEST") != "1" {
 		t.Skip("requires isolated Linux network namespace")
 	}
-	oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt := S, Sim, DataDir, cfgMap, Mods, wgMod.d, rt
+	oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt := S, Sim, DataDir, gatewayConfig.values, Mods, wgMod.d, rt
 	t.Cleanup(func() {
-		S, Sim, DataDir, cfgMap, Mods, wgMod.d, rt = oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt
+		S, Sim, DataDir, gatewayConfig.values, Mods, wgMod.d, rt = oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt
 	})
 	S, Sim, DataDir = realSys{}, false, t.TempDir()
-	cfgMap = map[string]string{"net.pinFlows": "true", "net.wan": "out0"}
+	gatewayConfig.values = map[string]string{"net.pinFlows": "true", "net.wan": "out0"}
 	Mods = nil
 	for _, m := range []*flowTestExit{{id: "direct", iface: "out0", mark: 0x14}, {id: "meduza", iface: "out1", mark: 0x11, table: 101}, {id: "block", mark: 0x1f}} {
 		m.setSt(0, true, "up", "")
@@ -251,8 +251,8 @@ for dst in [('198.51.100.11',9100),('203.0.113.25',9105),('198.51.100.11',9106),
 	routingDNS.watchServices(rt)
 	for mode, port := range []string{"41004", "41005"} {
 		if mode == 1 {
-			cfgMap["modules.wg"] = "false"
-			cfgMap[ingressConfigKey] = `[{"interface":"wg_server","role":"lan","sources":["10.253.0.0/24"]}]`
+			gatewayConfig.values["modules.wg"] = "false"
+			gatewayConfig.values[ingressConfigKey] = `[{"interface":"wg_server","role":"lan","sources":["10.253.0.0/24"]}]`
 			rt.Clients = map[string]string{"10.253.0.2": "p1", "10.253.0.3": "p1"}
 		}
 		q, _ = dnsRequest("gateway.discord.gg")
@@ -302,10 +302,10 @@ func TestVPNForwardChecksActualEgress(t *testing.T) {
 }
 
 func TestCompileUsesOneEgressStatusSnapshot(t *testing.T) {
-	oldMods, oldDir, oldSim, oldSys, oldCfg := Mods, DataDir, Sim, S, cfgMap
-	t.Cleanup(func() { Mods, DataDir, Sim, S, cfgMap = oldMods, oldDir, oldSim, oldSys, oldCfg })
+	oldMods, oldDir, oldSim, oldSys, oldCfg := Mods, DataDir, Sim, S, gatewayConfig.values
+	t.Cleanup(func() { Mods, DataDir, Sim, S, gatewayConfig.values = oldMods, oldDir, oldSim, oldSys, oldCfg })
 	DataDir, Sim, S = t.TempDir(), true, newSim()
-	cfgMap = map[string]string{"net.pinFlows": "true", "net.wan": "out0"}
+	gatewayConfig.values = map[string]string{"net.pinFlows": "true", "net.wan": "out0"}
 	primary := &changingExitStatus{flowTestExit: flowTestExit{id: "meduza", iface: "out1", mark: 0x11, table: 101}}
 	Mods = []Module{primary}
 	model := Routes{Profiles: []Profile{{ID: "test", Rules: []Rule{

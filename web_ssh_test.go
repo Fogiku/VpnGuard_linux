@@ -138,7 +138,7 @@ func TestWebSSHPTYRoundTrip(t *testing.T) {
 
 func TestWebSSHUnavailableRequiresRealPanelSession(t *testing.T) {
 	setup(t)
-	cfgMap["web.token"] = "example-test-token"
+	gatewayConfig.values["web.token"] = "example-test-token"
 	t.Setenv("VPNGUARD_INSECURE_LOOPBACK_NO_AUTH", "1")
 	t.Setenv("VPNGUARD_LOCAL_AUTH", "")
 	handler := webHandler("127.0.0.1:8765")

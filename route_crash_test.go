@@ -32,7 +32,7 @@ func TestRouteJournalCrashChild(t *testing.T) {
 		t.Fatal("crash fixture must be isolated")
 	}
 	S, Sim, DataDir = crashAfterRouteSys{realSys{}}, true, directory
-	cfgMap = map[string]string{}
+	gatewayConfig.values = map[string]string{}
 	loadCfg()
 	Mods = nil
 	for _, m := range []*flowTestExit{{id: "direct", iface: "out0", mark: 0x14}, {id: "meduza", iface: "out1", mark: 0x11, table: 101}, {id: "block", mark: 0x1f}} {

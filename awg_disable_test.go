@@ -8,9 +8,9 @@ import (
 )
 
 func TestAWGDisableSetting(t *testing.T) {
-	oldSys, oldDir, oldMap := S, DataDir, cfgMap
-	defer func() { S, DataDir, cfgMap = oldSys, oldDir, oldMap }()
-	cfgMap = map[string]string{"awg.enabled": "true"}
+	oldSys, oldDir, oldMap := S, DataDir, gatewayConfig.values
+	defer func() { S, DataDir, gatewayConfig.values = oldSys, oldDir, oldMap }()
+	gatewayConfig.values = map[string]string{"awg.enabled": "true"}
 	DataDir = t.TempDir()
 	fake := &awgManualFailure{}
 	S = fake

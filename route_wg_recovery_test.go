@@ -93,11 +93,11 @@ func (s *routeAuditWAN) Run(_ time.Duration, _, name string, args ...string) (st
 	return "1.1.1.1 dev " + s.device, 0
 }
 func TestAutomaticWANRefresh(t *testing.T) {
-	oldSys, oldCfg := S, cfgMap
+	oldSys, oldCfg := S, gatewayConfig.values
 	old, until := wanCache.iface, wanCache.until
-	defer func() { S, cfgMap = oldSys, oldCfg; wanCache.iface, wanCache.until = old, until }()
+	defer func() { S, gatewayConfig.values = oldSys, oldCfg; wanCache.iface, wanCache.until = old, until }()
 	s := &routeAuditWAN{device: "wan0"}
-	S, cfgMap = s, map[string]string{}
+	S, gatewayConfig.values = s, map[string]string{}
 	wanCache.until = time.Time{}
 	if wanIface() != "wan0" {
 		t.Fatal("initial")
@@ -110,7 +110,7 @@ func TestAutomaticWANRefresh(t *testing.T) {
 	if wanIface() != "wan1" || s.calls != 2 {
 		t.Fatal("route change missed")
 	}
-	cfgMap["net.wan"] = "manual"
+	gatewayConfig.values["net.wan"] = "manual"
 	if wanIface() != "manual" || s.calls != 2 {
 		t.Fatal("override ignored")
 	}
@@ -130,7 +130,7 @@ func TestWGSubnetCrashRecovery(t *testing.T) {
 		DataDir = d
 		Sim = true
 		S = newSim()
-		cfgMap = map[string]string{}
+		gatewayConfig.values = map[string]string{}
 		rt = defaultRoutes()
 		if err := wgMod.ensure(); err != nil {
 			t.Fatal(err)
@@ -153,8 +153,8 @@ func TestWGSubnetCrashRecovery(t *testing.T) {
 	if code, ok := err.(*exec.ExitError); !ok || code.ExitCode() != 78 {
 		t.Fatalf("fault not reached: %v %s", err, out)
 	}
-	oldDir, oldSim, oldSys, oldCfg := DataDir, Sim, S, cfgMap
-	defer func() { DataDir, Sim, S, cfgMap = oldDir, oldSim, oldSys, oldCfg }()
+	oldDir, oldSim, oldSys, oldCfg := DataDir, Sim, S, gatewayConfig.values
+	defer func() { DataDir, Sim, S, gatewayConfig.values = oldDir, oldSim, oldSys, oldCfg }()
 	DataDir = d
 	Sim = true
 	S = newSim()

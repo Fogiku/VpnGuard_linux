@@ -82,16 +82,16 @@ func changeNDPI(sys Sys, update bool) (string, error) {
 	if policy.Candidate == "" {
 		_, code := sys.Run(3*time.Minute, "", "env", "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "Acquire::Retries=1", "update")
 		if code != 0 {
-			return "", errors.New("APT не обновил список пакетов. Проверьте доступность репозиториев и занятость APT.")
+			return "", errors.New("APT не обновил список пакетов. Проверьте доступность репозиториев и занятость APT")
 		}
 		policy, _ = readAPTPolicy(sys, ndpiPackage)
 	}
 	candidate := policy.Candidate
 	if candidate == "" {
-		return "", errors.New("APT не нашёл libndpi-bin. На Ubuntu 24.04 проверьте репозиторий Universe.")
+		return "", errors.New("APT не нашёл libndpi-bin. На Ubuntu 24.04 проверьте репозиторий Universe")
 	}
 	if !ndpiPackageVersion.MatchString(candidate) {
-		return "", fmt.Errorf("версия libndpi-bin в APT (%s) несовместима. Требуется ndpiReader 4.2.0.", candidate)
+		return "", fmt.Errorf("версия libndpi-bin в APT (%s) несовместима. Требуется ndpiReader 4.2.0", candidate)
 	}
 	previous := policy.Installed
 	if update {
@@ -116,19 +116,19 @@ func changeNDPI(sys Sys, update bool) (string, error) {
 		verified = ok && current.Installed == candidate
 	}
 	if !verified {
-		problem := errors.New("APT завершил установку, но команда ndpiReader не подтвердила версию 4.2.0.")
+		problem := errors.New("APT завершил установку, но команда ndpiReader не подтвердила версию 4.2.0")
 		if code != 0 {
-			problem = errors.New("APT не установил libndpi-bin. Проверьте журнал APT и занятость менеджера пакетов.")
+			problem = errors.New("APT не установил libndpi-bin. Проверьте журнал APT и занятость менеджера пакетов")
 		}
 		if previous == "" || previous == candidate {
 			return "", problem
 		}
 		if runNDPIPackage(sys, previous, "--no-download", "--allow-downgrades") == 0 {
 			if restored, ok := readAPTPolicy(sys, ndpiPackage); ok && restored.Installed == previous {
-				return "", fmt.Errorf("%w Восстановлен пакет %s.", problem, previous)
+				return "", fmt.Errorf("%w. Восстановлен пакет %s", problem, previous)
 			}
 		}
-		return "", fmt.Errorf("%w Не удалось подтвердить откат до %s.", problem, previous)
+		return "", fmt.Errorf("%w. Не удалось подтвердить откат до %s", problem, previous)
 	}
 	return "Установлен libndpi-bin. Проверена версия ndpiReader 4.2.0.", nil
 }

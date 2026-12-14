@@ -201,7 +201,7 @@ func probeResourcesAvailable() string {
 func (m *zapret2) drainProbe() {
 	m.stopping.Store(true)
 	m.probeMu.Lock()
-	m.probeMu.Unlock()
+	defer m.probeMu.Unlock()
 }
 
 func (m *zapret2) setProgress(kind, label string, done, total int) {

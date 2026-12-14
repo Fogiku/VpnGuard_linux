@@ -200,7 +200,7 @@ func netplanRun(timeout time.Duration, args ...string) error {
 	if code == 0 {
 		return nil
 	}
-	return fmt.Errorf("Netplan %s: %s", args[0], strings.TrimSpace(out))
+	return fmt.Errorf("ошибка Netplan %s: %s", args[0], strings.TrimSpace(out))
 }
 
 func ipv4InterfaceAddresses(name string) ([]string, error) {

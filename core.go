@@ -14,19 +14,18 @@ import (
 	"vpnguard/internal/storage"
 )
 
-const Version = "1.9.154"
+const Version = "1.9.155"
 
 var (
-	DataDir string
-	Sim     bool
-	S       Sys
-	cfgMu   sync.Mutex
-	cfgMap  = map[string]string{}
-	logMu   sync.Mutex
-	logRing agentLogBuffer
-	decRing []LogLine
-	limMu   sync.Mutex
-	limits  = map[string][]time.Time{}
+	DataDir       string
+	Sim           bool
+	S             Sys
+	gatewayConfig = newConfigurationStore()
+	logMu         sync.Mutex
+	logRing       agentLogBuffer
+	decRing       []LogLine
+	limMu         sync.Mutex
+	limits        = map[string][]time.Time{}
 )
 
 type LogLine struct {
@@ -35,9 +34,49 @@ type LogLine struct {
 	Text string `json:"text"`
 }
 
+// Only writers wait for persistence. Readers see the last published
+// generation while an update is being validated or synced to disk.
+type configurationStore struct {
+	writer sync.Mutex
+	mu     sync.RWMutex
+	values map[string]string
+}
+
+func newConfigurationStore() *configurationStore {
+	return &configurationStore{values: map[string]string{}}
+}
+func (s *configurationStore) get(key string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	v, ok := s.values[key]
+	return v, ok
+}
+func (s *configurationStore) snapshot() map[string]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return maps.Clone(s.values)
+}
+
+// Writers hold writer across read-modify-write. No map is edited in place.
+func (s *configurationStore) publish(next map[string]string) {
+	s.mu.Lock()
+	s.values = next
+	s.mu.Unlock()
+}
+func (s *configurationStore) update(write func(map[string]string) error) error {
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	next := s.snapshot()
+	err := write(next)
+	var committed *storage.DurabilityError
+	if err == nil || errors.As(err, &committed) {
+		s.publish(next)
+	}
+	return err
+}
 func loadCfg() error {
-	cfgMu.Lock()
-	defer cfgMu.Unlock()
+	gatewayConfig.writer.Lock()
+	defer gatewayConfig.writer.Unlock()
 	b, err := os.ReadFile(filepath.Join(DataDir, "config.json"))
 	loaded := map[string]string{}
 	if err == nil {
@@ -50,13 +89,11 @@ func loadCfg() error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	cfgMap = loaded
+	gatewayConfig.publish(loaded)
 	return nil
 }
 func cfg(key, def string) string {
-	cfgMu.Lock()
-	defer cfgMu.Unlock()
-	if v, ok := cfgMap[key]; ok {
+	if v, ok := gatewayConfig.get(key); ok {
 		return v
 	}
 	return def
@@ -113,19 +150,10 @@ func setConfigValues(values map[string]string) error {
 		return err
 	}
 	defer unlock()
-	cfgMu.Lock()
-	defer cfgMu.Unlock()
-	next := maps.Clone(cfgMap)
-	maps.Copy(next, values)
-	if err := saveJSON("config.json", next); err != nil {
-		var committed *storage.DurabilityError
-		if errors.As(err, &committed) {
-			cfgMap = next
-		}
-		return err
-	}
-	cfgMap = next
-	return nil
+	return gatewayConfig.update(func(next map[string]string) error {
+		maps.Copy(next, values)
+		return saveJSON("config.json", next)
+	})
 }
 
 func saveFile(name string, b []byte) error {

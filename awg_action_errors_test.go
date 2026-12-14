@@ -60,10 +60,10 @@ func (s *awgRepairRecorder) WriteFile(_ string, content string, _ os.FileMode) e
 }
 
 func TestAWGDisabledRestartAndRepair(t *testing.T) {
-	oldSys, oldCfg := S, cfgMap
-	defer func() { S, cfgMap = oldSys, oldCfg }()
+	oldSys, oldCfg := S, gatewayConfig.values
+	defer func() { S, gatewayConfig.values = oldSys, oldCfg }()
 	fake := &awgRepairRecorder{}
-	S, cfgMap = fake, map[string]string{"awg.enabled": "false"}
+	S, gatewayConfig.values = fake, map[string]string{"awg.enabled": "false"}
 	m := &awg{}
 	if _, err := m.Do("restart", nil); err == nil {
 		t.Fatal("restart accepted for disabled module")

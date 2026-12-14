@@ -40,7 +40,7 @@ func TestAdditionalVPNResourcePersistsAndPins(t *testing.T) {
 	extra := &flowTestExit{id: "vpn2", iface: "vpn2if", mark: 0x20, table: 103}
 	extra.setSt(0, true, "up", "")
 	Mods = append(append([]Module{}, Mods...), extra)
-	cfgMap["net.pinFlows"] = "true"
+	gatewayConfig.values["net.pinFlows"] = "true"
 	resources, err := currentRouteResources()
 	if err != nil {
 		t.Fatal(err)

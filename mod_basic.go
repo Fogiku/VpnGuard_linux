@@ -10,28 +10,32 @@ import (
 	"vpnguard/internal/work"
 )
 
-var wanCache struct {
+type wanLookup struct {
+	refresh work.Flight[string]
 	sync.Mutex
 	iface string
 	until time.Time
 }
 
-var wanRefresh work.Flight[string]
+var wanCache wanLookup
 
 func wanIface() string {
 	if w := cfg("net.wan", ""); w != "" {
 		return w
 	}
-	return wanRefresh.Do(func() string {
-		wanCache.Lock()
-		old := wanCache.iface
-		fresh := time.Now().Before(wanCache.until)
-		wanCache.Unlock()
+	return wanCache.lookup(S)
+}
+func (w *wanLookup) lookup(sys Sys) string {
+	return w.refresh.Do(func() string {
+		w.Lock()
+		old := w.iface
+		fresh := time.Now().Before(w.until)
+		w.Unlock()
 		if fresh {
 			return old
 		}
 		iface := ""
-		out, code := S.Run(2*time.Second, "", "ip", "route", "get", "1.1.1.1")
+		out, code := sys.Run(2*time.Second, "", "ip", "route", "get", "1.1.1.1")
 		if code == 0 {
 			f := strings.Fields(out)
 			for i := 0; i+1 < len(f); i++ {
@@ -41,13 +45,13 @@ func wanIface() string {
 				}
 			}
 		}
-		wanCache.Lock()
-		wanCache.iface = iface
-		wanCache.until = time.Now().Add(10 * time.Second)
+		w.Lock()
+		w.iface = iface
+		w.until = time.Now().Add(10 * time.Second)
 		if code != 0 {
-			wanCache.until = time.Now().Add(time.Second)
+			w.until = time.Now().Add(time.Second)
 		}
-		wanCache.Unlock()
+		w.Unlock()
 		if old != "" && old != iface {
 			Emit("routes.changed", "wan")
 		}

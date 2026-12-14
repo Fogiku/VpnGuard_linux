@@ -53,7 +53,7 @@ func TestManagedStandbyPrewarmCoolAndPromote(t *testing.T) {
 	sim := setup(t)
 	old := Mods
 	t.Cleanup(func() { Mods = old })
-	cfgMap["vpn.extraWireGuard"], cfgMap[coldWireGuardKey] = "cold1", "cold1"
+	gatewayConfig.values["vpn.extraWireGuard"], gatewayConfig.values[coldWireGuardKey] = "cold1", "cold1"
 	cold := &tunnelExit{iface: "cold1"}
 	Mods = []Module{cold}
 	if err := sim.WriteFile("/etc/wireguard/cold1.conf", "[Interface]\nTable = off\n", 0600); err != nil {

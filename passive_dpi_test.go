@@ -54,9 +54,9 @@ for _ in range(400):
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	oldCfg := cfgMap
-	cfgMap = map[string]string{"flows.enabled": "true", "flows.eventsEnabled": "true", "flows.dpiEnabled": "true"}
-	defer func() { cfgMap = oldCfg }()
+	oldCfg := gatewayConfig.values
+	gatewayConfig.values = map[string]string{"flows.enabled": "true", "flows.eventsEnabled": "true", "flows.dpiEnabled": "true"}
+	defer func() { gatewayConfig.values = oldCfg }()
 	m := &flowModule{events: events}
 	m.Tick()
 	if len(m.bindings) != 1 || m.dpi == nil || len(m.dpi.Rows) != 1 || m.dpi.Rows[0][0] != "DNS" {
@@ -162,7 +162,7 @@ func TestDPIServiceCoverage(t *testing.T) {
 	defer func() { S, Sim = oldS, oldSim }()
 	s := &sampleTestSys{flowTestSys: flowTestSys{Sys: S, output: `{"rows":[],"truncated":true}`}}
 	S, Sim = s, false
-	cfgMap["flows.enabled"], cfgMap["flows.dpiEnabled"] = "true", "true"
+	gatewayConfig.values["flows.enabled"], gatewayConfig.values["flows.dpiEnabled"] = "true", "true"
 	m := &flowModule{}
 	for _, tc := range []struct {
 		label            string

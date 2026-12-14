@@ -49,9 +49,7 @@ func setNetworkPolicyFrom(key, value, requester string) error {
 	}
 	applyMu.Lock()
 	defer applyMu.Unlock()
-	cfgMu.Lock()
-	old, had := cfgMap[key]
-	cfgMu.Unlock()
+	old, had := gatewayConfig.get(key)
 	if had && old == value {
 		return nil
 	}

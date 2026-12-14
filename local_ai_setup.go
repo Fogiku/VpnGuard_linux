@@ -109,7 +109,7 @@ func prepareLocalAI(sys Sys, model string, progress func(string)) (string, error
 		}
 	}, "python3", "-I", "-u", "-", model)
 	if code != 0 {
-		return "", fmt.Errorf("Настройка прервана (код %d). %s", code, last)
+		return "", fmt.Errorf("настройка прервана (код %d). %s", code, last)
 	}
 	if err := setCfg("zapret.aiModel", model); err != nil {
 		return "", err

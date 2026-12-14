@@ -23,12 +23,12 @@ func TestWireGuardClientPolicy(t *testing.T) {
 	if os.Getenv("VPNGUARD_TEST_WG_PATH") != "1" {
 		t.Skip("requires disposable WireGuard gateway namespace")
 	}
-	oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt := S, Sim, DataDir, cfgMap, Mods, wgMod.d, rt
+	oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt := S, Sim, DataDir, gatewayConfig.values, Mods, wgMod.d, rt
 	t.Cleanup(func() {
-		S, Sim, DataDir, cfgMap, Mods, wgMod.d, rt = oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt
+		S, Sim, DataDir, gatewayConfig.values, Mods, wgMod.d, rt = oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt
 	})
 	S, Sim, DataDir = realSys{}, false, t.TempDir()
-	cfgMap = map[string]string{"net.pinFlows": "true"}
+	gatewayConfig.values = map[string]string{"net.pinFlows": "true"}
 	client := wireGuardTestPeer(t)
 	direct := &flowTestExit{id: "direct", iface: "lo", mark: 0x14}
 	direct.setSt(0, true, "up", "")
@@ -43,11 +43,11 @@ func TestWireGuardClientPolicy(t *testing.T) {
 	if repeat, _ := Compile(); repeat != script {
 		t.Fatal("unstable compiled policy")
 	}
-	cfgMap["net.pinFlows"] = "false"
+	gatewayConfig.values["net.pinFlows"] = "false"
 	if changed, _ := Compile(); regexp.MustCompile(marker[1]).MatchString(changed) {
 		t.Fatal("revision unchanged when disabling pinning")
 	}
-	cfgMap["net.pinFlows"] = "true"
+	gatewayConfig.values["net.pinFlows"] = "true"
 	if out, code := S.Run(5*time.Second, script, "nft", "-f", "-"); code != 0 {
 		t.Fatal(out)
 	}

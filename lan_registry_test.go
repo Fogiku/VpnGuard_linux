@@ -10,7 +10,7 @@ import (
 
 func TestLANEnrollmentInheritsNetworkPolicies(t *testing.T) {
 	setup(t)
-	cfgMap["net.wan"] = "eth0"
+	gatewayConfig.values["net.wan"] = "eth0"
 	rt.Profiles = append(rt.Profiles, Profile{ID: "lan", Name: "Локальный профиль", Rules: []Rule{{ID: "last", Last: true, Exit: "direct"}}})
 	const requester = "192.168.1.25"
 	netReq := ingressEnrollment{Type: "network", Interface: "eth0", Source: "192.168.1.0/24", Revision: routeRevision(rt)}

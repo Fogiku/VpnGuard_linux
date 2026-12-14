@@ -11,8 +11,8 @@ import (
 func TestLANEnrollmentKeepsExplicitAssignment(t *testing.T) {
 	setup(t)
 	const ip = "192.168.201.50"
-	cfgMap["net.wan"] = "eth0"
-	cfgMap[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.201.0/24"]}]`
+	gatewayConfig.values["net.wan"] = "eth0"
+	gatewayConfig.values[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.201.0/24"]}]`
 	zones, err := configuredIngress()
 	if err != nil {
 		t.Fatal(err)
@@ -75,8 +75,8 @@ func TestLANWGPolicyOrder(t *testing.T) {
 func TestLANPresenceAcrossPages(t *testing.T) {
 	setup(t)
 	const ip = "192.168.201.50"
-	cfgMap["net.wan"] = "eth0"
-	cfgMap[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.201.50/32"]}]`
+	gatewayConfig.values["net.wan"] = "eth0"
+	gatewayConfig.values[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.201.50/32"]}]`
 	now := time.Now()
 	zones, _ := configuredIngress()
 	networkTelemetry.Lock()
@@ -169,9 +169,9 @@ func TestLANCounterExpiry(t *testing.T) {
 
 func TestLANHintOwnershipAndRuleCounters(t *testing.T) {
 	setup(t)
-	cfgMap["net.wan"] = "eth0"
-	cfgMap["modules.wg"] = "false"
-	cfgMap[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.201.0/24"]}]`
+	gatewayConfig.values["net.wan"] = "eth0"
+	gatewayConfig.values["modules.wg"] = "false"
+	gatewayConfig.values[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.201.0/24"]}]`
 	zones, err := configuredIngress()
 	if err != nil {
 		t.Fatal(err)
@@ -240,12 +240,12 @@ func TestLANWGParityIsolatedKernel(t *testing.T) {
 	if os.Getenv("VPNGUARD_NETNS_TEST") != "1" {
 		t.Skip("requires isolated Linux network namespace")
 	}
-	oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt, oldHints := S, Sim, DataDir, cfgMap, Mods, wgMod.d, rt, dpiRoutes.hints
+	oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt, oldHints := S, Sim, DataDir, gatewayConfig.values, Mods, wgMod.d, rt, dpiRoutes.hints
 	t.Cleanup(func() {
-		S, Sim, DataDir, cfgMap, Mods, wgMod.d, rt, dpiRoutes.hints = oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt, oldHints
+		S, Sim, DataDir, gatewayConfig.values, Mods, wgMod.d, rt, dpiRoutes.hints = oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt, oldHints
 	})
 	S, Sim, DataDir = realSys{}, false, t.TempDir()
-	cfgMap = map[string]string{"net.wan": "out0", "net.pinFlows": "true", "flows.enabled": "true", "flows.eventsEnabled": "true", "flows.dpiEnabled": "true", ingressConfigKey: `[{"interface":"lan0","role":"lan","sources":["192.168.111.0/24"]}]`}
+	gatewayConfig.values = map[string]string{"net.wan": "out0", "net.pinFlows": "true", "flows.enabled": "true", "flows.eventsEnabled": "true", "flows.dpiEnabled": "true", ingressConfigKey: `[{"interface":"lan0","role":"lan","sources":["192.168.111.0/24"]}]`}
 	direct := &flowTestExit{id: "direct", iface: "out0", mark: 0x14}
 	direct.setSt(0, true, "up", "")
 	Mods = []Module{direct, &flowTestExit{id: "block", mark: 0x1f}}

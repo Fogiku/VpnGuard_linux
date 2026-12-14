@@ -9,17 +9,17 @@ import (
 )
 
 func TestDiagnosticSnapshotV1(t *testing.T) {
-	oldDir, oldCfg, oldMods := DataDir, cfgMap, Mods
+	oldDir, oldCfg, oldMods := DataDir, gatewayConfig.values, Mods
 	oldDecisions := snapshotLog(&decRing)
 	t.Cleanup(func() {
-		DataDir, cfgMap, Mods = oldDir, oldCfg, oldMods
+		DataDir, gatewayConfig.values, Mods = oldDir, oldCfg, oldMods
 		logMu.Lock()
 		decRing = oldDecisions
 		logMu.Unlock()
 	})
 	DataDir = t.TempDir()
 	const secret = "private-client-fixture"
-	cfgMap = map[string]string{"remote.enabled": "true", "remote.token": secret,
+	gatewayConfig.values = map[string]string{"remote.enabled": "true", "remote.token": secret,
 		"remote.until": time.Now().Add(time.Hour).Format(time.RFC3339)}
 	known := &flowTestExit{id: "wg"}
 	known.setSt(1, true, secret, secret, [2]string{secret, secret})

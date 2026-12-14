@@ -35,7 +35,7 @@ var processCache struct {
 
 func processResources() ([]processResource, error) {
 	if Sim {
-		return nil, errors.New("Данные процессов доступны на шлюзе Linux")
+		return nil, errors.New("данные процессов доступны на шлюзе Linux")
 	}
 	processCache.Lock()
 	defer processCache.Unlock()

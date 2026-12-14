@@ -141,13 +141,13 @@ func TestRemoteAuthThrottle(t *testing.T) {
 
 func authTestHandler(t *testing.T, settings map[string]string) http.Handler {
 	t.Helper()
-	oldConfig, oldAddress, oldDir := cfgMap, listenAddr, DataDir
+	oldConfig, oldAddress, oldDir := gatewayConfig.values, listenAddr, DataDir
 	oldCount, oldRequests := remMod.n, remMod.reqs
 	remMod.reqs = nil
 	t.Cleanup(func() {
-		cfgMap, listenAddr, DataDir = oldConfig, oldAddress, oldDir
+		gatewayConfig.values, listenAddr, DataDir = oldConfig, oldAddress, oldDir
 		remMod.n, remMod.reqs = oldCount, oldRequests
 	})
-	cfgMap, DataDir = settings, t.TempDir()
+	gatewayConfig.values, DataDir = settings, t.TempDir()
 	return webHandler("127.0.0.1:8765")
 }

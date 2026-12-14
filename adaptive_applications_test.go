@@ -67,7 +67,7 @@ func TestApplicationDNSAndDPIRequireSameClient(t *testing.T) {
 
 func TestApplicationRoutesRequireExactEndpointAndFailClosedGeo(t *testing.T) {
 	setup(t)
-	cfgMap["net.pinFlows"] = "true"
+	gatewayConfig.values["net.pinFlows"] = "true"
 	model := defaultRoutes()
 	model.Applications = map[string]ApplicationPolicy{"office": {URL: "https://app.example:8443/", IPv4: "192.0.2.50", Country: "DE"}}
 	model.Profiles[0].Rules = []Rule{{ID: "one", Exit: "meduza", Match: "app:office"}, {ID: "all", Exit: "direct", Last: true}}

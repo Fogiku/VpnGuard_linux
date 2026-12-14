@@ -57,7 +57,7 @@ func TestLocalIngressEnrollmentAndRollback(t *testing.T) {
 
 func TestLocalIngressRejectsWANAndWrongPort(t *testing.T) {
 	setup(t)
-	cfgMap["net.wan"] = "eth0"
+	gatewayConfig.values["net.wan"] = "eth0"
 	for _, req := range []ingressEnrollment{
 		{Type: "device", Interface: "eth0", Source: "192.168.201.5"},
 		{Type: "device", Interface: "lan0", Source: "8.8.8.8"},
@@ -68,7 +68,7 @@ func TestLocalIngressRejectsWANAndWrongPort(t *testing.T) {
 			t.Fatalf("invalid request accepted: %+v", req)
 		}
 	}
-	cfgMap[ingressConfigKey] = `[{"interface":"lan0","role":"transit","sources":["192.168.201.0/24"]}]`
+	gatewayConfig.values[ingressConfigKey] = `[{"interface":"lan0","role":"transit","sources":["192.168.201.0/24"]}]`
 	if err := registerLocalIngress(ingressEnrollment{Type: "device", Interface: "lan1", Source: "192.168.201.5"}, ""); err == nil ||
 		!strings.Contains(err.Error(), "пересекается") {
 		t.Fatalf("source may only be trusted on one interface: %v", err)
@@ -77,7 +77,7 @@ func TestLocalIngressRejectsWANAndWrongPort(t *testing.T) {
 
 func TestEnrollSharedWANDevice(t *testing.T) {
 	setup(t)
-	cfgMap["net.wan"] = "eth0"
+	gatewayConfig.values["net.wan"] = "eth0"
 	for _, req := range []ingressEnrollment{
 		{Type: "device", Interface: "eth0", Source: "192.168.1.50", Shared: true},
 		{Type: "device", Interface: "eth0", Source: "192.168.7.55", Shared: true},
@@ -129,7 +129,7 @@ func (s *routedDeviceTestSys) Run(timeout time.Duration, stdin, command string, 
 
 func TestEnrollRoutedSharedWANDevice(t *testing.T) {
 	sim := setup(t)
-	cfgMap["net.wan"] = "eth0"
+	gatewayConfig.values["net.wan"] = "eth0"
 	fixture := &routedDeviceTestSys{Sys: sim}
 	S = fixture
 	req := ingressEnrollment{Type: "device", Interface: "eth0", Source: "192.168.100.199"}
@@ -168,7 +168,7 @@ func TestEnrollRoutedSharedWANDevice(t *testing.T) {
 
 func TestLANEditRejectsStaleAndDuplicate(t *testing.T) {
 	setup(t)
-	cfgMap["net.wan"] = "eth0"
+	gatewayConfig.values["net.wan"] = "eth0"
 	const ip = "192.168.201.50"
 	req := ingressEnrollment{Type: "device", Interface: "lan0", Source: ip}
 	for _, page := range []string{"clients", "add-ingress"} {

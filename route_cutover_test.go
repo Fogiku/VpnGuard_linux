@@ -21,9 +21,9 @@ func TestRouteMatchValidation(t *testing.T) {
 
 func TestLANRuleEvidenceAndMissingDNS(t *testing.T) {
 	setup(t)
-	cfgMap["modules.wg"] = "false"
-	cfgMap["net.wan"] = "eth0"
-	cfgMap[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.201.0/24"]}]`
+	gatewayConfig.values["modules.wg"] = "false"
+	gatewayConfig.values["net.wan"] = "eth0"
+	gatewayConfig.values[ingressConfigKey] = `[{"interface":"lan0","role":"lan","sources":["192.168.201.0/24"]}]`
 	rt = Routes{
 		Profiles: []Profile{{ID: "p1", Rules: []Rule{{ID: "last", Exit: "direct", Last: true}}}},
 		LAN: map[string]lanObject{
@@ -94,16 +94,16 @@ while True:
 		t.Run(mode.ingress+"-pin-"+mode.pin, func(t *testing.T) {
 			pin := mode.pin
 			if mode.ingress != "wg" {
-				cfgMap["modules.wg"] = "false"
-				cfgMap[ingressConfigKey] = `[{"interface":"wg_server","role":"lan","sources":["10.253.0.0/24"]}]`
+				gatewayConfig.values["modules.wg"] = "false"
+				gatewayConfig.values[ingressConfigKey] = `[{"interface":"wg_server","role":"lan","sources":["10.253.0.0/24"]}]`
 				rt.Clients["10.253.0.2"] = "p1"
 			}
 			if mode.ingress == "lan" {
 				delete(rt.Clients, "10.253.0.2")
 				rt.LAN = map[string]lanObject{"10.253.0.2": {Type: "device", Interface: "wg_server", Access: "allow", Profile: "p1"}}
 			}
-			cfgMap["net.pinFlows"] = pin
-			cfgMap["zapret.enabled"] = "false"
+			gatewayConfig.values["net.pinFlows"] = pin
+			gatewayConfig.values["zapret.enabled"] = "false"
 			rt.Profiles[0].Rules = []Rule{{ID: "all", Exit: "direct", Last: true}}
 			apply := func() {
 				t.Helper()

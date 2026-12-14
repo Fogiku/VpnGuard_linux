@@ -86,12 +86,12 @@ func TestTcpFlowPinningIsolatedKernel(t *testing.T) {
 	if os.Getenv("VPNGUARD_NETNS_TEST") != "1" {
 		t.Skip("requires isolated Linux network namespace")
 	}
-	oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt := S, Sim, DataDir, cfgMap, Mods, wgMod.d, rt
+	oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt := S, Sim, DataDir, gatewayConfig.values, Mods, wgMod.d, rt
 	t.Cleanup(func() {
-		S, Sim, DataDir, cfgMap, Mods, wgMod.d, rt = oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt
+		S, Sim, DataDir, gatewayConfig.values, Mods, wgMod.d, rt = oldS, oldSim, oldData, oldCfg, oldMods, oldWg, oldRt
 	})
 	S, Sim, DataDir = realSys{}, false, t.TempDir()
-	cfgMap = map[string]string{"net.pinFlows": "true", "net.wan": "out0"}
+	gatewayConfig.values = map[string]string{"net.pinFlows": "true", "net.wan": "out0"}
 	Mods = nil
 	for _, m := range []*flowTestExit{{id: "direct", iface: "out0", mark: 0x14}, {id: "meduza", iface: "out1", mark: 0x11, table: 101}, {id: "block", mark: 0x1f}} {
 		m.setSt(0, true, "up", "")
@@ -194,7 +194,7 @@ sys.stdin.readline();new.settimeout(5);print(receive(new,len(b'during-down')+10)
 	expect("192.0.3.1|during-down")
 	expect("192.0.2.1|old-still-alive")
 	// Локальная сеть имеет приоритет перед VPN и состоянием внешнего интернета.
-	cfgMap["net.localNetworks"] = "198.51.100.5/32"
+	gatewayConfig.values["net.localNetworks"] = "198.51.100.5/32"
 	mod("direct").(*flowTestExit).setSt(2, false, "internet down", "")
 	apply()
 	output, code := run("nsenter", "-t", client, "-n", "python3", "-c", `import socket;s=socket.socket();s.settimeout(3);s.bind(('10.253.0.2',41005));s.connect(('198.51.100.5',9001));s.sendall(b'local');print(s.recv(4096).decode())`)
@@ -219,7 +219,7 @@ sys.stdin.readline();new.settimeout(5);print(receive(new,len(b'during-down')+10)
 }
 
 func checkApplicationFailoverKernel(t *testing.T, client, server string) {
-	cfgMap["net.localNetworks"] = ""
+	gatewayConfig.values["net.localNetworks"] = ""
 	mod("direct").(*flowTestExit).setSt(0, true, "up", "")
 	oldDNS, oldEvidence := routingDNS, applicationEvidence.Rows
 	oldGeo := geoEvidence.rows
@@ -336,7 +336,7 @@ while True:
 			t.Fatal(err)
 		}
 		target.addr = netip.MustParseAddrPort(ip + ":9003")
-		cfgMap["net.pinFlows"] = "true"
+		gatewayConfig.values["net.pinFlows"] = "true"
 		routingDNS.peers[dnsPeerKey{"WG", "10.253.0.2"}].answers[0].addresses[ip] = time.Now().Add(time.Minute)
 		probeUDP := func(port, want string) {
 			t.Helper()

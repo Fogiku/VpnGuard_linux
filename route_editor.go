@@ -58,7 +58,7 @@ func routeRevision(model Routes) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-var errStaleRouteEdit = errors.New("Маршруты изменились. Обновите страницу и повторите изменение")
+var errStaleRouteEdit = errors.New("изменение отклонено. Маршруты изменились. Обновите страницу и повторите изменение")
 
 // Preview and commit operate on the same normalized draft. Commit rechecks
 // the revision under the network lease before touching the journal.
