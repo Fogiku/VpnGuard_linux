@@ -57,7 +57,7 @@ func reachableLANNeighbours(raw string, zones []IngressZone, now int64) map[stri
 // Build a single view for Home, Clients and Routing. Only activity from the
 // matching ingress contributes to a device. Never overwrite persisted data.
 func lanPresence(zones []IngressZone, traffic map[string]ingressClientTraffic, now int64) map[string]lanObservation {
-	rows := lanObservations()
+	rows := lanObservationsAt(now)
 	lanDiscovery.Lock()
 	reachable := lanDiscovery.reachable // immutable after publication
 	lanDiscovery.Unlock()
@@ -77,11 +77,11 @@ func lanPresence(zones []IngressZone, traffic map[string]ingressClientTraffic, n
 			rows[key] = n
 			continue
 		}
-		if row.LinkMAC != "" && row.LinkMAC != n.LinkMAC {
+		if recentLANActivity(row.Last, now) && row.LinkMAC != "" && row.LinkMAC != n.LinkMAC {
 			row.Conflict = true
 		}
 		if n.Last > row.Last {
-			row.Last, row.activity = n.Last, n.activity
+			row.Last, row.activity, row.LinkMAC = n.Last, n.activity, n.LinkMAC
 		}
 		rows[key] = row
 	}
@@ -93,6 +93,10 @@ func lanPresence(zones []IngressZone, traffic map[string]ingressClientTraffic, n
 		key := iface + "/" + ip
 		row := rows[key]
 		if t.Last >= row.Last {
+			// Per-IP counters do not identify the Ethernet sender.
+			if !recentLANActivity(row.Last, now) && recentLANActivity(t.Last, now) {
+				row.LinkMAC = ""
+			}
 			row.Interface, row.IP, row.Last, row.activity = iface, ip, t.Last, "traffic"
 			rows[key] = row
 		}

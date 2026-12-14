@@ -127,7 +127,8 @@ func dnsAddresses(m dnsmessage.Message, now time.Time) (map[string]time.Time, ti
 	name := dnsName(m.Questions[0].Name.String())
 	pathTTL := uint32(3600)
 	visited := map[string]bool{}
-	for hop := 0; hop < 16; hop++ {
+	// NXDOMAIN can carry a CNAME, but never establishes an address.
+	for hop := 0; m.RCode == dnsmessage.RCodeSuccess && hop < 16; hop++ {
 		if visited[name] {
 			break
 		}
@@ -199,6 +200,14 @@ func (e *dnsEngine) learn(m dnsmessage.Message, generation uint64, source string
 	if generation != e.generation {
 		return false
 	}
+	// A refused reply must not publish classification hints for a client
+	// that never received the addresses.
+	if e.watchedLocked(name) {
+		if !e.storeLocked(e.entries, 512, name, dnsEntry{Addresses: addresses, Until: until, Seen: now, Source: source}) {
+			return false
+		}
+		delete(e.retry, name)
+	}
 	if collectFlows && len(addresses) > 0 {
 		if e.flowNames == nil {
 			e.flowNames = make(map[string]dnsEntry)
@@ -225,13 +234,6 @@ func (e *dnsEngine) learn(m dnsmessage.Message, generation uint64, source string
 		}
 		e.flowNames[name] = dnsEntry{Addresses: observed, Seen: now}
 	}
-	if !e.watchedLocked(name) {
-		return true
-	}
-	if !e.storeLocked(e.entries, 512, name, dnsEntry{Addresses: addresses, Until: until, Seen: now, Source: source}) {
-		return false
-	}
-	delete(e.retry, name)
 	return true
 }
 func (e *dnsEngine) query(name string) error {
@@ -257,7 +259,7 @@ func (e *dnsEngine) queryOnce(name string, generation uint64) error {
 			}
 			if err == nil {
 				if !e.learn(m, generation, "Обновление шлюзом") {
-					err = fmt.Errorf("настройки DNS изменились во время запроса")
+					err = errDNSCapacity
 				}
 			}
 		}
@@ -265,6 +267,11 @@ func (e *dnsEngine) queryOnce(name string, generation uint64) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.queries++
+	// A completed request belongs to the resolver and policy that started
+	// it. Never install a backoff or clear errors for a newer generation.
+	if generation != e.generation {
+		return fmt.Errorf("настройки DNS изменились во время запроса")
+	}
 	if err != nil {
 		e.failures++
 		e.lastError = err.Error()
@@ -330,11 +337,7 @@ func (e *dnsEngine) rememberVideoHosts(names []string) {
 	if e.videoHosts == nil {
 		e.videoHosts = make(map[string]time.Time)
 	}
-	for name, until := range e.videoHosts {
-		if !until.After(now) {
-			delete(e.videoHosts, name)
-		}
-	}
+	e.expireVideoHostsLocked(now)
 	for _, name := range names {
 		if len(name) > 253 || !videoRouteHost.MatchString(name) {
 			continue
@@ -343,6 +346,17 @@ func (e *dnsEngine) rememberVideoHosts(names []string) {
 			continue
 		}
 		e.videoHosts[name] = now.Add(6 * time.Hour)
+	}
+}
+
+func (e *dnsEngine) expireVideoHostsLocked(now time.Time) {
+	for name, until := range e.videoHosts {
+		if !until.After(now) {
+			delete(e.videoHosts, name)
+			if _, tracked := e.tracked[name]; !tracked {
+				delete(e.retry, name)
+			}
+		}
 	}
 }
 
@@ -360,11 +374,8 @@ func (e *dnsEngine) refresh() {
 			roots = append(roots, name)
 		}
 	}
-	for name, until := range e.videoHosts {
-		if !until.After(now) {
-			delete(e.videoHosts, name)
-			continue
-		}
+	e.expireVideoHostsLocked(now)
+	for name := range e.videoHosts {
 		// Back off unmapped or unavailable cluster aliases instead of
 		// retrying them at the five-second refresh interval.
 		if next := e.retry[name]; !next.IsZero() && !e.entries[name].Until.After(now) && now.Before(next.Add(4*time.Minute+55*time.Second)) {

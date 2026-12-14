@@ -28,7 +28,7 @@ func TestLANEnrollmentKeepsExplicitAssignment(t *testing.T) {
 		t.Fatalf("unexpected assignments: %+v %+v", explicit, inherited)
 	}
 	explicit.Policy.Name = "Desktop"
-	if err := saveLANEnrollment(ingressEnrollment{Type: "device", Interface: "lan0", Source: ip}, &explicit.Policy, ""); err != nil {
+	if err := saveLANEnrollment(ingressEnrollment{Type: "device", Interface: "lan0", Source: ip, Revision: routeRevision(rt)}, &explicit.Policy, ""); err != nil {
 		t.Fatal(err)
 	}
 	if rt.Clients[ip] != "" || rt.LAN[ip].Profile != "p1" || lanProfile(rt, zones, ip) != "p1" {
@@ -360,5 +360,85 @@ else:
 		load()
 		tcp(blockPID)
 		denied(allowPID)
+	}
+}
+
+func TestLANConflictExpiresPerMAC(t *testing.T) {
+	setup(t)
+	now := time.Now().Truncate(time.Second)
+	const key = "lan0/192.168.201.50"
+	a := lanObservation{IP: "192.168.201.50", Interface: "lan0", LinkMAC: "02:00:00:00:00:01", packets: 1}
+	b := a
+	b.LinkMAC = "02:00:00:00:00:02"
+	record := func(s int, rows ...lanObservation) lanObservation {
+		storeLANObservations(rows, 1, now.Add(time.Duration(s)*time.Second))
+		return lanObservationsAt(now.Unix() + int64(s))[key]
+	}
+	record(0, a)
+	if !record(1, a, b).Conflict {
+		t.Fatal("two recent MACs must conflict")
+	}
+	b.packets++
+	if !record(70, b, a).Conflict {
+		t.Fatal("conflict expired too early")
+	}
+	// A persisted conflict must survive reload, without extending on every packet from B.
+	lanDiscovery.Lock()
+	lanDiscovery.rows = nil
+	lanDiscovery.Unlock()
+	b.packets++
+	if !record(90, b).Conflict {
+		t.Fatal("lost conflict on reload")
+	}
+	zones := []IngressZone{{Interface: "lan0", Role: "lan", Sources: []string{"192.168.201.0/24"}}}
+	if dpiSourceOwners(rt, zones, nil, now.Add(90*time.Second))[a.IP] != "" {
+		t.Fatal("nDPI accepted conflicting identities")
+	}
+	if owner := dpiSourceOwners(rt, zones, nil, now.Add(91*time.Second))[a.IP]; owner != "lan:lan0/"+b.LinkMAC {
+		t.Fatalf("nDPI did not pick the sole recent address after expiry: %s", owner)
+	}
+	b.packets++
+	if row := record(91, b); row.Conflict || row.LinkMAC != b.LinkMAC || row.First != now.Unix() {
+		t.Fatalf("stale DHCP owner still conflicts: %+v", row)
+	}
+	remaining := int64(lanSetSeconds - 100)
+	a.remaining = &remaining
+	if row := record(100, b, a); row.Conflict || row.LinkMAC != b.LinkMAC || row.Last != now.Unix()+91 {
+		t.Fatalf("old sample displaced newer binding: %+v", row)
+	}
+	a.remaining = nil
+	a.packets++
+	if !record(101, a, b).Conflict {
+		t.Fatal("missed renewed conflict")
+	}
+}
+
+func TestLANCurrentNeighbourAndPinnedMAC(t *testing.T) {
+	setup(t)
+	now := time.Now()
+	const ip, key = "192.168.201.50", "lan0/192.168.201.50"
+	zones := []IngressZone{{Interface: "lan0", Role: "lan", Sources: []string{"192.168.201.0/24"}}}
+	a := lanObservation{IP: ip, Interface: "lan0", LinkMAC: "02:00:00:00:00:01", packets: 1}
+	storeLANObservations([]lanObservation{a}, 1, now.Add(-2*time.Minute))
+	n := lanObservation{IP: ip, Interface: "lan0", LinkMAC: "02:00:00:00:00:02", Last: now.Unix(), activity: "neighbor"}
+	lanDiscovery.Lock()
+	lanDiscovery.reachable = map[string]lanObservation{key: n}
+	lanDiscovery.Unlock()
+	obs := lanPresence(zones, nil, now.Unix())[key]
+	if obs.LinkMAC != n.LinkMAC || obs.Conflict || lanObservationsAt(now.Unix())[key].LinkMAC != a.LinkMAC {
+		t.Errorf("stale packet or persisted ARP identity: %+v", obs)
+	}
+	lanDiscovery.Lock()
+	lanDiscovery.reachable = nil
+	lanDiscovery.Unlock()
+	traffic := map[string]ingressClientTraffic{ip: {Last: now.Unix()}}
+	if current := lanPresence(zones, traffic, now.Unix())[key]; current.LinkMAC != "" {
+		t.Fatalf("IP-only traffic revived an expired MAC: %+v", current)
+	}
+	pinned := lanObject{Type: "device", Interface: "lan0", MAC: a.LinkMAC}
+	rt.LAN = map[string]lanObject{ip: pinned}
+	v := lanDeviceViewContext{model: rt, zones: zones, topology: currentLANTopology(zones), now: now}
+	if row := v.device(n, ip, "lan0", pinned, true); !row.Conflict || row.Access != "mac-mismatch" {
+		t.Errorf("pinned mismatch shown as allowed: %+v", row)
 	}
 }

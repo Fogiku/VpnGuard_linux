@@ -29,9 +29,10 @@ func TestVideoRouteRefresh(t *testing.T) {
 	if q != 2 {
 		t.Fatal("did not renew TTL")
 	}
+	e.retry[host] = now.Add(5 * time.Second)
 	now = now.Add(7 * time.Hour)
 	e.refresh()
-	if len(e.videoHosts) != 0 {
+	if len(e.videoHosts) != 0 || len(e.retry) != 0 {
 		t.Fatal("retained stale CDN names")
 	}
 }

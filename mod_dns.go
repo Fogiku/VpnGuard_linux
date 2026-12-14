@@ -480,7 +480,7 @@ func (e *dnsEngine) serveWithResolver(packet []byte, apply func() error, exchang
 	reply, err := exchange(packet)
 	e.mu.Lock()
 	e.queries++
-	if err != nil {
+	if err != nil && generation == e.generation {
 		e.failures++
 		e.lastError = err.Error()
 	}

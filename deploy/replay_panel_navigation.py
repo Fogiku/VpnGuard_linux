@@ -193,6 +193,10 @@ def replay(binary, executable):
                     expect(content.get_by_role("row").filter(has_text="192.168.201.50")).to_contain_text("lan0")
 
                     visit("Добавить сервис")
+                    iface.select_option("lan0")
+                    content.get_by_label("IPv4 устройства", exact=True).fill("192.168.201.50")
+                    content.get_by_role("button", name="Добавить", exact=True).click()
+                    expect(page.locator("#toast")).to_contain_text("уже зарегистрирован")
                     kind.select_option("network")
                     expect(iface.locator("option[value=eth0]")).to_contain_text("общий порт WAN/LAN")
                     iface.select_option("lan0")

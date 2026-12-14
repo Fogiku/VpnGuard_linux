@@ -13,10 +13,12 @@ import (
 )
 
 type ingressEnrollment struct {
-	Type      string `json:"type"`
-	Interface string `json:"interface"`
-	Source    string `json:"source"`
-	Shared    bool   `json:"shared,omitempty"`
+	Type       string `json:"type"`
+	Interface  string `json:"interface"`
+	Source     string `json:"source"`
+	Shared     bool   `json:"shared,omitempty"`
+	Revision   string `json:"revision,omitempty"`
+	CreateOnly bool   `json:"createOnly,omitempty"`
 }
 
 func enrollmentInterfaces(zones []IngressZone) ([]gatewayInterface, error) {
@@ -111,6 +113,14 @@ func saveLANEnrollment(req ingressEnrollment, policy *lanObject, requester strin
 	defer applyMu.Unlock()
 
 	return routeOperation("добавление локального входа", true, true, func() error {
+		rtMu.Lock()
+		model := rt
+		rtMu.Unlock()
+		// Check under the same network lease as the write, before opening
+		// the journal or moving an explicit IP assignment into a LAN object.
+		if policy != nil && req.Revision != routeRevision(model) {
+			return errStaleRouteEdit
+		}
 		zones, err := configuredIngress()
 		if err != nil {
 			return err
@@ -162,9 +172,6 @@ func saveLANEnrollment(req ingressEnrollment, policy *lanObject, requester strin
 		if _, err := parseCurrentIngress(string(encoded)); err != nil {
 			return err
 		}
-		rtMu.Lock()
-		model := rt
-		rtMu.Unlock()
 		addr := prefix.Addr().String()
 		update := policy != nil || req.Type == "device" && model.Clients[addr] == ""
 		if !changed && !update {
@@ -178,8 +185,15 @@ func saveLANEnrollment(req ingressEnrollment, policy *lanObject, requester strin
 			object := *policy
 			object.Type, object.Interface, object.Via = req.Type, iface.Name, via
 			object.Name, object.MAC, object.Country = strings.TrimSpace(object.Name), strings.ToLower(strings.TrimSpace(object.MAC)), strings.ToUpper(strings.TrimSpace(object.Country))
-			if old, exists := model.LAN[id]; exists && (old.Interface != iface.Name || old.Type != object.Type) {
-				return fmt.Errorf("%s уже зарегистрирован как %s на %s", id, old.Type, old.Interface)
+			if old, exists := model.LAN[id]; exists {
+				if req.CreateOnly {
+					return fmt.Errorf("%s уже зарегистрирован. Измените политику в разделе «Клиенты и сети»", id)
+				}
+				if old.Interface != iface.Name || old.Type != object.Type {
+					return fmt.Errorf("%s уже зарегистрирован как %s на %s", id, old.Type, old.Interface)
+				}
+			} else if req.CreateOnly && req.Type == "device" && model.Clients[id] != "" {
+				return fmt.Errorf("%s уже назначен профиль. Измените политику в разделе «Клиенты и сети»", id)
 			}
 			model.LAN = maps.Clone(model.LAN)
 			if model.LAN == nil {

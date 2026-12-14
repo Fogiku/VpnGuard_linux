@@ -15,16 +15,17 @@ const lanDiscoveryFile = "lan-discovery.json"
 const maxLANObservations = 1024
 
 type lanObservation struct {
-	Interface string `json:"interface"`
-	IP        string `json:"ip"`
-	LinkMAC   string `json:"linkMac,omitempty"`
-	First     int64  `json:"first"`
-	Last      int64  `json:"last"`
-	Conflict  bool   `json:"conflict,omitempty"`
-	activity  string
-	remaining *int64
-	packets   uint64
-	revision  uint64
+	Interface     string `json:"interface"`
+	IP            string `json:"ip"`
+	LinkMAC       string `json:"linkMac,omitempty"`
+	First         int64  `json:"first"`
+	Last          int64  `json:"last"`
+	Conflict      bool   `json:"conflict,omitempty"`
+	ConflictUntil int64  `json:"conflictUntil,omitempty"`
+	activity      string
+	remaining     *int64
+	packets       uint64
+	revision      uint64
 }
 
 var lanDiscovery struct {
@@ -118,11 +119,27 @@ func loadLANDiscovery() {
 	lanDiscovery.rows, lanDiscovery.seen, lanDiscovery.reachable = rows, nil, nil
 }
 
-func lanObservations() map[string]lanObservation {
+// Older records have only the conflict flag. Give them one activity
+// window from the last recorded packet, never from the next refresh.
+func (o lanObservation) conflictDeadline() int64 {
+	if o.Conflict && o.ConflictUntil == 0 {
+		return o.Last + lanActivitySeconds
+	}
+	return o.ConflictUntil
+}
+
+func lanObservationsAt(now int64) map[string]lanObservation {
 	lanDiscovery.Lock()
-	defer lanDiscovery.Unlock()
 	loadLANDiscovery()
-	return maps.Clone(lanDiscovery.rows)
+	rows := maps.Clone(lanDiscovery.rows)
+	lanDiscovery.Unlock()
+	for key, row := range rows {
+		if row.Conflict && row.conflictDeadline() < now {
+			row.Conflict, row.ConflictUntil = false, 0
+			rows[key] = row
+		}
+	}
+	return rows
 }
 
 func storeLANObservations(rows []lanObservation, revision uint64, now time.Time) {
@@ -146,11 +163,24 @@ func storeLANObservations(rows []lanObservation, revision uint64, now time.Time)
 		}
 		row.First = row.Last
 		if found {
-			row.First = old.First
-			if row.Last < old.Last && old.Last <= now.Unix() {
-				row.Last, row.LinkMAC = old.Last, old.LinkMAC
+			deadline := old.conflictDeadline()
+			if old.Last > now.Unix()+2 {
+				deadline = 0
+			} else {
+				// Keep the newest binding regardless of nft element order.
+				// Only the less recent MAC limits how long both are live.
+				if old.LinkMAC != row.LinkMAC {
+					deadline = max(deadline, min(old.Last, row.Last)+lanActivitySeconds)
+				}
+				if old.Last > row.Last || old.Last == row.Last && old.LinkMAC < row.LinkMAC {
+					row = old
+				}
 			}
-			row.Conflict = old.Conflict || old.LinkMAC != samples[macKey].LinkMAC
+			row.First = old.First
+			row.Conflict, row.ConflictUntil = deadline >= now.Unix(), 0
+			if row.Conflict {
+				row.ConflictUntil = deadline
+			}
 		} else if len(lanDiscovery.rows) >= maxLANObservations {
 			var oldest string
 			for id, entry := range lanDiscovery.rows {

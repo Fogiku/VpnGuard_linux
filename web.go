@@ -317,6 +317,9 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		"webSSHEnabled": webSSHEnabled(),
 		"routes":        map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "flowChanges": info.Flows, "unresolvedDNS": appliedDNS.Load(), "kernelPolicy": observedRules.Load(), "canRollback": info.CanRollback, "undoReason": info.UndoReason, "pending": pendingRouteView(), "events": routeHistory()},
 		"decisions":     snapshotLog(&decRing)}
+	if page == "clients" || page == "add-ingress" {
+		out["routes"].(map[string]any)["revision"] = routeRevision(model)
+	}
 	if page == "clients" {
 		out["lanClients"] = viewLAN(model, zones, now, traffic, observed)
 	}
@@ -710,7 +713,12 @@ func webHandler(addr string) http.Handler {
 		}
 		if !Sim {
 			if receipt, err := readInstallReceipt(); err == nil {
+				if str(body, "_page") == "updates" {
+					receipt.checkDownload(S.Run)
+				}
 				state["repositoryInstall"] = map[string]any{"status": receipt.Status, "version": receipt.Version, "job": receipt.Job, "message": receipt.Message, "canConfirm": receipt.Job != "" && receipt.Version == Version && receipt.Status == "installed" && receipt.Requester == state["clientIP"]}
+			} else if !os.IsNotExist(err) {
+				state["repositoryInstall"] = map[string]any{"status": "journal_error", "message": err.Error()}
 			}
 		}
 		return state, nil

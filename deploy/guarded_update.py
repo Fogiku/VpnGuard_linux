@@ -113,7 +113,10 @@ def recovery_resources(state, config=None):
         registry = state['routeRegistry']
         if not isinstance(registry, dict) or type(registry.get('version')) is not int or registry['version'] != 1:
             raise RuntimeError('unsupported route registry')
-        return route_registry.validate_resources(registry.get('resources'))
+        resources = route_registry.validate_resources(registry.get('resources'))
+        if 'routeResources' in state and route_registry.validate_resources(state['routeResources']) != resources:
+            raise RuntimeError('conflicting route resource registries')
+        return resources
 
     # The 1.9.148–150 panel hid disabled modules, including zapret.raw.
     # Accept only the exact corresponding projection of the fixed prefix.

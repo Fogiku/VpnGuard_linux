@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -26,6 +27,8 @@ type dnsQueryKey struct {
 
 func (e *dnsEngine) changeResolverLocked() {
 	e.entries = map[string]dnsEntry{}
+	e.flowNames = nil
+	e.lastError = ""
 	e.private = nil
 	e.retry = map[string]time.Time{}
 	e.generation++
@@ -65,9 +68,12 @@ func (e *dnsEngine) storeLocked(entries map[string]dnsEntry, limit int, name str
 	entries[name] = entry
 	return true
 }
+
+var errDNSCapacity = errors.New("Лимит адресов DNS. Действующие записи сохранены, новый ответ не выдан")
+
 func (e *dnsEngine) fullLocked() bool {
 	e.capacityFailures++
-	e.lastError = "Лимит адресов DNS. Действующие записи сохранены, новый ответ не выдан"
+	e.lastError = errDNSCapacity.Error()
 	return false
 }
 
@@ -164,9 +170,12 @@ func (e *dnsEngine) learnPrivate(ctx peerDNSContext, host string, entry dnsEntry
 			return e.fullLocked()
 		}
 		cache = &peerDNSCache{context: ctx, entries: map[string]dnsEntry{}}
-		e.private[ctx.ip] = cache
 	}
-	return e.storeLocked(cache.entries, 64, host, entry)
+	if !e.storeLocked(cache.entries, 64, host, entry) {
+		return false
+	}
+	e.private[ctx.ip] = cache
+	return true
 }
 
 type resolvedServices map[string][]string

@@ -1064,6 +1064,7 @@ function pLocalNetworks() {
 }
 
 function pAddIngress() {
+  const revision = S.routes.revision;
   const view = S.gateway || {};
   const interfaces = view.ingressChoices || [];
   const localOptions = () => interfaces.map(row =>
@@ -1133,7 +1134,7 @@ function pAddIngress() {
         output.hidden = false;
       }
     } else {
-      const entry = {type:kind, interface:select.value, source};
+      const entry = {type:kind, interface:select.value, source, revision, createOnly:true};
       const policy = kind === 'router' ? {} : {profile: form.elements.profile.value, access: form.elements.access.value};
       if (await post('ingress/enroll', {entry, policy})) {
         lanTab = kind === 'network' ? 'networks' : 'devices';
@@ -1417,11 +1418,12 @@ function pGateway() {
 }
 let lanTab = 'devices';
 const lanTypes = {local:'Локальный',remote:'Удалённый',network:'Сеть',router:'Маршрутизатор'};
-const lanAccess = {allow:'Разрешён',block:'Запрещён','route-missing':'Нет обратного маршрута'};
+const lanAccess = {'mac-mismatch':'Запрещён · другой MAC',allow:'Разрешён',block:'Запрещён','route-missing':'Нет обратного маршрута'};
 function lanProfileOptions(value) {
   return `<option value="">Наследовать</option>${S.routes.profiles.map(p => `<option value="${esc(p.id)}" ${p.id === value ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}`;
 }
 function pClients() {
+  const revision = S.routes.revision;
   const all = S.lanClients || [];
   const devices = all.filter(r => r.type !== 'network' && (r.registered || r.access));
   const networks = all.filter(r => r.type === 'network');
@@ -1448,9 +1450,9 @@ function pClients() {
     '<div class="card row">' + moduleLink('wg','Управление клиентами WireGuard') + '<a href="#routes">Профили и правила</a><a href="#dns">Настройки DNS</a><a href="#flows">Потоки</a><a href="#problem-traffic">Диагностика блокировок</a></div>')) return;
   bindManagedFlowReset();
   document.querySelectorAll('[data-lan-tab]').forEach(button => button.onclick = () => { lanTab = button.dataset.lanTab; render(); });
-  document.querySelectorAll('[data-lan-edit]').forEach(button => button.onclick = () => editLANPolicy(rows[Number(button.dataset.lanEdit)]));
+  document.querySelectorAll('[data-lan-edit]').forEach(button => button.onclick = () => editLANPolicy(rows[Number(button.dataset.lanEdit)], revision));
 }
-function editLANPolicy(row) {
+function editLANPolicy(row, revision) {
   const policy = row.policy || {};
   const kind = row.type === 'network' || row.type === 'router' ? row.type : 'device';
   const mode = (name, value, allow, block) => `<select name="${name}"><option value="">Наследовать</option>
@@ -1473,7 +1475,7 @@ function editLANPolicy(row) {
       try { policy.dns = policy.dns.trim() ? JSON.parse(policy.dns) : null; }
       catch (_) { $('lan-policy-error').textContent = 'Проверьте JSON настройки DNS'; return; }
     }
-    const entry = {type:kind, interface:row.interface, source:row.id};
+    const entry = {type:kind, interface:row.interface, source:row.id, revision};
     if (await post('ingress/enroll', {entry, policy})) closeModal();
   };
 }
@@ -1803,15 +1805,15 @@ let repositoryRelease = null, repositoryBusy = false, repositoryError = '';
 function pUpdates() {
   const statuses = { prepared: 'Подготовлено', installed: 'Ожидает проверки', confirmed: 'Установлено и проверено', rolled_back: 'Выполнен откат', rollback_failed: 'Ошибка отката' };
   const job = S.repositoryInstall || {};
-  const jobStatus = {...statuses, downloading: 'Скачивание и установка', failed: 'Не удалось установить'};
+  const jobStatus = {...statuses, staging: 'Подготовка', journal_error: 'Ошибка журнала обновления', downloading: 'Скачивание и установка', failed: 'Не удалось установить'};
   const disabled = repositoryBusy ? ' disabled' : '';
   const actions = `<div class="card"><div class="sec">Обновление из репозитория</div>
     <div class="row"><button id="rcheck"${disabled}>Проверить обновления</button>
-    ${!S.sim && repositoryRelease?.available && repositoryRelease.version !== S.version && !['downloading','installed','prepared'].includes(job.status) ? `<button class="p" id="rinstall"${disabled}>Установить ${esc(repositoryRelease.version)}</button>` : ''}
+    ${!S.sim && repositoryRelease?.available && repositoryRelease.version !== S.version && !['downloading','staging','installed','prepared','rollback_failed','journal_error'].includes(job.status) ? `<button class="p" id="rinstall"${disabled}>Установить ${esc(repositoryRelease.version)}</button>` : ''}
     ${job.canConfirm ? `<button class="p" id="rconfirm"${disabled}>Проверить связь и подтвердить</button>` : ''}</div>
     ${repositoryRelease ? `<p>Последний выпуск: ${esc(repositoryRelease.version)} · установлен: ${esc(S.version)}</p>
       ${repositoryRelease.available ? `<ul>${(repositoryRelease.changes || []).map(c => `<li>${esc(c)}</li>`).join('')}</ul><a href="https://github.com/Fogiku/VpnGuard_linux/blob/v${encodeURIComponent(repositoryRelease.version)}/CHANGELOG.md">Журнал доступной версии</a>` : ''}` : ''}
-    ${job.status ? `<p>${esc(job.version)} · ${esc(jobStatus[job.status] || job.status)} ${esc(job.message || '')}</p>` : ''}
+    ${job.status ? `<p>${job.version ? esc(job.version) + ' · ' : ''}${esc(jobStatus[job.status] || job.status)} ${esc(job.message || '')}</p>` : ''}
     ${repositoryError ? `<p class="err">${esc(repositoryError)}</p>` : ''}</div>`;
   setHtml(`<div class="card"><div class="sec">Linux · ${esc(S.version)}</div><p class="sub">Для первого перехода со старой версии можно использовать Windows.</p><div class="row"><a href="Update-VpnGuard.ps1" download>Скачать скрипт для Windows</a><a href="https://github.com/Fogiku/VpnGuard_linux#обновление-шлюза-из-windows">Инструкция по обновлению</a></div></div>` + actions + dependenciesHtml() + developmentHtml() +
     (S.releases || []).map(r => `<div class="card"><div class="sec">${esc(r.version)} · ${esc(r.date)}</div><ul>${r.changes.map(c => `<li>${esc(c)}</li>`).join('')}</ul></div>`).join('') +

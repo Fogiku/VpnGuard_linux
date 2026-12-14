@@ -190,6 +190,10 @@ func (v lanDeviceViewContext) device(obs lanObservation, id, iface string, objec
 				return row
 			}
 		}
+		if local && row.Active && object.Type == "device" && object.MAC != "" && obs.LinkMAC != "" && obs.LinkMAC != object.MAC {
+			row.Access = "mac-mismatch"
+			return row
+		}
 		for _, item := range lanObjectChain(v.model, v.zones, p.Addr(), iface) {
 			if item.Access != "" {
 				row.Access = item.Access

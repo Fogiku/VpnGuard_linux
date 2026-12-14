@@ -86,7 +86,7 @@ func dpiSourceOwners(model Routes, zones []IngressZone, peers []WgClient, now ti
 	if len(zones) == 0 {
 		return owners
 	}
-	for _, obs := range lanObservations() {
+	for _, obs := range lanObservationsAt(now.Unix()) {
 		if obs.packets == 0 || lanPrefix(obs.IP).Bits() != 32 || obs.Conflict || !validLANMAC(obs.LinkMAC) || !recentLANActivity(obs.Last, now.Unix()) ||
 			!lanZoneCovers(zones, obs.Interface, lanPrefix(obs.IP)) {
 			continue

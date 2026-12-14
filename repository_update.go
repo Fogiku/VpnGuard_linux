@@ -94,17 +94,20 @@ type installReceipt struct {
 
 func readInstallReceipt() (installReceipt, error) {
 	var r installReceipt
-	marker, err := os.ReadFile(filepath.Join(DataDir, "release-pending.json"))
+	marker, err := os.ReadFile(filepath.Join(DataDir, releasePendingFile))
 	if err == nil {
 		if err = json.Unmarshal(marker, &r); err != nil || !releaseJob.MatchString(r.Job) {
 			return r, errors.New("повреждён журнал обновления")
 		}
 		job, err := os.ReadFile(filepath.Join("/var/backups/vpnguard/updates", r.Job, "job.json"))
 		if err != nil {
-			return r, err
+			return r, fmt.Errorf("не удалось прочитать журнал незавершённого обновления %s: %w", r.Job, err)
 		}
-		err = json.Unmarshal(job, &r)
-		return r, err
+		id := r.Job
+		if err = json.Unmarshal(job, &r); err != nil || r.Job != id || r.Status == "" {
+			return r, errors.New("повреждён журнал незавершённого обновления")
+		}
+		return r, nil
 	}
 	if !os.IsNotExist(err) {
 		return r, err
@@ -136,9 +139,26 @@ func readInstallReceipt() (installReceipt, error) {
 	return r, nil
 }
 
+// The download receipt outlives the transient service after a reboot.
+// Only a definitive systemd response allows the panel to offer retry.
+func (r *installReceipt) checkDownload(run func(time.Duration, string, string, ...string) (string, int)) {
+	if r.Status != "downloading" {
+		return
+	}
+	out, code := run(2*time.Second, "", "systemctl", "is-active", "vpnguard-repository-update.service")
+	state := strings.TrimSpace(out)
+	if (code == 3 || code == 4) && (state == "inactive" || state == "failed" || state == "unknown") {
+		r.Status = "failed"
+		r.Message = "Загрузка прервалась. Проверьте обновления и повторите установку."
+	}
+}
+
 func startRepositoryUpdate(version, requester string) error {
 	if Sim || runtime.GOOS != "linux" || DataDir != "/var/lib/vpnguard" {
 		return errors.New("установка доступна на штатном Linux-шлюзе")
+	}
+	if err := requireNoRelease(); err != nil {
+		return err
 	}
 	if err := requireNoNetplanChange(); err != nil {
 		return err
@@ -154,7 +174,7 @@ func startRepositoryUpdate(version, requester string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if receipt.Status == "installed" || receipt.Status == "prepared" || receipt.Status == "rollback_failed" {
+	if receipt.Status == "staging" || receipt.Status == "installed" || receipt.Status == "prepared" || receipt.Status == "rollback_failed" {
 		return errors.New("предыдущее обновление ещё не завершено")
 	}
 	dir, err := os.MkdirTemp("/run", "vpnguard-release-")

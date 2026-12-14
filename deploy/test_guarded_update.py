@@ -58,6 +58,11 @@ class GuardTests(unittest.TestCase):
             for bad in ([dict(visible[0], priority=float(visible[0]['priority']))] + visible[1:], visible[1:], [dict(visible[0], mark=123)] + visible[1:], visible + visible[-1:]):
                 with self.assertRaises(RuntimeError):
                     guard.recovery_resources(dict(routeResources=bad))
+        both = dict(routeRegistry=dict(version=1, resources=full), routeResources=full)
+        self.assertEqual(guard.recovery_resources(both), full)
+        for other in (full[:-1], [dict(full[0], priority=float(full[0]['priority']))] + full[1:]):
+            with self.assertRaises(RuntimeError):
+                guard.recovery_resources(dict(both, routeResources=other))
         for bad in (dict(routeResourceError='conflict'), dict(routeRegistry=dict(version=2, resources=full)),
                     dict(routeRegistry=dict(version=1, resources=visible))):
             with self.assertRaises(RuntimeError):

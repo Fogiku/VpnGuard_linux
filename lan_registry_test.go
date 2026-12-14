@@ -13,14 +13,14 @@ func TestLANEnrollmentInheritsNetworkPolicies(t *testing.T) {
 	cfgMap["net.wan"] = "eth0"
 	rt.Profiles = append(rt.Profiles, Profile{ID: "lan", Name: "Локальный профиль", Rules: []Rule{{ID: "last", Last: true, Exit: "direct"}}})
 	const requester = "192.168.1.25"
-	netReq := ingressEnrollment{Type: "network", Interface: "eth0", Source: "192.168.1.0/24"}
+	netReq := ingressEnrollment{Type: "network", Interface: "eth0", Source: "192.168.1.0/24", Revision: routeRevision(rt)}
 	if err := saveLANEnrollment(netReq, &lanObject{Profile: "lan", Access: "block", DNSAccess: "block"}, requester); err != nil {
 		t.Fatal(err)
 	}
 	if err := confirmRouteChangeFrom(pendingRouteView().ID, requester); err != nil {
 		t.Fatal(err)
 	}
-	device := ingressEnrollment{Type: "device", Interface: "eth0", Source: "192.168.1.99"}
+	device := ingressEnrollment{Type: "device", Interface: "eth0", Source: "192.168.1.99", Revision: routeRevision(rt)}
 	if err := saveLANEnrollment(device, &lanObject{Access: "allow", MAC: "02:12:34:56:78:90"}, requester); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestLANReturnRouteAndPassiveObservation(t *testing.T) {
 	now := time.Now()
 	storeLANObservations(rows, 1, now)
 	storeLANObservations(rows, 1, now.Add(5*time.Second))
-	obs := lanObservations()["lan0/192.168.100.19"]
+	obs := lanObservationsAt(now.Unix())["lan0/192.168.100.19"]
 	if obs.First != now.Unix() || obs.Last != now.Unix() {
 		t.Fatalf("passive observations did not persist correctly: %+v", obs)
 	}

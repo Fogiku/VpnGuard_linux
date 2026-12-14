@@ -414,3 +414,70 @@ func TestDNSBindingRejectsUnavailableOrIncompatibleEgress(t *testing.T) {
 		t.Fatal("DNS used a disabled exit")
 	}
 }
+
+func TestDNSNegativeReplyDoesNotLearnAddresses(t *testing.T) {
+	const host = "example.test"
+	packet, _ := dnsRequest(host)
+	m, _ := dnsQuestion(dnsTestResponse(packet, dnsTestA(host, "192.0.2.1", 60)), true)
+	m.RCode = dnsmessage.RCodeNameError
+	m.Authorities = []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: m.Questions[0].Name, Class: dnsmessage.ClassINET, TTL: 120}, Body: &dnsmessage.SOAResource{MinTTL: 20}}}
+	now := time.Now()
+	if ips, until := dnsAddresses(m, now); len(ips) != 0 || !until.Equal(now.Add(20*time.Second)) {
+		t.Fatalf("NXDOMAIN returned %v until %v", ips, until)
+	}
+}
+
+func TestDNSSwitchDuringQuery(t *testing.T) {
+	setup(t)
+	const host = "example.test"
+	for _, offline := range []bool{false, true} {
+		calls := 0
+		e := newDNSEngine(nil)
+		e.flowNames = map[string]dnsEntry{host: {}}
+		e.exchange = func(q []byte) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				e.mu.Lock()
+				e.changeResolverLocked()
+				e.mu.Unlock()
+				if offline {
+					return nil, fmt.Errorf("previous server unavailable")
+				}
+				return dnsTestResponse(q, dnsTestA(host, "192.0.2.1", 60)), nil
+			}
+			return dnsTestResponse(q, dnsTestA(host, "192.0.2.2", 60)), nil
+		}
+		if len(e.lookup(host)) != 0 || len(e.flowNames) > 0 || e.lastError != "" || len(e.retry) != 0 {
+			t.Errorf("old server affected new resolver: offline=%t error=%q retry=%v", offline, e.lastError, e.retry)
+		}
+		if got := e.lookup(host); calls != 2 || len(got) != 1 || got[0] != "192.0.2.2" {
+			t.Errorf("lookup throttled after switch: %v calls=%d", got, calls)
+		}
+	}
+}
+
+func TestDNSCapacityFailureIsAtomic(t *testing.T) {
+	setup(t)
+	const host = "office.test"
+	cfgMap["flows.enabled"] = "true"
+	e := newDNSEngine(nil)
+	e.watchServices(serviceTestModel(routeService{Name: "office", Domains: []string{host}}))
+	ctx := peerDNSContext{ip: "192.168.201.50"}
+	entry := dnsEntry{Seen: time.Now(), Addresses: map[string]time.Time{}}
+	var answers []dnsmessage.Resource
+	for i := 1; i <= 65; i++ {
+		ip := fmt.Sprintf("192.0.2.%d", i)
+		entry.Addresses[ip] = entry.Seen.Add(time.Minute)
+		answers = append(answers, dnsTestA(host, ip, 60))
+	}
+	if e.learnPrivate(ctx, host, entry, e.generation) || len(e.private) != 0 || e.capacityFailures != 1 {
+		t.Errorf("rejected reply consumed a private peer slot: %v", e.private)
+	}
+	e.exchange = func(q []byte) ([]byte, error) { return dnsTestResponse(q, answers...), nil }
+	if err := e.query(host); err == nil || !strings.Contains(e.lastError, "Лимит адресов DNS") || len(e.entries) != 0 {
+		t.Fatalf("incorrect failure reason: %v (%s)", err, e.lastError)
+	}
+	if len(e.flowNames) != 0 {
+		t.Fatal("rejected address set was published to Flow Tracker")
+	}
+}
