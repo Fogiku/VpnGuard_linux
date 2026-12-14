@@ -407,14 +407,19 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	if olcVisible(inboundOlc) {
 		out["olcInstall"] = olcInstallStatus()
 	}
-	// Recovery must include all six stable selectors, even for hidden modules.
-	if page == "health" && resourceErr == nil {
-		out["routeRegistry"] = map[string]any{"version": 1, "resources": resources}
+	// The updater needs all active assignments, including the fixed prefix.
+	// Keep the legacy health field complete for older rollback helpers.
+	if page == "health" {
+		if resourceErr == nil {
+			out["routeRegistry"] = map[string]any{"version": 1, "resources": resources}
+		}
+	} else {
+		resources = slices.DeleteFunc(slices.Clone(resources), func(r routeResource) bool {
+			m := mod(strings.TrimSuffix(r.Owner, ".raw"))
+			return m != nil && !moduleOperational(m)
+		})
 	}
-	out["routeResources"] = slices.DeleteFunc(slices.Clone(resources), func(r routeResource) bool {
-		m := mod(strings.TrimSuffix(r.Owner, ".raw"))
-		return m != nil && !moduleOperational(m)
-	})
+	out["routeResources"] = resources
 	if !Sim {
 		out["trafficWindow"] = window
 	}

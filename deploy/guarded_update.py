@@ -106,7 +106,7 @@ def gateway_state():
         return json.load(response)['result']
 
 
-def recovery_resources(state):
+def recovery_resources(state, config=None):
     if state.get('routeResourceError'):
         raise RuntimeError('gateway route registry unavailable')
     if 'routeRegistry' in state:
@@ -120,7 +120,7 @@ def recovery_resources(state):
     legacy = route_registry.legacy_resources()
     rows = state.get('routeResources', legacy)
     if isinstance(rows, list) and rows[:len(legacy)] != legacy:
-        cfg = json.loads((DATA / 'config.json').read_text())
+        cfg = config if config is not None else json.loads((DATA / 'config.json').read_text())
         hidden = {k for k in ('awg', 'meduza', 'zapret') if cfg.get(k + '.enabled') in ('false', '0')}
         expected = [r for r in legacy if r['owner'].split('.')[0] not in hidden]
         if not hidden or rows[:len(expected)] != expected:
@@ -132,9 +132,9 @@ def recovery_resources(state):
     return route_registry.validate_resources(rows)
 
 
-def snapshot():
+def snapshot(config=None):
     state = gateway_state()
-    resources = recovery_resources(state)
+    resources = recovery_resources(state, config)
     tables = run('nft', 'list', 'tables').splitlines()
     return {
         'nft': run('nft', 'list', 'table', 'inet', 'vpnguard') if 'table inet vpnguard' in tables else '',
@@ -432,7 +432,7 @@ def stage_release(directory, job, candidate, version, sha, settings):
             shutil.copyfile(Path(__file__).with_name('audit_conntrack_marks.py'), audit)
             run('/usr/bin/python3', str(audit), '--require-free')
     job.update(sha256=sha, status='prepared', settings=settings, wgInterface=iface,
-               network=snapshot(), identity=identity())
+               network=snapshot(config), identity=identity())
     atomic_json(directory / 'job.json', job)
     try:
         event(job, 'prepared', 'Подготовлена резервная копия агента, настроек и сетевого состояния.')

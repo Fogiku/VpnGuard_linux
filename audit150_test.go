@@ -61,10 +61,11 @@ func TestAuditHealthRegistry(t *testing.T) {
 		}
 		state := buildPageState("health", 0, "")
 		r := state["routeRegistry"].(map[string]any)
-		if r["version"] != 1 || !slices.Equal(r["resources"].([]routeResource), legacyRouteResources()) || len(state["routeResources"].([]routeResource)) != visible {
+		if r["version"] != 1 || !slices.Equal(r["resources"].([]routeResource), legacyRouteResources()) || !slices.Equal(state["routeResources"].([]routeResource), legacyRouteResources()) {
 			t.Fatal(mask, r)
 		}
-		if buildPageState("routes", 0, "")["routeRegistry"] != nil {
+		panel := buildPageState("routes", 0, "")
+		if len(panel["routeResources"].([]routeResource)) != visible || panel["routeRegistry"] != nil {
 			t.Fatal("recovery data leaked into editor")
 		}
 	}
