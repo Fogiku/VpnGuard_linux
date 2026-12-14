@@ -56,7 +56,9 @@ def validate_resources(resources):
         raise RuntimeError('invalid route resource registry')
     owners, marks, tables = set(), set(), set()
     for i, r in enumerate(resources):
-        if not isinstance(r, dict) or set(r) != set(legacy[0]):
+        if (not isinstance(r, dict) or set(r) != set(legacy[0])
+                or any(type(r[k]) is not int for k in ('mark', 'mask', 'priority'))
+                or not isinstance(r['table'], str)):
             raise RuntimeError('invalid route resource entry')
         if not isinstance(r['owner'], str) or not r['owner'] or r['owner'] in owners or r['mark'] in marks:
             raise RuntimeError('duplicate route resource')
@@ -216,7 +218,9 @@ def recover(mode, directory, identifier):
                 restore_files(directory, change)
                 event(directory, change, 'recovered_with_unknown_flows' if flow_error else 'recovered')
             elif change['status'] == 'committed':
-                if change['keepLast']:
+                if change.get('keepUndo'):
+                    pass
+                elif change['keepLast']:
                     atomic_json(directory / 'routes-last.json', change)
                 else:
                     (directory / 'routes-last.json').unlink(missing_ok=True)

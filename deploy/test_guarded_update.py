@@ -24,6 +24,43 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(json.loads((self.data / 'config.json').read_text()), {})
         self.assertFalse(any('wg-quick@wg_server' in command for command in self.calls))
 
+    def test_recovery_resources(self):
+        full = guard.route_registry.legacy_resources() + [
+            dict(owner='vpn2', mark=0x20, mask=0xffffffff, table='103', priority=1103)]
+        for mask in range(8):
+            off = {k for i, k in enumerate(('meduza', 'awg', 'zapret')) if mask & (1 << i)}
+            (self.data / 'config.json').write_text(json.dumps({k + '.enabled': 'false' for k in off}))
+            visible = [r for r in full if r['owner'].split('.')[0] not in off]
+            self.assertEqual(guard.recovery_resources(dict(routeResources=visible)), full)
+            self.assertEqual(guard.recovery_resources(dict(routeRegistry=dict(version=1, resources=full))), full)
+            for bad in ([dict(visible[0], priority=float(visible[0]['priority']))] + visible[1:], visible[1:], [dict(visible[0], mark=123)] + visible[1:], visible + visible[-1:]):
+                with self.assertRaises(RuntimeError):
+                    guard.recovery_resources(dict(routeResources=bad))
+        for bad in (dict(routeResourceError='conflict'), dict(routeRegistry=dict(version=2, resources=full)),
+                    dict(routeRegistry=dict(version=1, resources=visible))):
+            with self.assertRaises(RuntimeError):
+                guard.recovery_resources(bad)
+
+    def test_transition_from_filtered_agent_to_registry(self):
+        full = guard.route_registry.legacy_resources()
+        old = dict(routeResources=[r for r in full if r['owner'] in ('direct', 'block')])
+        new = dict(version='1.0', routingReady=True, routeRegistry=dict(version=1, resources=full))
+        config = {k + '.enabled': 'false' for k in ('awg', 'meduza', 'zapret')}
+        (self.data / 'config.json').write_text(json.dumps(config))
+        with patch.object(guard, 'run', self.command), patch.object(guard, 'identity', return_value=dict(units=[], interfaces=[])), patch.object(guard, 'gateway_state', return_value=old) as state:
+            guard.prepare(str(self.candidate), '1.0', guard.hashlib.sha256(self.candidate.read_bytes()).hexdigest())
+            path = next(guard.BASE.glob('*/job.json'))
+            job = json.loads(path.read_text())
+            self.assertEqual(job['network']['resources'], full)
+            state.return_value = new
+            previous = os.umask(0o077)
+            self.addCleanup(os.umask, previous)
+            with patch.object(guard.os, 'geteuid', return_value=0), patch.object(guard.sys, 'argv', ['guard.py', 'confirm', str(path.parent)]):
+                guard.main()
+            self.assertEqual(json.loads(path.read_text())['status'], 'confirmed')
+            self.assertFalse((self.data / 'release-pending.json').exists())
+            self.assertEqual(guard.snapshot()['resources'], full)
+
     def test_registry_restore_preserves_foreign_rules(self):
         resources = guard.route_registry.legacy_resources() + [dict(owner='vpn2', mark=0x20, mask=0xffffffff, table='103', priority=1103)]
         self.assertIsNotNone(guard.owned_rule('1103: from all fwmark 0x20 lookup 103', resources))

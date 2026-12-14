@@ -106,9 +106,35 @@ def gateway_state():
         return json.load(response)['result']
 
 
+def recovery_resources(state):
+    if state.get('routeResourceError'):
+        raise RuntimeError('gateway route registry unavailable')
+    if 'routeRegistry' in state:
+        registry = state['routeRegistry']
+        if not isinstance(registry, dict) or type(registry.get('version')) is not int or registry['version'] != 1:
+            raise RuntimeError('unsupported route registry')
+        return route_registry.validate_resources(registry.get('resources'))
+
+    # The 1.9.148–150 panel hid disabled modules, including zapret.raw.
+    # Accept only the exact corresponding projection of the fixed prefix.
+    legacy = route_registry.legacy_resources()
+    rows = state.get('routeResources', legacy)
+    if isinstance(rows, list) and rows[:len(legacy)] != legacy:
+        cfg = json.loads((DATA / 'config.json').read_text())
+        hidden = {k for k in ('awg', 'meduza', 'zapret') if cfg.get(k + '.enabled') in ('false', '0')}
+        expected = [r for r in legacy if r['owner'].split('.')[0] not in hidden]
+        if not hidden or rows[:len(expected)] != expected:
+            raise RuntimeError('invalid filtered route registry')
+        # Equality alone also accepts booleans and floats as integers.
+        # Keep the original visible rows for the strict type checks below.
+        supplied = iter(rows)
+        rows = [r if r['owner'].split('.')[0] in hidden else next(supplied) for r in legacy] + list(supplied)
+    return route_registry.validate_resources(rows)
+
+
 def snapshot():
     state = gateway_state()
-    resources = route_registry.validate_resources(state.get('routeResources', route_registry.legacy_resources()))
+    resources = recovery_resources(state)
     tables = run('nft', 'list', 'tables').splitlines()
     return {
         'nft': run('nft', 'list', 'table', 'inet', 'vpnguard') if 'table inet vpnguard' in tables else '',

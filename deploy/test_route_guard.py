@@ -85,6 +85,15 @@ class RouteGuardTests(unittest.TestCase):
             restore.assert_not_called()
         self.assertTrue((self.directory / 'routes-pending.json').exists())
 
+    def test_background_commit_preserves_manual_undo(self):
+        undo = self.directory / 'routes-last.json'
+        undo.write_text('original')
+        self.change.update(status='committed', keepUndo=True)
+        self.write_pending()
+        with patch.object(guard, 'run'):
+            guard.recover('recover', self.directory, '123')
+        self.assertEqual(undo.read_text(), 'original')
+
     def test_committed_journal_is_finalized_without_rollback(self):
         self.change['status'] = 'committed'
         self.write_pending()
