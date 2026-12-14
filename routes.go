@@ -536,37 +536,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			return !privateIngressPrefix(netip.MustParsePrefix(network))
 		})
 	}
-	// Use the same observation for classification, pinned-flow guards and
-	// table installation, even if resolving a rule's domain takes time.
-	type compiledEgress struct {
-		resource routeResource
-		config   *Exit
-		up       bool
-	}
-	var exits []compiledEgress
-	available := make(egressSnapshot)
-	interfaces := make(map[string]string)
-	for _, m := range egressProviders() {
-		r, assigned := byOwner[m.ID()]
-		if !assigned {
-			continue
-		}
-		e := m.Exit()
-		ex := compiledEgress{resource: r}
-		if e != nil {
-			config := *e
-			ex.config = &config
-			ex.up = m.Ready() && !model.Policy[r.Owner].Disabled
-			if ex.up && r.Table != "" && config.Iface != "" {
-				plan.expected[r.Mark] = config.Iface
-			}
-			if !config.TCPOnly || model.Global.strictGeo() {
-				interfaces[r.Owner] = config.Iface
-			}
-			available[r.Owner] = egressStatus{name: m.Name(), up: ex.up}
-		}
-		exits = append(exits, ex)
-	}
+	exits, available, interfaces := snapshotRouteExits(model, byOwner, plan.expected)
 	controller := newAdaptiveController(available, interfaces, pinFlows && (hasAdaptivePolicy(model.Policy) || model.Global.usesMetrics()))
 	controller.global = model.Global
 	controller.geo = geoApproved(model.Global, controller.now)

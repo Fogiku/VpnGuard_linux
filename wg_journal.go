@@ -23,16 +23,17 @@ type wgImportBefore struct {
 // The before-image is durable before the first change. A restart replays
 // restoration until the old files and service agree, then removes the marker.
 type wgBefore struct {
-	Version    int
-	Interface  string
-	Settings   map[string]string
-	Routes     *Routes
-	State      []byte
-	Conf       *string
-	Active     bool
-	Restart    bool
-	LiveConfig *string
-	Import     *wgImportBefore `json:",omitempty"`
+	Version      int
+	Interface    string
+	Settings     map[string]string
+	ConfigAbsent bool `json:",omitempty"`
+	Routes       *Routes
+	State        []byte
+	Conf         *string
+	Active       bool
+	Restart      bool
+	LiveConfig   *string
+	Import       *wgImportBefore `json:",omitempty"`
 }
 
 func requireNoWGJournal() error {
@@ -56,7 +57,32 @@ func writeWGConf(path, text string) error {
 
 func syncWGConfDirectory(path string) error { return storage.SyncDir(filepath.Dir(path)) }
 
+// Only rollback while the journal is still present. Once unlinked, a
+// failed directory sync means uncertain durability, not an aborted commit.
+type wgCommitIO struct {
+	save    func(string, any) error
+	syncDir func() error
+}
+
+func wgDisk() wgCommitIO { return wgCommitIO{saveJSON, syncRouteDirectory} }
+func publishedWGFile(err error) bool {
+	var committed *storage.DurabilityError
+	return err == nil || errors.As(err, &committed)
+}
+func (io wgCommitIO) finish(committed *bool) error {
+	if err := os.Remove(filepath.Join(DataDir, wgPendingFile)); err != nil {
+		return err
+	}
+	*committed = true
+	if err := io.syncDir(); err != nil {
+		return &storage.DurabilityError{Err: err}
+	}
+	return nil
+}
 func clearWGJournal() error {
+	if err := syncRouteDirectory(); err != nil {
+		return err
+	}
 	if err := os.Remove(filepath.Join(DataDir, wgPendingFile)); err != nil {
 		return err
 	}
@@ -68,9 +94,11 @@ type wgWrites struct{ settings, routes, conf, service, state bool }
 func (b *wgBefore) restore(m *wgServer, w wgWrites) error {
 	var err error
 	if w.settings {
-		err = writeWGSettings(b.Settings)
+		err = writeWGSettings(b.Settings, saveJSON, b.ConfigAbsent)
 	}
 	if w.routes && b.Routes != nil {
+		// The previous in-memory model is authoritative even before the
+		// first routes.json checkpoint.
 		err = errors.Join(err, saveJSON("routes.json", b.Routes))
 	}
 	if w.state {

@@ -416,7 +416,9 @@ func (m *zapret2) pick() bool {
 		m.strat[i].Last = check.summary()
 		scores[i] = n
 	}
-	saveJSON("zapret2.json", m.strat)
+	if err := saveJSON("zapret2.json", m.strat); err != nil && allow("zapret.results.write", 1, time.Minute) {
+		Log("ERROR", "zapret2: не удалось сохранить результаты проверки: %v", err)
+	}
 	best := bestCheckedProfile(scores, previous)
 	if best < 0 {
 		Decide("ERROR", "zapret2: ни одна стратегия не открывает сайты → выход отключён, трафик уйдёт на резерв; повтор через %d мин", cfgInt("zapret.retryMin", 120))
@@ -453,7 +455,9 @@ func (m *zapret2) pick() bool {
 		}
 		best = next
 	}
-	saveJSON("zapret2.json", m.strat)
+	if err := saveJSON("zapret2.json", m.strat); err != nil && allow("zapret.results.write", 1, time.Minute) {
+		Log("ERROR", "zapret2: не удалось сохранить результаты проверки: %v", err)
+	}
 	if best < 0 || verified.setupError != "" {
 		message := "Ни одна стратегия не подтвердила доступность при повторной проверке"
 		if verified.setupError != "" {

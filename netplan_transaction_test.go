@@ -61,7 +61,7 @@ func TestNetplanExternalRecoveryPreservesOtherOwners(t *testing.T) {
 	setup(t)
 	original := systemNetplan
 	t.Cleanup(func() { systemNetplan = original })
-	systemNetplan = netplanBackend{filepath.Join(DataDir, "etc"), filepath.Join(DataDir, "run"), filepath.Join(DataDir, "lib")}
+	systemNetplan = netplanBackend{filepath.Join(DataDir, "etc"), filepath.Join(DataDir, "run"), filepath.Join(DataDir, "lib"), func(string) ([]string, error) { return []string{"127.0.0.1/8"}, nil }}
 	fake := &testNetplanSys{Sys: S, t: t, boot: "c980c001-684a-4f2e-ab4c-44f011115892"}
 	S = fake
 	foreign := filepath.Join(systemNetplan.etc, "50-other.yaml")
@@ -113,7 +113,7 @@ func TestNetplanExternalRecoveryPreservesOtherOwners(t *testing.T) {
 
 func TestNetplanConfirmationRejectsExternalEditAndCommitsAcceptedTrial(t *testing.T) {
 	setup(t)
-	b := netplanBackend{filepath.Join(DataDir, "etc"), filepath.Join(DataDir, "run"), filepath.Join(DataDir, "lib")}
+	b := netplanBackend{filepath.Join(DataDir, "etc"), filepath.Join(DataDir, "run"), filepath.Join(DataDir, "lib"), func(string) ([]string, error) { return []string{"127.0.0.1/8"}, nil }}
 	S = &testNetplanSys{Sys: S, t: t}
 	plan := []byte(netplanOwnedHeader + `{"network":{"version":2}}`)
 	job := netplanChange{ID: strings.Repeat("b", 32), Interface: "lo", Phase: "trial", Expected: "127.0.0.1/8",
@@ -136,6 +136,16 @@ func TestNetplanConfirmationRejectsExternalEditAndCommitsAcceptedTrial(t *testin
 	if err := os.Remove(foreign); err != nil {
 		t.Fatal(err)
 	}
+	read := b.addresses
+	b.addresses = func(string) ([]string, error) { return nil, os.ErrPermission }
+	if err := b.confirmLocked(job); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("lost interface error: %v", err)
+	}
+	b.addresses = func(string) ([]string, error) { return nil, nil }
+	if err := b.confirmLocked(job); err == nil || !strings.Contains(err.Error(), "IPv4") {
+		t.Fatalf("missing address: %v", err)
+	}
+	b.addresses = read
 	if err := b.confirmLocked(job); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +163,7 @@ func TestNetplanPreflightWithUbuntuBackend(t *testing.T) {
 	}
 	setup(t)
 	S = realSys{}
-	b := netplanBackend{filepath.Join(DataDir, "etc"), filepath.Join(DataDir, "run"), filepath.Join(DataDir, "lib")}
+	b := netplanBackend{filepath.Join(DataDir, "etc"), filepath.Join(DataDir, "run"), filepath.Join(DataDir, "lib"), func(string) ([]string, error) { return []string{"127.0.0.1/8"}, nil }}
 	initial := []byte(`{"network":{"version":2,"ethernets":{"bench0":{"dhcp4":true},"bench1":{"dhcp4":true}}}}`)
 	foreign := filepath.Join(b.etc, "50-existing.yaml")
 	if err := saveNetplanSource(foreign, initial); err != nil {
@@ -178,7 +188,7 @@ func TestNetplanPreflightWithUbuntuBackend(t *testing.T) {
 
 func TestNetplanRecoveryCompletesInterruptedCommit(t *testing.T) {
 	setup(t)
-	b := netplanBackend{filepath.Join(DataDir, "etc"), filepath.Join(DataDir, "run"), filepath.Join(DataDir, "lib")}
+	b := netplanBackend{filepath.Join(DataDir, "etc"), filepath.Join(DataDir, "run"), filepath.Join(DataDir, "lib"), func(string) ([]string, error) { return []string{"127.0.0.1/8"}, nil }}
 	plan := []byte(netplanOwnedHeader + `{"network":{"version":2}}`)
 	job := netplanChange{ID: strings.Repeat("a", 32), Interface: "eth-test0", Phase: "committing",
 		Plan: plan, Boot: "old-boot", Source: "base-digest", Starts: 60, Deadline: 180}

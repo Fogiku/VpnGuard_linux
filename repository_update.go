@@ -92,6 +92,17 @@ type installReceipt struct {
 	Message   string `json:"message"`
 }
 
+// guarded_update.py stores the ID in the directory and pending marker.
+// A job may repeat it, but must never override the marker's identity.
+func decodePendingJob(id string, data []byte) (installReceipt, error) {
+	var r installReceipt
+	if err := json.Unmarshal(data, &r); err != nil || r.Status == "" || (r.Job != "" && r.Job != id) {
+		return installReceipt{}, errors.New("повреждён журнал незавершённого обновления")
+	}
+	r.Job = id
+	return r, nil
+}
+
 func readInstallReceipt() (installReceipt, error) {
 	var r installReceipt
 	marker, err := os.ReadFile(filepath.Join(DataDir, releasePendingFile))
@@ -103,11 +114,7 @@ func readInstallReceipt() (installReceipt, error) {
 		if err != nil {
 			return r, fmt.Errorf("не удалось прочитать журнал незавершённого обновления %s: %w", r.Job, err)
 		}
-		id := r.Job
-		if err = json.Unmarshal(job, &r); err != nil || r.Job != id || r.Status == "" {
-			return r, errors.New("повреждён журнал незавершённого обновления")
-		}
-		return r, nil
+		return decodePendingJob(r.Job, job)
 	}
 	if !os.IsNotExist(err) {
 		return r, err

@@ -131,7 +131,7 @@ func (m *wgServer) syncConfig(conf string) error {
 
 // Backups use the NUL marker for absent settings. Only update the WG keys
 // supplied by this operation, including when restoring a failed change.
-func writeWGSettings(settings map[string]string) error {
+func writeWGSettings(settings map[string]string, save func(string, any) error, removeEmpty bool) error {
 	if len(settings) == 0 {
 		return nil
 	}
@@ -148,16 +148,27 @@ func writeWGSettings(settings map[string]string) error {
 			next[k] = v
 		}
 	}
-	if err := saveJSON("config.json", next); err != nil {
-		return err
+	if removeEmpty && len(next) == 0 {
+		err := os.Remove(filepath.Join(DataDir, "config.json"))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		cfgMap = next
+		return syncRouteDirectory()
 	}
-	cfgMap = next
-	return nil
+	err := save("config.json", next)
+	if publishedWGFile(err) {
+		cfgMap = next
+	}
+	return err
 }
 
 // Caller serializes WG mutations with tk. applyMu also excludes a concurrent
 // route commit while assignments and their corresponding peers are changed.
-func (m *wgServer) commit(next wgData, settings map[string]string, restart bool) (err error) {
+func (m *wgServer) commit(next wgData, settings map[string]string, restart bool) error {
+	return m.commitWithIO(next, settings, restart, wgDisk())
+}
+func (m *wgServer) commitWithIO(next wgData, settings map[string]string, restart bool, io wgCommitIO) (err error) {
 	if err = next.validate(); err != nil {
 		return err
 	}
@@ -175,6 +186,13 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 	before := wgBefore{Version: 1, Interface: m.iface(), Restart: restart, Settings: map[string]string{}}
 	if changeRoutes {
 		before.Routes = &oldRoutes
+	}
+	if len(settings) > 0 {
+		_, statErr := os.Stat(filepath.Join(DataDir, "config.json"))
+		if statErr != nil && !os.IsNotExist(statErr) {
+			return statErr
+		}
+		before.ConfigAbsent = os.IsNotExist(statErr)
 	}
 	for k := range settings {
 		before.Settings[k] = cfg(k, "\x00")
@@ -208,8 +226,9 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 		return err
 	}
 	var wrote wgWrites
+	committed := false
 	defer func() {
-		if err == nil {
+		if committed {
 			return
 		}
 		if undo := before.restore(m, wrote); undo != nil {
@@ -220,15 +239,17 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 			err = errors.Join(err, clearWGJournal())
 		}
 	}()
-	if err = writeWGSettings(settings); err != nil {
+	err = writeWGSettings(settings, io.save, false)
+	wrote.settings = len(settings) > 0 && publishedWGFile(err)
+	if err != nil {
 		return err
 	}
-	wrote.settings = len(settings) > 0
 	if changeRoutes {
-		if err = saveJSON("routes.json", nextRoutes); err != nil {
+		err = io.save("routes.json", nextRoutes)
+		wrote.routes = publishedWGFile(err)
+		if err != nil {
 			return err
 		}
-		wrote.routes = true
 	}
 	wrote.conf = true
 	if err = writeWGConf(m.confPath(), m.confData(next, false)); err != nil {
@@ -245,14 +266,15 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 			return err
 		}
 	}
-	if err = saveJSON("wg.json", next); err != nil {
+	err = io.save("wg.json", next)
+	wrote.state = publishedWGFile(err)
+	if err != nil {
 		return fmt.Errorf("сохранение wg.json: %w", err)
 	}
-	wrote.state = true
 	if err = syncRouteDirectory(); err != nil {
 		return err
 	}
-	if err = clearWGJournal(); err != nil {
+	if err = io.finish(&committed); !committed {
 		return err
 	}
 	rtMu.Lock()
@@ -264,7 +286,7 @@ func (m *wgServer) commit(next wgData, settings map[string]string, restart bool)
 	m.mu.Unlock()
 	rtMu.Unlock()
 	Emit("routes.changed", "wg")
-	return nil
+	return err
 }
 
 func (m *wgServer) ensure() error {

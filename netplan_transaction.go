@@ -120,9 +120,10 @@ func netplanState(requester string) *netplanChangeView {
 
 type netplanBackend struct {
 	etc, runtime, lib string
+	addresses         func(string) ([]string, error)
 }
 
-var systemNetplan = netplanBackend{"/etc/netplan", "/run/netplan", "/lib/netplan"}
+var systemNetplan = netplanBackend{"/etc/netplan", "/run/netplan", "/lib/netplan", ipv4InterfaceAddresses}
 
 func netplanFilename(iface string) string { return "99-vpnguard-" + iface + ".yaml" }
 
@@ -202,14 +203,14 @@ func netplanRun(timeout time.Duration, args ...string) error {
 	return fmt.Errorf("Netplan %s: %s", args[0], strings.TrimSpace(out))
 }
 
-func ipv4InterfaceAddresses(name string) []string {
+func ipv4InterfaceAddresses(name string) ([]string, error) {
 	iface, err := net.InterfaceByName(name)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("интерфейс %s: %w", name, err)
 	}
 	addresses, err := iface.Addrs()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("адреса %s: %w", name, err)
 	}
 	var result []string
 	for _, a := range addresses {
@@ -217,7 +218,7 @@ func ipv4InterfaceAddresses(name string) []string {
 			result = append(result, a.String())
 		}
 	}
-	return result
+	return result, nil
 }
 
 // A persistent file matching the candidate is the point of commit. A
@@ -371,8 +372,11 @@ func (b netplanBackend) startLocked(p InterfacePlan, plan []byte, requester stri
 	var zero netplanChangeView
 	plan = append([]byte(netplanOwnedHeader), plan...)
 	j := netplanChange{Interface: p.Interface, Phase: "prepared", Requester: requester,
-		Plan: plan, OldIPv4: ipv4InterfaceAddresses(p.Interface), Expected: p.Address, NeedsRouter: p.Role == "wan"}
+		Plan: plan, Expected: p.Address, NeedsRouter: p.Role == "wan"}
 	var err error
+	if j.OldIPv4, err = b.addresses(p.Interface); err != nil {
+		return zero, err
+	}
 	if j.Boot, err = gatewayBootID(); err != nil {
 		return zero, err
 	}
@@ -420,7 +424,11 @@ func (b netplanBackend) startLocked(p InterfacePlan, plan []byte, requester stri
 		j.Reason = "ошибка применения"
 		return zero, errors.Join(err, b.recover(j, j.Boot))
 	}
-	j.Phase, j.NewIPv4 = "trial", ipv4InterfaceAddresses(p.Interface)
+	j.Phase = "trial"
+	if j.NewIPv4, err = b.addresses(p.Interface); err != nil {
+		j.Reason = "ошибка чтения IPv4 после применения"
+		return zero, errors.Join(err, b.recover(j, j.Boot))
+	}
 	if err = persistNetplanChange(j); err != nil {
 		return zero, err
 	}
@@ -466,7 +474,9 @@ func (b netplanBackend) confirmLocked(j netplanChange) error {
 	if err != nil || digest != j.Source {
 		return errors.Join(err, errors.New("исходная конфигурация Netplan изменилась"))
 	}
-	j.NewIPv4 = ipv4InterfaceAddresses(j.Interface)
+	if j.NewIPv4, err = b.addresses(j.Interface); err != nil {
+		return err
+	}
 	if len(j.NewIPv4) == 0 || j.Expected != "" && !containsAddress(j.NewIPv4, j.Expected) {
 		return errors.New("интерфейс ещё не получил ожидаемый IPv4-адрес")
 	}

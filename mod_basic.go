@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"vpnguard/internal/work"
 )
 
 var wanCache struct {
@@ -15,32 +16,43 @@ var wanCache struct {
 	until time.Time
 }
 
+var wanRefresh work.Flight[string]
+
 func wanIface() string {
 	if w := cfg("net.wan", ""); w != "" {
 		return w
 	}
-	wanCache.Lock()
-	defer wanCache.Unlock()
-	if time.Now().Before(wanCache.until) {
-		return wanCache.iface
-	}
-	old := wanCache.iface
-	wanCache.iface = ""
-	out, code := run("ip", "route", "get", "1.1.1.1")
-	if code == 0 {
-		f := strings.Fields(out)
-		for i := 0; i+1 < len(f); i++ {
-			if f[i] == "dev" {
-				wanCache.iface = f[i+1]
-				break
+	return wanRefresh.Do(func() string {
+		wanCache.Lock()
+		old := wanCache.iface
+		fresh := time.Now().Before(wanCache.until)
+		wanCache.Unlock()
+		if fresh {
+			return old
+		}
+		iface := ""
+		out, code := S.Run(2*time.Second, "", "ip", "route", "get", "1.1.1.1")
+		if code == 0 {
+			f := strings.Fields(out)
+			for i := 0; i+1 < len(f); i++ {
+				if f[i] == "dev" {
+					iface = f[i+1]
+					break
+				}
 			}
 		}
-	}
-	wanCache.until = time.Now().Add(10 * time.Second)
-	if old != "" && old != wanCache.iface {
-		Emit("routes.changed", "wan")
-	}
-	return wanCache.iface
+		wanCache.Lock()
+		wanCache.iface = iface
+		wanCache.until = time.Now().Add(10 * time.Second)
+		if code != 0 {
+			wanCache.until = time.Now().Add(time.Second)
+		}
+		wanCache.Unlock()
+		if old != "" && old != iface {
+			Emit("routes.changed", "wan")
+		}
+		return iface
+	})
 }
 
 type inet struct {

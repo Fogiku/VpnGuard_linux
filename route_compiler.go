@@ -145,3 +145,39 @@ func emitSourcePolicies(model Routes, zones []IngressZone, clients []WgClient, l
 		}
 	}
 }
+
+// Use the same observation for classification, pinned-flow guards and
+// table installation, even if resolving a rule's domain takes time.
+type compiledEgress struct {
+	resource routeResource
+	config   *Exit
+	up       bool
+}
+
+func snapshotRouteExits(model Routes, byOwner map[string]routeResource, expected map[uint32]string) ([]compiledEgress, egressSnapshot, map[string]string) {
+	var exits []compiledEgress
+	available := make(egressSnapshot)
+	interfaces := make(map[string]string)
+	for _, m := range egressProviders() {
+		r, assigned := byOwner[m.ID()]
+		if !assigned {
+			continue
+		}
+		e := m.Exit()
+		ex := compiledEgress{resource: r}
+		if e != nil {
+			config := *e
+			ex.config = &config
+			ex.up = m.Ready() && !model.Policy[r.Owner].Disabled
+			if ex.up && r.Table != "" && config.Iface != "" {
+				expected[r.Mark] = config.Iface
+			}
+			if !config.TCPOnly || model.Global.strictGeo() {
+				interfaces[r.Owner] = config.Iface
+			}
+			available[r.Owner] = egressStatus{name: m.Name(), up: ex.up}
+		}
+		exits = append(exits, ex)
+	}
+	return exits, available, interfaces
+}

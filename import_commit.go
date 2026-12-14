@@ -18,7 +18,10 @@ func readImportBackup(name string) ([]byte, error) {
 
 // The import CLI holds the agent's data-directory lease. The other locks
 // coordinate with route transactions and the release installer.
-func (m *wgServer) commitWindowsImport(next wgData, settings map[string]string, writeConf bool) (err error) {
+func (m *wgServer) commitWindowsImport(next wgData, settings map[string]string, writeConf bool) error {
+	return m.importWithIO(next, settings, writeConf, wgDisk())
+}
+func (m *wgServer) importWithIO(next wgData, settings map[string]string, writeConf bool, io wgCommitIO) (err error) {
 	if err = next.validate(); err != nil {
 		return err
 	}
@@ -100,14 +103,16 @@ func (m *wgServer) commitWindowsImport(next wgData, settings map[string]string, 
 		}
 		err = errors.Join(err, clearWGJournal())
 	}()
-	if err = saveJSON("config.json", nextConfig); err != nil {
+	err = io.save("config.json", nextConfig)
+	wrote.settings = publishedWGFile(err)
+	if err != nil {
 		return fmt.Errorf("сохранение config.json: %w", err)
 	}
-	wrote.settings = true
-	if err = saveJSON("wg.json", next); err != nil {
+	err = io.save("wg.json", next)
+	wrote.state = publishedWGFile(err)
+	if err != nil {
 		return fmt.Errorf("сохранение wg.json: %w", err)
 	}
-	wrote.state = true
 	if writeConf {
 		mtu, ok := nextConfig["wg.mtu"]
 		if !ok {
@@ -121,21 +126,14 @@ func (m *wgServer) commitWindowsImport(next wgData, settings map[string]string, 
 	if err = syncRouteDirectory(); err != nil {
 		return err
 	}
-	if err = os.Remove(filepath.Join(DataDir, wgPendingFile)); err != nil {
+	if err = io.finish(&committed); !committed {
 		return err
 	}
-	// Once the marker is unlinked, both files are already durable. A sync
-	// failure here can leave the marker after reboot, but cannot leave a
-	// partial generation. Do not start an unjournaled rollback.
-	committed = true
 	cfgMu.Lock()
 	cfgMap = nextConfig
 	cfgMu.Unlock()
 	m.mu.Lock()
 	m.d = next
 	m.mu.Unlock()
-	if err = syncRouteDirectory(); err != nil {
-		return fmt.Errorf("файлы импорта записаны, подтверждение журнала не сохранено: %w", err)
-	}
-	return nil
+	return err
 }

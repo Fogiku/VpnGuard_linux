@@ -3,13 +3,13 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"golang.org/x/net/dns/dnsmessage"
 	"io"
 	"net"
 	"os"
 	"strings"
 	"testing"
 	"time"
-	"vpnguard/internal/dnsmessage"
 )
 
 func dnsTestA(name, ip string, ttl uint32) dnsmessage.Resource {

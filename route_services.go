@@ -139,12 +139,12 @@ func (model Routes) condition(r Rule) string {
 	return matchText(r)
 }
 
-func (model Routes) activeServices() map[string]routeService {
-	active := map[string]routeService{}
+func (model Routes) activeServiceIDs() map[string]struct{} {
+	active := make(map[string]struct{}, min(len(model.Services), 64))
 	add := func(rules []Rule) {
 		for _, r := range rules {
 			if id, ok := serviceID(r); ok && !r.Disabled {
-				active[id] = model.Services[id]
+				active[id] = struct{}{}
 			}
 		}
 	}
@@ -153,6 +153,15 @@ func (model Routes) activeServices() map[string]routeService {
 	}
 	for _, rules := range model.Overrides {
 		add(rules)
+	}
+	return active
+}
+
+func (model Routes) activeServices() map[string]routeService {
+	ids := model.activeServiceIDs()
+	active := make(map[string]routeService, len(ids))
+	for id := range ids {
+		active[id] = model.Services[id]
 	}
 	return active
 }
@@ -181,7 +190,8 @@ func (d serviceDomains) matches(host string) bool {
 
 func (e *dnsEngine) watchServices(model Routes) {
 	names := serviceDomains{}
-	for _, s := range model.activeServices() {
+	for id := range model.activeServiceIDs() {
+		s := model.Services[id]
 		for _, d := range s.Domains {
 			names[d] = true
 		}

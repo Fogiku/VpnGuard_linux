@@ -66,8 +66,15 @@ func forecastExit(id string, policy ExitPolicy, available egressSnapshot) map[st
 	return map[string]string{"current": choose(false, false), "primaryDown": choose(true, false), "bothDown": choose(true, true)}
 }
 
-func buildPageState(page string, flowOffset int, flowClient string) map[string]any {
-	window := currentTraffic()
+type panelModules struct {
+	mods, exits []map[string]any
+	available   egressSnapshot
+	interfaces  map[string]string
+	level       int
+	problems    []string
+}
+
+func collectPanelModules(page string, flowOffset int, flowClient string, window *trafficWindow) panelModules {
 	var mods, exits []map[string]any
 	available := make(egressSnapshot)
 	interfaces := make(map[string]string)
@@ -168,6 +175,13 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			addExit(p.ID(), p.Name(), "#68a8d6", st, *exit, egressDescriptor(p))
 		}
 	}
+	return panelModules{mods: mods, exits: exits, available: available, interfaces: interfaces, level: level, problems: problems}
+}
+
+func buildPageState(page string, flowOffset int, flowClient string) map[string]any {
+	window := currentTraffic()
+	panel := collectPanelModules(page, flowOffset, flowClient, window)
+	available, interfaces, exits := panel.available, panel.interfaces, panel.exits
 	pinFlows := cfgBool("net.pinFlows", false)
 	var samples, previousSamples []qualityResult
 	if (page == "routes" || page == "global" || page == "adaptive" || pinFlows) && cfgBool("net.qualityEnabled", true) {
@@ -311,9 +325,9 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 	for _, k := range []string{"yt", "bank", "tg", "games"} {
 		pres = append(pres, map[string]string{"id": k, "title": presets[k][0], "match": matchText(Rule{Preset: k})})
 	}
-	title := []string{"Всё работает", "Есть предупреждения", "Сбой"}[level]
-	out := map[string]any{"version": Version, "sim": Sim, "routingReady": !routesStarting.Load(), "time": time.Now().Format("15:04:05"), "modules": mods,
-		"hero":          map[string]any{"level": level, "title": title, "text": strings.Join(problems, " · ")},
+	title := []string{"Всё работает", "Есть предупреждения", "Сбой"}[panel.level]
+	out := map[string]any{"version": Version, "sim": Sim, "routingReady": !routesStarting.Load(), "time": time.Now().Format("15:04:05"), "modules": panel.mods,
+		"hero":          map[string]any{"level": panel.level, "title": title, "text": strings.Join(panel.problems, " · ")},
 		"webSSHEnabled": webSSHEnabled(),
 		"routes":        map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "flowChanges": info.Flows, "unresolvedDNS": appliedDNS.Load(), "kernelPolicy": observedRules.Load(), "canRollback": info.CanRollback, "undoReason": info.UndoReason, "pending": pendingRouteView(), "events": routeHistory()},
 		"decisions":     snapshotLog(&decRing)}

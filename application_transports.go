@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"golang.org/x/net/dns/dnsmessage"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
-	"vpnguard/internal/dnsmessage"
 	httpprobe "vpnguard/internal/probe"
 
 	"github.com/quic-go/quic-go"

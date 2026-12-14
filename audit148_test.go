@@ -2,13 +2,13 @@ package main
 
 import (
 	"context"
+	"golang.org/x/net/dns/dnsmessage"
 	"net"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-	"vpnguard/internal/dnsmessage"
 )
 
 func TestPanelRejectsMalformedRequestsBeforeAction(t *testing.T) {

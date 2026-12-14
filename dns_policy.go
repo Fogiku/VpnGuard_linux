@@ -216,7 +216,8 @@ func snapshotServices(m Routes, zones []IngressZone, peers []WgClient) serviceSn
 	}
 	index := map[string][]string{}
 	includeExact := false
-	for id, svc := range m.activeServices() {
+	for id := range m.activeServiceIDs() {
+		svc := m.Services[id]
 		for _, d := range svc.Domains {
 			includeExact = includeExact || strings.HasPrefix(d, "full:")
 			ids := index[d]

@@ -5,13 +5,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"golang.org/x/net/dns/dnsmessage"
 	"io"
 	"net"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-	"vpnguard/internal/dnsmessage"
 )
 
 type dnsModule struct {

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"golang.org/x/net/dns/dnsmessage"
 	"io"
 	"maps"
 	"net"
@@ -12,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"vpnguard/internal/dnsmessage"
 	"vpnguard/internal/work"
 )
 

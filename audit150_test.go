@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"golang.org/x/net/dns/dnsmessage"
 	"net"
 	"os"
 	"path/filepath"
@@ -10,7 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"vpnguard/internal/dnsmessage"
 )
 
 func TestAuditKernelSelectorsAndObservation(t *testing.T) {

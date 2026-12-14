@@ -2,11 +2,11 @@ package main
 
 import (
 	"fmt"
+	"golang.org/x/net/dns/dnsmessage"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"vpnguard/internal/dnsmessage"
 )
 
 const dnsPeerLimit, dnsPeerNames = 64, 4

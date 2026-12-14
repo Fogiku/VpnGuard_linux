@@ -11,9 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -88,6 +90,7 @@ type meduza struct {
 	lg               mdzLogin
 	pmu              sync.Mutex
 	pingRun          sync.Mutex
+	pingGeneration   uint64             // protected by pmu
 	pings            map[string]mdzPing // по id VPN
 	pingAt           time.Time
 	ver              string
@@ -271,6 +274,10 @@ func (m *meduza) catalog(force bool) {
 	if c1 == 0 {
 		services := pickList(sv, "services")
 		m.pmu.Lock()
+		if !slices.Equal(m.services, services) {
+			m.pingGeneration++
+			m.pingAt = time.Time{}
+		}
 		m.services = services
 		for _, service := range m.services {
 			p := m.pings[service.ID]
@@ -291,7 +298,7 @@ func (m *meduza) catalog(force bool) {
 	m.catErr = strings.Join(errs, "; ")
 	m.readDevices()
 	Log("INFO", "MeduzaVPN: список VPN — %d, протоколов — %d%s", len(m.services), len(m.protos), map[bool]string{true: " (" + m.catErr + ")", false: ""}[m.catErr != ""])
-	m.startPings(false)
+	m.startPings("")
 }
 func firstLine(s string) string {
 	s = strings.TrimSpace(s)
@@ -388,28 +395,50 @@ func measure(hostport string) (float64, string) {
 	return -1, ""
 }
 
-// Reserve the run before returning so a busy request cannot start later.
-func (m *meduza) startPings(rediscover bool) {
-	if !m.pingRun.TryLock() {
-		return
-	}
-	workers.Go(func() {
-		defer m.pingRun.Unlock()
-		m.pingAll(rediscover)
-	})
+// The controller holds tk. Invalidate probes even when a manual change
+// resets an already empty override, since the configured protocol may differ.
+func (m *meduza) setOverride(protocol string) {
+	m.override = protocol
+	m.pmu.Lock()
+	m.pingGeneration++
+	m.pingAt = time.Time{}
+	m.pmu.Unlock()
 }
 
-// pingAll — пинг до сервера каждого VPN. Адрес берётся из списка VPN, из status (подключённый VPN)
-// или из профиля подключения (meduzavpn profile); найденный адрес запоминается, профиль повторно не запрашивается.
-func (m *meduza) pingAll(rediscover bool) {
+// Capture controller-owned values before spawning the worker. The catalog
+// slices are immutable once published. Never hold tk during the probes.
+func (m *meduza) startPings(selected string) error {
+	if !m.pingRun.TryLock() {
+		return errors.New("проверка задержки уже выполняется")
+	}
+	protocol := m.proto()
 	m.pmu.Lock()
-	services := m.services
+	services, generation := m.services, m.pingGeneration
+	m.pmu.Unlock()
+	if selected != "" {
+		i := slices.IndexFunc(services, func(item mdzItem) bool { return item.ID == selected })
+		if i < 0 {
+			m.pingRun.Unlock()
+			return errors.New("сервис больше не входит в список VPN")
+		}
+		services = services[i : i+1]
+	}
+	workers.Go(func() { defer m.pingRun.Unlock(); m.pingAll(services, protocol, selected, generation) })
+	return nil
+}
+
+func (m *meduza) pingAll(services []mdzItem, protocol, selected string, generation uint64) {
+	m.pmu.Lock()
 	loaded := len(m.pings) > 0
 	m.pmu.Unlock()
 	if !loaded {
 		saved := map[string]mdzPing{}
 		if loadJSON("meduza-ping.json", &saved) {
 			m.pmu.Lock()
+			if generation != m.pingGeneration {
+				m.pmu.Unlock()
+				return
+			}
 			for k, v := range saved {
 				if _, ok := m.pings[k]; !ok {
 					m.pings[k] = v
@@ -422,13 +451,18 @@ func (m *meduza) pingAll(rediscover bool) {
 	defer m.busy("")
 	for _, s := range services {
 		m.pmu.Lock()
-		p := m.pings[s.ID]
+		if generation != m.pingGeneration || workers.Context().Err() != nil {
+			m.pmu.Unlock()
+			return
+		}
+		before := m.pings[s.ID]
+		p := before
 		m.pmu.Unlock()
 		if s.Host != "" {
 			p.Host = s.Host
 		}
-		if p.Host == "" || rediscover {
-			out, code := m.cli("profile", "--service", s.ID, "--protocol", m.proto())
+		if p.Host == "" || selected != "" {
+			out, code := m.cli("profile", "--service", s.ID, "--protocol", protocol)
 			if h := profileHost(out); code == 0 && h != "" {
 				p.Host = h
 			}
@@ -441,15 +475,24 @@ func (m *meduza) pingAll(rediscover bool) {
 		p.At = time.Now().Format("15:04")
 		m.pmu.Lock()
 		// Do not overwrite a refreshed location with an old in-flight probe.
-		if current := m.pings[s.ID]; current.Host == "" || current.Host == p.Host {
+		if generation == m.pingGeneration && m.pings[s.ID] == before {
 			m.pings[s.ID] = p
 		}
 		m.pmu.Unlock()
 	}
 	m.pmu.Lock()
-	m.pingAt = time.Now()
-	saveJSON("meduza-ping.json", m.pings)
+	if generation != m.pingGeneration {
+		m.pmu.Unlock()
+		return
+	}
+	if selected == "" {
+		m.pingAt = time.Now()
+	}
+	snapshot := maps.Clone(m.pings)
 	m.pmu.Unlock()
+	if err := saveJSON("meduza-ping.json", snapshot); err != nil && allow("meduza.ping.write", 1, time.Minute) {
+		Log("WARN", "MeduzaVPN: не удалось сохранить пинг: %v", err)
+	}
 }
 func (m *meduza) pingText(id string) string {
 	m.pmu.Lock()
@@ -687,7 +730,7 @@ func (m *meduza) Tick() {
 	lastPing := m.pingAt
 	m.pmu.Unlock()
 	if time.Since(lastPing) > time.Duration(cfgInt("meduza.pingEveryMin", 30))*time.Minute && len(m.services) > 0 {
-		m.startPings(false)
+		m.startPings("")
 	}
 	if !m.conn {
 		if !inetUp() {
@@ -749,7 +792,8 @@ func (m *meduza) ladder() {
 		}
 	default:
 		if m.restart("переподключения не помогли") {
-			m.override, m.fails = "", need-1
+			m.setOverride("")
+			m.fails = need - 1
 		}
 	}
 }
@@ -803,10 +847,11 @@ func (m *meduza) fallback() bool {
 		if c && m.ok() {
 			m.busy("")
 			if p == chosen {
-				m.override = ""
+				m.setOverride("")
 				Decide("INFO", "MeduzaVPN: снова работает выбранный протокол %s", p)
 			} else {
-				m.override, m.ovAt = p, time.Now()
+				m.setOverride(p)
+				m.ovAt = time.Now()
 				Decide("WARN", "MeduzaVPN: %s не пропускает трафик → найден рабочий протокол %s (временно, выбранный в настройках не меняется)", chosen, p)
 			}
 			m.fails = 0
@@ -835,7 +880,7 @@ func (m *meduza) returnProto() {
 	want := cfg("meduza.protocol", "ultra")
 	if m.connect(want) && m.ok() {
 		Decide("INFO", "MeduzaVPN: выбранный протокол %s снова работает → возвращён", want)
-		m.override = ""
+		m.setOverride("")
 	} else {
 		Decide("INFO", "MeduzaVPN: %s по-прежнему не работает → остаюсь на %s", want, m.override)
 		m.connect(m.override)
@@ -1123,7 +1168,7 @@ func (m *meduza) setLocked(k, v string) error {
 		return err
 	}
 	if (k == "meduza.protocol" || k == "meduza.serviceId") && cfgBool("meduza.enabled", true) {
-		m.override = ""
+		m.setOverride("")
 		workers.Go(func() {
 			m.tk.Lock()
 			if cfgBool("meduza.enabled", true) {
@@ -1224,7 +1269,9 @@ func (m *meduza) Do(id string, a map[string]string) (string, error) {
 		}
 		return fmt.Sprintf("VPN: %d, протоколов: %d. Пинг измеряется", len(m.services), len(m.protos)), nil
 	case "ping":
-		m.startPings(a["row"] != "")
+		if err := m.startPings(a["row"]); err != nil {
+			return "", err
+		}
 		return "Пинг измеряется, результаты появятся в списке VPN", nil
 	case "journal":
 		out, _ := run("journalctl", "-u", "meduzavpnd", "-n", "60", "--no-pager")
