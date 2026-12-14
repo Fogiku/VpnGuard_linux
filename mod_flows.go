@@ -43,13 +43,15 @@ type flowModule struct {
 	installMu       sync.Mutex
 	installStatus   string
 	base
-	profileArgs string
-	unanswered  map[dpiRowKey]bool
-	rows        []flowRow
-	at          time.Time
-	truncated   bool
-	dpi         *Table
-	events      *flowEventSession
+	profileArgs  string
+	unanswered   map[dpiRowKey]bool
+	rows         []flowRow
+	at           time.Time
+	truncated    bool
+	scanLimited  bool
+	lastComplete time.Time
+	dpi          *Table
+	events       *flowEventSession
 }
 
 var flowsMod = &flowModule{}
@@ -186,6 +188,10 @@ func (m *flowModule) Tick() {
 		result.Zapret = zapretObservation(view.Rows, m.unanswered)
 	}
 	m.rows, m.at, m.truncated = view.Rows, at, view.Truncated
+	m.scanLimited = view.ScanLimited
+	if !at.IsZero() && !view.Truncated {
+		m.lastComplete = at
+	}
 	m.bindings, m.dpi = bindings, dpi
 	m.sampleInterface = result.Interface
 	if dpi == nil {
@@ -223,14 +229,7 @@ func (m *flowModule) Tick() {
 	// Binding a live nDPI observation requires the event reader to drain past the snapshot.
 	dpiRoutesConfigured := configuredDPIRules()
 	if len(bindings) > 0 && (dpiRoutesConfigured && dpiRoutingEnabled() || stableProfile && len(m.unanswered) > 0) {
-		deadline := time.Now().Add(1500 * time.Millisecond)
-		for time.Now().Before(deadline) {
-			boundary, err := m.events.dpiBoundary()
-			if err != nil || !boundary.At.Before(at) {
-				break
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
+		m.events.waitBoundary(workers.Context(), at, "")
 	}
 	if dpiRoutesConfigured {
 		m.publishDPIRouteHints()
@@ -287,8 +286,23 @@ func flowPinLabel(mark uint32, resources []routeResource) string {
 func (m *flowModule) Tables() []Table { return m.pageTables(0, 0, "") }
 
 func (m *flowModule) pageTables(offset, limit int, client string) []Table {
+	return m.pageSnapshot().renderPage(offset, limit, client)
+}
+
+func (m *flowModule) pageSnapshot() *flowModule {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	// Tick replaces these immutable generations wholesale. History is appended in place.
+	view := &flowModule{
+		rows: m.rows, bindings: m.bindings, at: m.at, truncated: m.truncated, events: m.events,
+		sampleInterface: m.sampleInterface, resources: m.resources, unanswered: m.unanswered,
+		scanLimited: m.scanLimited, lastComplete: m.lastComplete, dpi: m.dpi, installStatus: m.installStatus,
+		dpiHistory: append([]dpiSampleResult(nil), m.dpiHistory...),
+	}
+	m.mu.Unlock()
+	return view
+}
+
+func (m *flowModule) renderPage(offset, limit int, client string) []Table {
 	sockets := recentSocketSnapshot(time.Now(), m.at)
 	labels := m.snapshotLabels()
 	hints := flowDNSHints(routingDNS, time.Now())
@@ -363,6 +377,15 @@ func (m *flowModule) pageTables(offset, limit int, client string) []Table {
 		note += fmt.Sprintf(" Снимок %s. Потоков TCP/UDP в снимке %d из %d возможных.", m.at.Format(time.RFC3339), len(m.rows), maxFlowRows)
 		if m.truncated {
 			note += " Снимок неполный."
+			if m.scanLimited {
+				note += " Достигнут предел просмотра conntrack."
+			} else {
+				note += " Превышен лимит потоков."
+			}
+			note += " Маршрутизация по подсказкам nDPI приостановлена."
+			if !m.lastComplete.IsZero() {
+				note += " Последний полный снимок " + m.lastComplete.Format(time.RFC3339) + "."
+			}
 		}
 	}
 	if m.events != nil {

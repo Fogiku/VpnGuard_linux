@@ -17,13 +17,18 @@ import (
 )
 
 type awg struct {
+	transport atomic.Pointer[string]
 	base
-	fails         int
-	lastHandshake atomic.Int64
-	transferIface string
-	transferAt    time.Time
-	peerBytes     map[string][2]uint64
-	view          string
+	fails           int
+	recoveryAfter   time.Time
+	recoveryProfile string
+	restarted       bool
+	recoveryError   string
+	lastHandshake   atomic.Int64
+	transferIface   string
+	transferAt      time.Time
+	peerBytes       map[string][2]uint64
+	view            string
 }
 
 func init()                  { Register(&awg{}) }
@@ -96,6 +101,12 @@ func (m *awg) updateTransfer(name, output string, at time.Time) {
 	m.transferIface, m.transferAt, m.peerBytes = name, at, next
 }
 
+func (m *awg) RecoveryStrategyIdentity() string {
+	if id := m.transport.Load(); id != nil {
+		return *id
+	}
+	return ""
+}
 func (m *awg) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
@@ -123,11 +134,21 @@ func (m *awg) Tick() {
 		m.setSt(2, false, "Запрещённые команды AmneziaWG", err.Error())
 		return
 	}
+	identity := draftHash(n + "|" + conf)
+	m.transport.Store(&identity)
+	if m.recoveryProfile != n {
+		m.resetRecovery(n)
+	}
 	if !active(m.unit()) {
-		if allow("awg.start", 5, 30*time.Minute) {
-			_ = awgServiceAction("start", m.unit())
-			Decide("WARN", "AmneziaWG: туннель %s не запущен → запуск", n)
+		if time.Now().Before(m.recoveryAfter) || !allow("awg.start", 5, 30*time.Minute) {
+			m.setSt(2, false, "Ожидание запуска", m.recoveryError)
+			return
 		}
+		if err := m.recoveryAction(n, func() error { return awgServiceAction("start", m.unit()) }); err != nil {
+			m.recoveryFailed(err)
+			return
+		}
+		Decide("WARN", "AmneziaWG: запущен туннель %s", n)
 	}
 	var stamp int64
 	now := time.Now().Unix()
@@ -143,70 +164,163 @@ func (m *awg) Tick() {
 	}
 	m.updateTransfer(n, transfer, time.Now())
 	kv := [][2]string{{"Конфигурация", n}, {"Рукопожатие", hs}, {"Служба", m.unit()}}
-	if m.ok() {
+	if awgProbe(n) {
 		if m.fails > 0 {
 			Decide("INFO", "AmneziaWG: трафик снова проходит (%s)", n)
 		}
-		m.fails = 0
+		m.resetRecovery(n)
 		m.setSt(0, true, "Подключено", "", kv...)
 		return
 	}
+	// A single unavailable endpoint or healthy transport must not trigger a restart.
+	if recent || m.Metrics()["rx"] > 0 {
+		m.resetRecovery(n)
+		m.setSt(1, true, "Деградация проверки", "Обе HTTPS-цели недоступны, но есть свежее рукопожатие или входящий трафик. Туннель сохранён.", kv...)
+		return
+	}
+	if !mod("inet").Status().Up || workers.Context().Err() != nil {
+		m.fails = 0
+		m.setSt(2, false, "Проверка отложена", "Нет подтверждённого доступа в интернет", kv...)
+		return
+	}
 	m.fails++
-	why := "проверка через " + n + " не проходит"
-	if !recent {
-		why = "сервер не отвечает на рукопожатие: недоступен или блокируется провайдером"
+	need := max(1, cfgInt("awg.failChecks", 2))
+	why := fmt.Sprintf("Нет ответа двух HTTPS-целей и свежего рукопожатия, проверок подряд %d из %d", m.fails, need)
+	if m.recoveryError != "" {
+		why += " · " + m.recoveryError
 	}
 	m.setSt(2, false, "Нет трафика", why, kv...)
-	need := cfgInt("awg.failChecks", 2)
-	if m.fails == need && allow("awg.restart", 5, 30*time.Minute) {
-		Decide("WARN", "AmneziaWG: трафик не проходит %d проверки подряд → перезапуск туннеля %s", m.fails, n)
-		_ = awgServiceAction("restart", m.unit())
-	} else if m.fails == need+1 && cfgBool("awg.autoSwitch", true) {
-		selected, err := tryAWGFallback(n, m.configs(), func(action, name string) bool {
-			return awgServiceAction(action, "awg-quick@"+name) == nil
-		}, func(name string) bool { return probe(name, cfg("vpn.probeUrl", "https://1.1.1.1")) })
+	if m.fails < need || time.Now().Before(m.recoveryAfter) {
+		return
+	}
+	restart, fallback := cfgBool("awg.autoRestart", true), cfgBool("awg.autoSwitch", true)
+	if !restart && !fallback {
+		return
+	}
+	if !allow("awg.recovery", 5, 30*time.Minute) {
+		m.setSt(2, false, "Достигнут лимит восстановления", why, kv...)
+		return
+	}
+	m.recoveryAfter = time.Now().Add(time.Minute)
+	m.fails = 0
+	if restart && (!m.restarted || !fallback) {
+		err := m.recoveryAction(n, func() error {
+			m.restarted = true
+			return awgServiceAction("restart", m.unit())
+		})
 		if err != nil {
-			Decide("ERROR", "AmneziaWG: %s", err)
+			m.recoveryFailed(err)
 			return
 		}
-		if selected != "" {
-			if err := persistAWGSelection(n, selected, true); err != nil {
-				Decide("ERROR", "AmneziaWG: %s", err)
-				return
-			}
-			Decide("WARN", "AmneziaWG: %s не отвечает → переключено на конфигурацию %s", n, selected)
-			m.fails = 0
-			Emit("routes.changed", "awg")
-		}
+		m.recoveryError = ""
+		Decide("WARN", "AmneziaWG: подтверждена потеря связи, перезапущен %s", n)
+		m.setSt(1, false, "Проверка после перезапуска", n, kv...)
+		return
 	}
+	m.restarted = false
+	if err := m.tryFallback(n); err != nil {
+		m.recoveryFailed(err)
+		return
+	}
+	m.resetRecovery(m.name())
+	m.updateTransfer("", "", time.Time{})
+	m.lastHandshake.Store(0)
+	m.setSt(0, true, "Подключено", "Резерв проверен", [2]string{"Конфигурация", m.name()})
+	Decide("WARN", "AmneziaWG: после проверки резерва выбран %s вместо %s", m.name(), n)
+	Emit("routes.changed", "awg")
 }
 
-func tryAWGFallback(current string, configs []string, service func(string, string) bool, check func(string) bool) (string, error) {
-	stopped := false
-	for _, candidate := range configs {
-		if candidate == current {
+func awgProbe(name string) bool {
+	primary := cfg("vpn.probeUrl", "https://1.1.1.1")
+	secondary := "https://77.88.8.8"
+	if strings.TrimRight(primary, "/") == secondary {
+		secondary = "https://1.1.1.1"
+	}
+	return probe(name, primary) || probe(name, secondary)
+}
+func (m *awg) resetRecovery(n string) {
+	m.fails, m.restarted, m.recoveryProfile, m.recoveryAfter, m.recoveryError = 0, false, n, time.Time{}, ""
+}
+func (m *awg) recoveryFailed(err error) {
+	m.recoveryAfter = time.Now().Add(time.Minute)
+	m.recoveryError = err.Error()
+	m.setSt(2, false, "Ошибка восстановления", m.recoveryError)
+	Decide("ERROR", "AmneziaWG: %v", err)
+}
+
+// Module lifecycle takes applyMu before tk. Never wait for applyMu with tk held.
+// Probes run outside the network lease. Revalidate at each mutation.
+func (m *awg) recoveryAction(previous string, change func() error) error {
+	if !applyMu.TryLock() {
+		return errors.New("применяются сетевые изменения")
+	}
+	defer applyMu.Unlock()
+	release, err := beginNetworkChange()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if workers.Context().Err() != nil || !cfgBool("awg.enabled", true) || previous != m.name() {
+		return errors.New("выбор туннеля изменился")
+	}
+	return change()
+}
+
+// Only an inactive Table=off profile can be staged alongside the current tunnel.
+func (m *awg) tryFallback(previous string) error {
+	var failures error
+	for _, candidate := range m.configs() {
+		if candidate == previous || !reAwgName.MatchString(candidate) {
 			continue
 		}
-		if !stopped {
-			if !service("stop", current) {
-				return "", fmt.Errorf("не удалось остановить %s", current)
+		unit := "awg-quick@" + candidate
+		path := filepath.Join(m.dir(), candidate+".conf")
+		conf, err := S.ReadFile(path)
+		_, found, off := awgconf.Table(strings.Split(conf, "\n"), false)
+		if err != nil || !found || !off || wireguard.RejectHooks(conf) != nil || active(unit) {
+			continue
+		}
+		if err := m.recoveryAction(previous, func() error {
+			latest, e := S.ReadFile(path)
+			if e != nil || latest != conf {
+				return errors.New("конфигурация резерва изменилась")
 			}
-			stopped = true
+			if active(unit) {
+				return errors.New("резерв уже запущен")
+			}
+			return awgServiceAction("start", unit)
+		}); err != nil {
+			failures = errors.Join(failures, err)
+			continue
 		}
-		if service("start", candidate) && check(candidate) {
-			return candidate, nil
+		if !awgProbe(candidate) {
+			if err := awgServiceAction("stop", unit); err != nil {
+				return err
+			}
+			failures = errors.Join(failures, fmt.Errorf("резерв %s не прошёл проверку", candidate))
+			continue
 		}
-		if !service("stop", candidate) {
-			return "", fmt.Errorf("не удалось остановить резервный туннель %s", candidate)
+		committed := false
+		err = m.recoveryAction(previous, func() error {
+			latest, e := S.ReadFile(path)
+			if e != nil || latest != conf || !active(unit) || !cfgBool("awg.autoSwitch", true) {
+				return errors.New("состояние резерва изменилось")
+			}
+			if err := awgServiceAction("stop", "awg-quick@"+previous); err != nil {
+				return err
+			}
+			committed = true // persistence now owns rollback of both units
+			return persistAWGSelection(previous, candidate, true)
+		})
+		if !committed {
+			err = errors.Join(err, awgServiceAction("stop", unit))
+		} else if err == nil {
+			identity := draftHash(candidate + "|" + conf)
+			m.transport.Store(&identity)
 		}
+		return err
 	}
-	if !stopped {
-		return "", nil
-	}
-	if !service("start", current) {
-		return "", fmt.Errorf("не удалось восстановить туннель %s", current)
-	}
-	return "", fmt.Errorf("резервные туннели не прошли проверку, запущена исходная конфигурация %s", current)
+	return errors.Join(errors.New("нет проверенного резерва, исходная конфигурация сохранена"), failures)
 }
 
 func (m *awg) Exit() *Exit { return &Exit{Iface: m.name(), Table: 102, Mark: 0x12} }
@@ -217,6 +331,7 @@ func (m *awg) Fields() []Field {
 	}
 	return []Field{fb("awg.enabled", "Модуль включён", "bool", "true", ""),
 		fb("awg.active", "Активная конфигурация", "select", "awg0", "", o...),
+		fb("awg.autoRestart", "Перезапускать при подтверждённом отказе", "bool", "true", "При свежем рукопожатии или росте входящего трафика туннель сохраняется."),
 		fb("awg.autoSwitch", "Переходить на другую конфигурацию при сбое", "bool", "true", ""),
 		fb("awg.failChecks", "Неудачных проверок до восстановления", "number", "2", "")}
 }
@@ -233,7 +348,7 @@ func (m *awg) disable() error {
 		}
 		return err
 	}
-	m.fails = 0
+	m.resetRecovery("")
 	m.updateTransfer("", "", time.Time{})
 	m.lastHandshake.Store(0)
 	m.setSt(-1, false, "Выключен", "модуль отключён в настройках")
@@ -256,6 +371,15 @@ func persistAWGSelection(previous, selected string, switched bool) error {
 func (m *awg) Set(k, v string) error {
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	if k == "awg.failChecks" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 100 {
+			return errors.New("нужно от 1 до 100 проверок")
+		}
+	}
+	if (k == "awg.autoRestart" || k == "awg.autoSwitch") && v != "true" && v != "false" {
+		return errors.New("нужно true или false")
+	}
 	if k == "awg.enabled" && v == "false" {
 		if !cfgBool(k, true) {
 			return nil

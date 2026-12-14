@@ -12,15 +12,16 @@ import (
 var lastFlowChange flowChangeReport
 
 type policyFlowRequest struct {
-	Order       map[string]int      `json:"order,omitempty"`
-	DNSMembers  map[string]string   `json:"dnsMembers,omitempty"`
-	Expected    map[uint32]string   `json:"expected,omitempty"`
-	Unresolved  map[string][]string `json:"unresolved,omitempty"`
-	Prospective string              `json:"prospective,omitempty"`
-	fence       [][6]string
-	Sources     map[string]string `json:"sources"`
-	Local       []string          `json:"local"`
-	Baseline    json.RawMessage   `json:"baseline,omitempty"`
+	PreservePins []uint32            `json:"preservePins,omitempty"`
+	Order        map[string]int      `json:"order,omitempty"`
+	DNSMembers   map[string]string   `json:"dnsMembers,omitempty"`
+	Expected     map[uint32]string   `json:"expected,omitempty"`
+	Unresolved   map[string][]string `json:"unresolved,omitempty"`
+	Prospective  string              `json:"prospective,omitempty"`
+	fence        [][6]string
+	Sources      map[string]string `json:"sources"`
+	Local        []string          `json:"local"`
+	Baseline     json.RawMessage   `json:"baseline,omitempty"`
 }
 
 type flowChangeReport struct {
@@ -115,6 +116,16 @@ func capturePlanFlows(plan compiledRoutes, previous Routes) (*policyFlowRequest,
 	request, err := policyFlowScope()
 	if err != nil || request == nil {
 		return nil, err
+	}
+	// Background evidence may change the best path for new connections.
+	// Never grant this exception to an operator edit, a revoked exit or rollback.
+	if activeRouteChange != nil && !activeRouteChange.AwaitAck && plan.nft != "" &&
+		cfgBool("net.pinFlows", false) && routeRevision(previous) == plan.inputs.revision {
+		for _, ex := range plan.inputs.exits {
+			if ex.up && ex.config != nil && !ex.config.Block && ex.resource.Mark <= 255 {
+				request.PreservePins = append(request.PreservePins, ex.resource.Mark)
+			}
+		}
 	}
 	if len(plan.missingDNS) > 0 {
 		zones, err := configuredIngress()

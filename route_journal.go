@@ -135,7 +135,7 @@ func ensureRouteJournal() (*routeChange, error) {
 	c.RoutesExisted = err == nil
 	c.Network = map[string]*string{}
 	settings := gatewayConfig.snapshot()
-	for _, key := range []string{"net.pinFlows", "net.localNetworks", ingressConfigKey} {
+	for _, key := range []string{"net.pinFlows", "net.localNetworks", ingressConfigKey, strictQueueKey} {
 		if value, ok := settings[key]; ok {
 			copy := value
 			c.Network[key] = &copy

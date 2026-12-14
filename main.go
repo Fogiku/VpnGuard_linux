@@ -353,6 +353,9 @@ func validateStartupNetwork() error {
 	if _, err := parseLocalNetworks(cfg("net.localNetworks", "")); err != nil {
 		return err
 	}
+	if value := cfg(strictQueueKey, "false"); value != "true" && value != "false" {
+		return errors.New("zapret.strictQueue: нужно true или false")
+	}
 	if pin := cfg("net.pinFlows", "false"); pin != "true" && pin != "false" {
 		return errors.New("net.pinFlows: нужно true или false")
 	}

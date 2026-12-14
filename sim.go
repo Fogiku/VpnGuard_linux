@@ -149,6 +149,28 @@ func (s *simSys) Run(_ time.Duration, stdin, name string, a ...string) (string, 
 	defer s.mu.Unlock()
 	args := simArgs(a)
 	arg, after := args.arg, args.after
+	if name == "unshare" || name == "ip" {
+		var job struct {
+			Compare       bool
+			Args, Targets []string
+		}
+		if stdin != "" && json.Unmarshal([]byte(stdin), &job) == nil && job.Compare {
+			profile := strings.Join(job.Args, " ")
+			ok := strings.Contains(profile, "multisplit")
+			if s.fault["zapret.dpi"] {
+				ok = strings.Contains(profile, "hostfakesplit")
+			}
+			result := isolatedResult{Measured: true, Passed: true}
+			for _, target := range job.Targets {
+				pass := !s.fault["inet"] && (ok || !reBlocked.MatchString(target) && target != "ytvideo" && target != "ytspeed")
+				result.Outcomes = append(result.Outcomes, pass)
+				result.Passed = result.Passed && pass
+				result.Rows = append(result.Rows, []string{target, fmt.Sprint(pass), "Имитация"})
+			}
+			raw, _ := json.Marshal(result)
+			return string(raw), 0
+		}
+	}
 	switch name {
 	case "systemctl":
 		return s.serviceCommand(args)

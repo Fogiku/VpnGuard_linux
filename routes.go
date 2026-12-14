@@ -412,6 +412,7 @@ func Compile() (script string, ipCmds [][]string) {
 }
 
 type compiledRoutes struct {
+	inputs              routeInputs
 	order               map[string]int
 	dnsConditions       map[string]string
 	dnsMembers          map[string]string
@@ -440,14 +441,20 @@ func routeAddressSet(tag string) string {
 	return "m_" + reID.ReplaceAllString(tag, "_")
 }
 
+const strictQueueKey = "zapret.strictQueue"
+
 func zapretCounterChain(match, incoming string) string {
+	bypass := " bypass"
+	if cfgBool(strictQueueKey, false) {
+		bypass = ""
+	}
 	return fmt.Sprintf(`  chain zapret {
     type filter hook postrouting priority mangle; policy accept;
 %[2]s    %[1]s counter comment "zapret.out"
-    %[1]s tcp dport { 80, 443 } ct direction original ct original packets 1-9 counter queue num 200 bypass comment "zapret.queue.tcp"
-    %[1]s udp dport 443 ct direction original ct original packets 1-9 counter queue num 200 bypass comment "zapret.queue.udp"
+    %[1]s tcp dport { 80, 443 } ct direction original ct original packets 1-9 counter queue num 200%[3]s comment "zapret.queue.tcp"
+    %[1]s udp dport 443 ct direction original ct original packets 1-9 counter queue num 200%[3]s comment "zapret.queue.udp"
   }
-`, match, incoming)
+`, match, incoming, bypass)
 }
 
 func compileRoutes(reg routeRegistry) compiledRoutes {
@@ -455,7 +462,11 @@ func compileRoutes(reg routeRegistry) compiledRoutes {
 	model := rt // Writers publish a replacement model under applyMu.
 	clients := wgMod.Clients()
 	rtMu.Unlock()
-	return compileRouteModel(reg, model, clients)
+	plan := compileRouteModel(reg, model, clients)
+	plan.inputs.revision = routeRevision(model)
+	plan.inputs.reg = reg
+	plan.inputs.owners = routeOwners(clients)
+	return plan
 }
 
 func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) compiledRoutes {
@@ -494,11 +505,14 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		})
 	}
 	exits, available, interfaces := snapshotRouteExits(model, byOwner, plan.expected)
+	plan.inputs.exits = exits
 	controller := newAdaptiveController(available, interfaces, pinFlows && (hasAdaptivePolicy(model.Policy) || model.Global.UsesMetrics()))
 	controller.global = model.Global
 	controller.geo = geoApproved(model.Global, controller.now)
 	controller.act = pinFlows
 	appNames, appCountries, appGeo := snapshotRouteGeo(model, byOwner, controller.now, lanPolicies)
+	plan.inputs.geo = controller.geo
+	plan.inputs.appGeo = appGeo
 	enabled := cfgBool("zapret.enabled", true)
 	table := routeTable{
 		reg:           reg,
@@ -634,24 +648,18 @@ func (table *routeTable) compileSources(plan *compiledRoutes, clients []WgClient
 	services := snapshotServices(table.model, table.zones, clients)
 	matches := make(map[string]ruleMatch)
 	dpiConditions := make(map[string][]dpiRouteMatch)
-	marks := make(map[string]int)
-	mark := func(id string) int {
-		if value, ok := marks[id]; ok {
-			return value
-		}
-		eff, _, _ := table.controller.choose(id, table.model.Policy[id])
-		value := int(table.byOwner[eff].Mark)
-		marks[id] = value
-		return value
-	}
+	decisions := newRouteDecisions(table.controller, udpController, table.byOwner, table.model.Policy)
 	emit := func(src string, r Rule, tag string) {
 		if r.Disabled {
 			return
 		}
 		key := safeRuleTag(tag)
 		plan.order[key] = len(plan.order)
-		exitMark := mark(r.Exit)
+		exitMark := decisions.mark(r.Exit, false)
 		markRule := func(value int) string {
+			if value == 0 {
+				value = int(table.byOwner["block"].Mark)
+			}
 			pin := ""
 			if table.pinFlows {
 				pin = fmt.Sprintf("ct mark set (ct mark & 0xff00ffff) | 0x%x ", value<<16)
@@ -696,8 +704,7 @@ func (table *routeTable) compileSources(plan *compiledRoutes, clients []WgClient
 			appController := table.controller
 			if target.policy.network() == "udp" {
 				appController = udpController
-				exit, _, _ := appController.choose(r.Exit, table.model.Policy[r.Exit])
-				mk = markRule(int(table.byOwner[exit].Mark))
+				mk = markRule(decisions.mark(r.Exit, true))
 			}
 			key := name + "/" + r.Exit
 			decisions, found := appDecisions[key]
@@ -725,8 +732,7 @@ func (table *routeTable) compileSources(plan *compiledRoutes, clients []WgClient
 			for _, condition := range conditions {
 				matchedMark := mk
 				if condition.protocol == "udp" {
-					eff, _, _ := udpController.choose(r.Exit, table.model.Policy[r.Exit])
-					matchedMark = markRule(int(table.byOwner[eff].Mark))
+					matchedMark = markRule(decisions.mark(r.Exit, true))
 				}
 				lines = append(lines, fmt.Sprintf("    %s ct state new %s %s", src, condition.expression, matchedMark))
 			}
@@ -1000,6 +1006,9 @@ func applyRoutes(reason string, keepLast bool) error {
 	if err == nil {
 		err = markIngressGuardReady()
 	}
+	if errors.Is(err, errStaleRoutePlan) {
+		applySoonWithHistory("повтор после изменения выхода", false)
+	}
 	if errors.Is(err, errRoutePending) {
 		routeApplyDeferred = true
 	} else if err != nil && !routesStarting.Load() {
@@ -1048,6 +1057,7 @@ func applyLocked(reason string) error {
 		}
 	}
 	if same {
+		routeStats.skipped.Add(1)
 		appliedDNS.Store(&plan.missingDNS)
 		setAppliedLANPaths(plan.lanPaths)
 		return nil
@@ -1070,6 +1080,9 @@ func applyLocked(reason string) error {
 			flows.Expected = plan.expected
 		}
 	}
+	if err := plan.validateInputs(); err != nil {
+		return err
+	}
 	if err := markRouteKernelChange(); err != nil {
 		return err
 	}
@@ -1089,6 +1102,11 @@ func applyLocked(reason string) error {
 		}
 		if out, code := run("ip", c...); code != 0 {
 			return fmt.Errorf("подготовка дополнительного VPN: ip %v: %s", c, out)
+		}
+	}
+	if len(beforeCommands) > 0 {
+		if err := plan.validateTransports(); err != nil {
+			return err
 		}
 	}
 	previousEpoch := zapretEpoch.Swap(nil)
@@ -1120,6 +1138,9 @@ func applyLocked(reason string) error {
 				return err
 			}
 		}
+		if err := plan.validateTransports(); err != nil {
+			return err
+		}
 		report, err := flows.finish()
 		if err != nil {
 			return err
@@ -1135,6 +1156,7 @@ func applyLocked(reason string) error {
 		appliedKernelDigest, lastFlowChange = digest, report
 	}
 	appliedDNS.Store(&plan.missingDNS)
+	routeStats.applied.Add(1)
 	appliedIP = ipKey
 	applied = script
 	setAppliedLANPaths(plan.lanPaths)

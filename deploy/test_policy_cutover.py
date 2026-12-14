@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from flow_snapshot import InstalledClassifier, reconcile_policy, snapshot, uncertain_dns
+from flow_snapshot import InstalledClassifier, reconcile_policy, snapshot, uncertain_dns, retain_pin
 
 
 def run(*args, data=None):
@@ -14,6 +14,14 @@ def run(*args, data=None):
 
 
 class PolicyCutoverTest(unittest.TestCase):
+    def test_pin_admission(self):
+        self.assertTrue(retain_pin({17}, 17, (18, 'automatic')))
+        self.assertFalse(retain_pin({17}, 17, (31, 'revoked')))
+        self.assertFalse(retain_pin({17}, 17, (20, 'local management bypass')))
+        self.assertFalse(retain_pin(set(), 17, (18, 'manual')))
+        self.assertFalse(retain_pin({18}, 17, (18, 'removed')))
+        self.assertFalse(retain_pin({17}, 0, (18, 'unpinned')))
+
     def test_dns_protection_respects_priority_and_membership(self):
         classifier = InstalledClassifier([{'set': {'name': 'c_profile', 'elem': ['10.0.0.2']}}])
         request = {'unresolved': {'dns': ['example.test']},
@@ -94,6 +102,13 @@ class PolicyCutoverTest(unittest.TestCase):
         original = {r['destinationPort']: r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.2'}
         peer_id = next(r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.3')
         planned = RULES.replace('$MARK', '3').replace('$PIN', str(3 << 16))
+        auto = dict(scope, preservePins=[2, 3])
+        before = reconcile_policy(dict(auto, prospective=planned))
+        self.assertFalse(before['fence'])
+        policy(3)
+        self.assertEqual(reconcile_policy(auto, before)['removed'], 0)
+        self.assertEqual(ask('probe'), 'exit_a exit_a exit_a exit_a')
+        policy(2)
         before = reconcile_policy(dict(scope, prospective=planned))
         policy(3)
         run('nft', 'flush', 'chain', 'inet', 'vpnguard', 'classify')

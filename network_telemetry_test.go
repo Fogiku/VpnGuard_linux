@@ -228,6 +228,28 @@ for port in (443,1443):
 	if v.Out.Packets != 24 || v.Out.Bytes != 24*29 || v.UDP.Packets != 9 || v.TCP.Packets != 0 {
 		t.Fatalf("unexpected counts out=%+v udp=%+v tcp=%+v", v.Out, v.UDP, v.TCP)
 	}
+	// In strict mode only the selected tuple should be blocked when no
+	// userspace listener is bound. Other clients and ports stay reachable.
+	oldCfg := gatewayConfig.values
+	defer func() { gatewayConfig.values = oldCfg }()
+	gatewayConfig.values = map[string]string{strictQueueKey: "true"}
+	strict := "delete table inet vpnguard\n" + script[:strings.Index(script, "  chain zapret {")] + zapretCounterChain(`meta mark 0x13 oifname "lo"`, "") + "}\n"
+	if out, code := S.Run(4*time.Second, strict, "nft", "-f", "-"); code != 0 {
+		t.Fatal(out)
+	}
+	kernelCommand(t, "python3", "-c", `import socket
+for addr,port,allowed in (("127.0.0.2",443,False),("127.0.0.3",443,True),("127.0.0.2",1443,True)):
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as listener, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as client:
+        listener.bind(("127.0.0.1",port))
+        listener.settimeout(.4)
+        client.bind((addr,0))
+        try:
+            client.sendto(b"x",listener.getsockname())
+            delivered = listener.recv(1)==b"x"
+        except (socket.timeout, PermissionError):
+            delivered = False
+        assert delivered==allowed, (addr,port,delivered)`)
+
 }
 
 func TestZapretHistoryOnTableReplacement(t *testing.T) {

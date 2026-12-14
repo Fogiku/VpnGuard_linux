@@ -3,22 +3,47 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
+type fallbackSpy struct {
+	Sys
+	actions    []string
+	fail, busy bool
+}
+
+func (s *fallbackSpy) Run(d time.Duration, in, name string, args ...string) (string, int) {
+	if name == "systemctl" && args[0] != "is-active" {
+		s.actions = append(s.actions, strings.Join(args, " "))
+	}
+	if name == "curl" {
+		s.actions = append(s.actions, "probe")
+		if s.fail {
+			return "", 28
+		}
+		if s.busy {
+			gatewayConfig.values["awg.autoSwitch"] = "false"
+		}
+	}
+	return s.Sys.Run(d, in, name, args...)
+}
 func TestAWGFallback(t *testing.T) {
 	for _, tc := range []struct {
-		configs                []string
-		working, want, actions string
-		fail                   bool
+		fail, busy bool
+		want       string
 	}{
-		{[]string{"a"}, "", "", "", false},
-		{[]string{"a", "b", "c"}, "c", "c", "stop a,start b,probe b,stop b,start c,probe c", false},
-		{[]string{"b", "a"}, "", "", "stop a,start b,probe b,stop b,start a", true},
+		{false, false, "start awg-quick@awg-fi,probe,stop awg-quick@awg0"},
+		{true, false, "start awg-quick@awg-fi,probe,probe,stop awg-quick@awg-fi"},
+		{false, true, "start awg-quick@awg-fi,probe,stop awg-quick@awg-fi"},
 	} {
-		var actions []string
-		got, err := tryAWGFallback("a", tc.configs, func(action, name string) bool { actions = append(actions, action+" "+name); return true }, func(name string) bool { actions = append(actions, "probe "+name); return name == tc.working })
-		if got != tc.want || (err != nil) != tc.fail || strings.Join(actions, ",") != tc.actions {
-			t.Fatalf("got %q %v %v", got, err, actions)
+		sim := setup(t)
+		spy := &fallbackSpy{Sys: sim, fail: tc.fail, busy: tc.busy}
+		S = spy
+		m := &awg{}
+		err := m.tryFallback("awg0")
+		S = sim
+		if (err != nil) != (tc.fail || tc.busy) || strings.Join(spy.actions, ",") != tc.want || (m.name() == "awg0") != (err != nil) || !active(m.unit()) {
+			t.Fatal(tc, err, spy.actions, m.name())
 		}
 	}
 }

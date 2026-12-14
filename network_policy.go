@@ -40,7 +40,7 @@ func setNetworkPolicyFrom(key, value, requester string) error {
 			return err
 		}
 		value = strings.Join(networks, ", ")
-	} else if key == "net.pinFlows" {
+	} else if key == "net.pinFlows" || key == strictQueueKey {
 		if value != "true" && value != "false" {
 			return errors.New("нужно true или false")
 		}

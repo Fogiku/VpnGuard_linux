@@ -151,7 +151,7 @@ def restore_files(directory, change):
     config_file = directory / 'config.json'
     config = json.loads(config_file.read_text()) if config_file.exists() else {}
     for key, value in change['network'].items():
-        if key not in {'net.pinFlows', 'net.localNetworks', 'net.trustedIngress', 'net.wan'}:
+        if key not in {'net.pinFlows', 'net.localNetworks', 'net.trustedIngress', 'net.wan', 'zapret.strictQueue'}:
             raise RuntimeError('unknown network setting in journal')
         if value is None:
             config.pop(key, None)

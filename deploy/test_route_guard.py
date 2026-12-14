@@ -60,6 +60,15 @@ class RouteGuardTests(unittest.TestCase):
         self.assertEqual(json.loads((self.directory / 'config.json').read_text()), {'unrelated': 'keep'})
         self.assertFalse((self.directory / 'routes-pending.json').exists())
 
+    def test_strict_queue_rollback(self):
+        self.change['network'] = {'zapret.strictQueue': 'true'}
+        self.write_pending()
+        with patch.object(guard, 'run'), patch.object(guard, 'restore_network'):
+            guard.recover('recover', self.directory, '123')
+        settings = json.loads((self.directory / 'config.json').read_text())
+        self.assertEqual(settings['zapret.strictQueue'], 'true')
+        self.assertEqual(settings['net.pinFlows'], 'true')
+
     def test_local_enrollment_restores_guard_and_source_settings(self):
         old = '[{"interface":"lan0","role":"lan","sources":["192.168.201.50/32"]}]'
         current = '[{"interface":"lan0","role":"lan","sources":["192.168.201.0/24"]}]'

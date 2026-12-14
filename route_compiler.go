@@ -149,6 +149,7 @@ func emitSourcePolicies(model Routes, zones []IngressZone, clients []WgClient, l
 // Use the same observation for classification, pinned-flow guards and
 // table installation, even if resolving a rule's domain takes time.
 type compiledEgress struct {
+	identity string
 	resource routeResource
 	config   *Exit
 	up       bool
@@ -164,7 +165,7 @@ func snapshotRouteExits(model Routes, byOwner map[string]routeResource, expected
 			continue
 		}
 		e := m.Exit()
-		ex := compiledEgress{resource: r}
+		ex := compiledEgress{resource: r, identity: recoveryIdentity(m)}
 		if e != nil {
 			config := *e
 			ex.config = &config

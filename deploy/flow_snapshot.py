@@ -528,7 +528,14 @@ def uncertain_dns(request, policy, source, old, new):
     return not members or policy.contains('@' + members, source)
 
 
+def retain_pin(permitted, pin, decision):
+    # Packet-time admission, GEO and unavailable-exit guards still run in forward.
+    return bool(pin and pin in permitted and decision and decision[0] != 31
+                and decision[1] != 'local management bypass')
+
+
 def reconcile_policy(request, baseline=None):
+    permitted = set(request.get('preservePins') or ())
     classifier = installed_classifier()
     previous = None
     if baseline is not None:
@@ -585,7 +592,8 @@ def reconcile_policy(request, baseline=None):
                                 decision[1] if decision else None, bool(row['verifiedIngress'])]
                 if staged and decision:
                     desired = staged.decide(row, iface)
-                    if (desired and desired[0] != decision[0] and pin in (0, decision[0])
+                    if (desired and desired[0] != decision[0] and pin != desired[0]
+                            and not retain_pin(permitted, pin, desired)
                             and not uncertain_dns(request, staged, row['source'], decision[1], desired[1])):
                         # All components below are decoded from typed kernel attributes.
                         fence.append([str(row[k]) for k in
@@ -593,6 +601,8 @@ def reconcile_policy(request, baseline=None):
                 if len(records) > 65536:
                     raise ValueError('too many tracked flows')
             else:
+                if retain_pin(permitted, pin, decision):
+                    continue
                 known = baseline['flows'].get(key)
                 if known is None:
                     # An old pin proves which classifier this concurrent flow used.
@@ -601,7 +611,7 @@ def reconcile_policy(request, baseline=None):
                     prior = previous.decide(row, iface)
                     if prior and decision and prior[0] == decision[0]:
                         continue
-                    if not prior or not decision or (pin and pin != prior[0]):
+                    if not prior or not decision or (pin and pin != prior[0] and decision[0] != 31):
                         count('unknown', decision[1] if decision else '')
                         continue
                     if not pin:
@@ -637,7 +647,7 @@ def reconcile_policy(request, baseline=None):
                         continue
                 elif pin == new:
                     continue
-                if pin != previous_pin or (pin and pin != old):
+                if pin != previous_pin or (pin and pin != old and new == old and new != 31):
                     count('unknown', rule)
                     continue
                 # On rollback the failed policy may never have served this
@@ -673,7 +683,9 @@ def reconcile_policy(request, baseline=None):
             row = dict(protocol=proto, source=src, destination=dst, destinationPort=int(dport),
                        verifiedIngress=same_guard and baseline['flows'][key][5])
             decision = classifier.decide(row, interfaces.pop())
-            old = baseline['flows'][key][0]
+            old, pin = baseline['flows'][key][:2]
+            if retain_pin(permitted, pin, decision):
+                continue
             if decision and old and decision[0] != old:
                 count('expired', decision[1])
         if targets and baseline.get('expectedPolicy') and installed_classifier().signature() != baseline['expectedPolicy']:

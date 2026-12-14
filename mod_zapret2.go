@@ -76,6 +76,7 @@ type zapret2 struct {
 	scopedRuntimeArgs  string
 	appProfiles        []zapretApplicationProfile
 	lastScopedReload   time.Time
+	queueStatus        string
 	queuePressureUntil time.Time
 	queueDropTotal     uint64
 	queueSampled       bool
@@ -369,111 +370,24 @@ func bestCheckedProfile(scores []int, previous int) int {
 	return best
 }
 
-// pick — подбор: по очереди запускает каждую стратегию и считает открывшиеся сайты.
-func (m *zapret2) pick() bool {
-	m.busy("подбор стратегии")
-	defer m.busy("")
-	m.probeMu.Lock()
-	reason := probeResourcesAvailable()
-	m.probeMu.Unlock()
-	if reason != "" {
-		m.startErr = reason
-		return false
+// Called with tk held. Explicit selection stays pinned until the operator chooses auto.
+func (m *zapret2) requestComparison() (string, error) {
+	if !cfgBool("zapret.enabled", true) || cfg("zapret.strategy", "") != "" {
+		return "", errors.New("для подбора включите zapret2 и выберите режим «авто»")
 	}
-	previous := m.index(m.running)
-	var expired []string
-	defer func() { m.pruneExpired(expired) }()
-	scores := make([]int, len(m.strat))
-	for i := range m.strat {
-		if !m.apply(i) {
-			m.invalidateProof(i)
-			m.strat[i].Last = m.startErr
-			continue
-		}
-		zapretWait(time.Duration(cfgInt("zapret.settleMs", 300)) * time.Millisecond)
-		check := m.check()
-		if check.setupError != "" {
-			if previous >= 0 && previous != i {
-				m.apply(previous)
-			}
-			m.startErr = check.setupError
-			return false
-		}
-		if check.total > 0 && active(zUnit) && m.strat[i].failureExpired(m.poolKey(m.strat[i].Args), check.passed == check.total, time.Now()) {
-			expired = append(expired, m.strat[i].Name)
-		}
-		n := check.passed
-		if n < check.total {
-			m.invalidateProof(i)
-		}
-		m.strat[i].Last = check.summary()
-		scores[i] = n
+	if m.compareBusy || m.poolBusy {
+		return "", errors.New("испытание уже выполняется")
 	}
-	if err := saveJSON("zapret2.json", m.strat); err != nil && allow("zapret.results.write", 1, time.Minute) {
-		Log("ERROR", "zapret2: не удалось сохранить результаты проверки: %v", err)
+	m.load()
+	request := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := setCfg("zapret.compareRequest", request); err != nil {
+		return "", err
 	}
-	best := bestCheckedProfile(scores, previous)
-	if best < 0 {
-		Decide("ERROR", "zapret2: ни одна стратегия не открывает сайты → выход отключён, трафик уйдёт на резерв; повтор через %d мин", cfgInt("zapret.retryMin", 120))
-		m.retryAt = time.Now().Add(time.Duration(cfgInt("zapret.retryMin", 120)) * time.Minute)
-		run("systemctl", "stop", zUnit)
-		return false
-	}
-	var verified siteCheck
-	for best >= 0 {
-		if m.apply(best) {
-			zapretWait(time.Duration(cfgInt("zapret.settleMs", 300)) * time.Millisecond)
-			verified = m.check()
-			if verified.setupError != "" {
-				break
-			}
-			if verified.total > 0 && active(zUnit) && m.strat[best].failureExpired(m.poolKey(m.strat[best].Args), verified.passed == verified.total, time.Now()) {
-				expired = append(expired, m.strat[best].Name)
-			}
-			m.strat[best].Last = verified.summary()
-			scores[best] = min(scores[best], verified.passed)
-			if !active(zUnit) {
-				scores[best] = 0
-			}
-		} else {
-			scores[best] = 0
-			m.strat[best].Last = m.startErr
-		}
-		if scores[best] < len(m.targets()) {
-			m.invalidateProof(best)
-		}
-		next := bestCheckedProfile(scores, previous)
-		if next == best {
-			break
-		}
-		best = next
-	}
-	if err := saveJSON("zapret2.json", m.strat); err != nil && allow("zapret.results.write", 1, time.Minute) {
-		Log("ERROR", "zapret2: не удалось сохранить результаты проверки: %v", err)
-	}
-	if best < 0 || verified.setupError != "" {
-		message := "Ни одна стратегия не подтвердила доступность при повторной проверке"
-		if verified.setupError != "" {
-			message = verified.setupError
-		}
-		if previous >= 0 && m.running != m.strat[previous].Name {
-			m.apply(previous)
-		}
-		m.startErr = message
-		return false
-	}
-	if err := setCfg("zapret.picked", m.strat[best].Name); err != nil {
-		if previous >= 0 && previous != best {
-			m.apply(previous)
-		}
-		m.startErr = err.Error()
-		return false
-	}
-	m.checkedAt = time.Now()
-	m.recordHealth(verified, "Профиль выбран после повторной проверки")
-	Decide("INFO", "zapret2: подобрана стратегия «%s» (%s сайтов)", m.strat[best].Name, m.strat[best].Last)
-	return true
+	m.compareNext, m.retryAt = time.Time{}, time.Time{}
+	m.startComparison(request, nil)
+	return "Запрошено изолированное сравнение стратегий", nil
 }
+
 func (m *zapret2) want() string {
 	if s := cfg("zapret.strategy", ""); s != "" {
 		return s
@@ -495,6 +409,12 @@ func (m *zapret2) Tick() {
 		return
 	}
 	m.load()
+	if m.compareBusy {
+		if m.running != "" && !active(zUnit) {
+			m.setSt(2, false, "Служба остановлена", "Ожидается завершение испытания")
+		}
+		return
+	}
 	mode := cfg("zapret.recoveryMode", "any")
 	if mode != "observe" && time.Now().Before(m.retryAt) {
 		m.setSt(2, false, "Нет рабочей стратегии", "повторный подбор в "+m.retryAt.Format("15:04"))
@@ -506,18 +426,16 @@ func (m *zapret2) Tick() {
 			m.setSt(1, false, "Требуется выбор стратегии", "Выберите стратегию или запустите подбор вручную")
 			return
 		}
-		if !allow("zapret.pick", cfgInt("zapret.recoveryLimit", 3), time.Hour) {
+		if time.Now().Before(m.compareNext) {
+			return
+		}
+		request := cfg("zapret.compareRequest", "")
+		if request == "" && !allow("zapret.pick", cfgInt("zapret.recoveryLimit", 3), time.Hour) {
 			m.setSt(1, false, "Достигнут лимит автоподбора", "Следующая попытка после освобождения часового лимита")
 			return
 		}
-		if !m.pick() {
-			if m.startErr != "" {
-				m.setSt(2, false, "Ошибка запуска или проверки", m.startErr)
-			} else {
-				m.setSt(2, false, "Нет рабочей стратегии", "ни одна стратегия не открыла сайты")
-			}
-			return
-		}
+		m.startComparison(request, nil)
+		return
 	} else if m.adoptRunning(i) {
 		// Агент перезапущен, но рабочий nfqws2 с этими параметрами уже запущен.
 	} else if !active(zUnit) || m.running != m.strat[i].Name {
@@ -526,9 +444,29 @@ func (m *zapret2) Tick() {
 			return
 		}
 	}
+	if !Sim {
+		m.queueStatus = ""
+		if zapretQueueOwner() == "" {
+			m.checkedAt = time.Time{}
+			m.fails = 0
+			if cfgBool(strictQueueKey, false) {
+				m.setSt(2, false, "Нет обработчика очереди 200", "Строгий режим. Пакеты очереди блокируются, резерв определяет политика выхода.")
+			} else {
+				m.setSt(1, m.Status().Up, "Обработчик очереди 200 не подтверждён", "Включён пропуск без слушателя. Доступность сайтов не подтверждает обработку.")
+			}
+			return
+		}
+		if m.nfqDiagnosticPressure(time.Now()) {
+			m.queueStatus = "Очередь 200 перегружена или теряла пакеты за последнюю минуту. Дополнительные испытания отложены."
+			m.fails = 0
+			m.setSt(1, m.Status().Up, "Нагрузка на очередь", m.queueStatus)
+			m.checkedAt = time.Time{}
+			return
+		}
+	}
 	m.reviewScopedProfiles(time.Now())
-	if request := cfg("zapret.compareRequest", ""); request != "" && cfg("zapret.strategy", "") == "" {
-		m.startComparison(request)
+	if request := cfg("zapret.compareRequest", ""); request != "" && cfg("zapret.strategy", "") == "" && !time.Now().Before(m.compareNext) {
+		m.startComparison(request, nil)
 		return
 	}
 	if zapretAdaptiveRecovery.Swap(false) && allow("zapret.adaptive.pool", 1, 5*time.Minute) {
@@ -560,6 +498,10 @@ func (m *zapret2) Tick() {
 		m.recordHealth(check, m.recoveryWait(mode))
 		return
 	}
+	if m.poolBusy || cfg("zapret.compareRequest", "") != "" || time.Now().Before(m.compareNext) {
+		m.recordHealth(check, "Ожидание следующего изолированного сравнения")
+		return
+	}
 	if len(m.reserveIndices(m.index(m.running))) == 0 {
 		m.recordHealth(check, "Нет подходящего резерва для переключения")
 		return
@@ -571,7 +513,7 @@ func (m *zapret2) Tick() {
 	m.recordHealth(check, "Начата проверка резерва")
 	Decide("WARN", "zapret2: условие восстановления выполнено %d проверок подряд → переподбор стратегии", m.fails)
 	m.fails = 0
-	m.recoverReserve(check)
+	m.startComparison("", &check)
 }
 
 func (m *zapret2) recoveryWait(mode string) string {
@@ -665,6 +607,7 @@ func (m *zapret2) Fields() []Field {
 		fb("zapret.componentNetwork", "Метка оператора испытательной сети", "text", "", "Измените при смене оператора за тем же шлюзом. Для каждой метки хранится свой пул компонентов."),
 		fb("zapret.reserveDNS", "DNS временной испытательной сети", "text", "", "IPv4-адрес. Пустое поле использует DNS из DHCP. Для заранее созданной сети настройте DNS самой сети."),
 		fb("zapret.reserveVideo", "ID контрольного ролика YouTube", "text", "jNQXAC9IVRw", "11 символов после watch?v=."),
+		fb(strictQueueKey, "Блокировать пакеты при отсутствии обработчика очереди", "bool", "false", "Общая очередь zapret2 для всех профилей. Затрагивает первые 9 пакетов TCP 80/443 и UDP 443. После обнаружения отказа выбор выхода определяется политикой."),
 		fb("zapret.limitWgMSS", "TCP MSS 1200 для HTTPS через WG → zapret", "bool", "false", "Для новых соединений при включённом сохранении маршрута. Ограничивает размер TCP-сегмента в обоих направлениях."),
 		fb("zapret.passiveDraft", "ИИ-черновик по TCP или UDP/443 без ответа", "bool", "false", "Нужны снимки потоков и привязка nDPI к YouTube или Discord. Общий лимит с клиентской пробой — одна попытка в час."),
 		fb("zapret.flowDraft", "Создавать ИИ-черновик по сбоям TCP Discord", "bool", "false", "Для клиентской пробы probe_discord_draft.py. Два сбоя при исправном HTTPS-контроле, не более одной генерации в час."),
@@ -679,6 +622,9 @@ func (m *zapret2) Fields() []Field {
 		fb("zapret.retryMin", "Повтор подбора после неудачи, мин", "number", "120", "")}
 }
 func (m *zapret2) Set(k, v string) error {
+	if k == strictQueueKey {
+		return setNetworkPolicy(k, v)
+	}
 	m.tk.Lock()
 	defer m.tk.Unlock()
 	return m.setLocked(k, v)
@@ -814,7 +760,7 @@ func (m *zapret2) Actions() []Action {
 			{Key: "mode", Title: "Что проверить", Type: "select", Value: "http",
 				Options: []Opt{{"http", "Запуск и локальный HTTP-обмен"}, {"startup", "Только запуск"}}},
 		}},
-		{ID: "pick", Title: "Подобрать стратегию", Confirm: "В режиме авто действующий профиль работает до выбора победителя. При ручном выборе подбор временно переключает профили. Начать?"},
+		{ID: "pick", Title: "Подобрать стратегию", Confirm: "В режиме авто действующая стратегия сохранится до подтверждения победителя в испытательной сети. Начать?"},
 		{ID: "check", Title: "Проверить сайты сейчас"},
 		{ID: "add", Title: "Добавить стратегию", Args: []Field{{Key: "name", Title: "Название", Type: "text"}, {Key: "args", Title: "Параметры nfqws2", Type: "textarea"}}},
 		{ID: "restart", Title: "Перезапустить nfqws2"}}
@@ -838,24 +784,7 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 	i := m.index(a["row"])
 	switch id {
 	case "pick":
-		if cfg("zapret.strategy", "") == "" && m.index(m.running) >= 0 {
-			if err := setConfigValues(map[string]string{"zapret.picked": m.running, "zapret.compareRequest": time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
-				return "", err
-			}
-			m.compareNext = time.Time{}
-			m.startComparison(cfg("zapret.compareRequest", ""))
-			return "Запрошено сравнение с сохранением действующей стратегии", nil
-		}
-		workers.Go(func() {
-			m.tk.Lock()
-			if cfgBool("zapret.enabled", true) {
-				m.retryAt = time.Time{}
-				m.pick()
-			}
-			m.tk.Unlock()
-			refreshAfterJob(m)
-		})
-		return "Подбор запущен, результаты появятся в таблице", nil
+		return m.requestComparison()
 	case "check":
 		check := m.check()
 		return check.summary(), nil
@@ -920,7 +849,7 @@ func (m *zapret2) Tables() []Table {
 		working := s.workingLabel(m.poolKey(s.Args), len(m.targets()), time.Now())
 		rows = append(rows, []string{s.Name, s.Args, s.Last, st, working})
 	}
-	return []Table{{Title: "Стратегии", StrategyReports: reports, Note: strings.TrimSpace(m.compareStatus + " " + m.poolNote(m.index(m.running))), Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние", "Проверка"}, Rows: rows,
+	return []Table{{Title: "Стратегии", StrategyReports: reports, Note: strings.TrimSpace(m.queueStatus + " " + m.compareStatus + " " + m.poolNote(m.index(m.running))), Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние", "Проверка"}, Rows: rows,
 		Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, m.draftTable(), aiSetupTable(), reserveRecoveryTable(), m.poolTestTable(), m.armTable()}
 }
 func (m *zapret2) Checks() []Check {
@@ -930,8 +859,7 @@ func (m *zapret2) Checks() []Check {
 				return Finding{OK: cfg("zapret.enabled", "true") != "true" || active(zUnit), Text: zUnit}
 			},
 			Fix: func() (string, error) {
-				run("systemctl", "restart", zUnit)
-				return "служба перезапущена", nil
+				return m.Do("restart", nil)
 			}},
 		{ID: "zapret.sites", Title: "Сайты открываются напрямую через zapret2", FixTitle: "Переподобрать стратегию",
 			Run: func() Finding {
@@ -946,11 +874,7 @@ func (m *zapret2) Checks() []Check {
 			Fix: func() (string, error) {
 				m.tk.Lock()
 				defer m.tk.Unlock()
-				m.retryAt = time.Time{}
-				if m.pick() {
-					return "подобрана стратегия «" + m.running + "»", nil
-				}
-				return "", errors.New("ни одна стратегия не подошла")
+				return m.requestComparison()
 			}},
 	}
 }

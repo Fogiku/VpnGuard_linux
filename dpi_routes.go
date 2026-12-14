@@ -133,12 +133,13 @@ func updateDPIRouteHints(rows []flowRow, labels map[dpiRowKey]dpiObservation, ow
 	if dpiRoutes.hints == nil {
 		dpiRoutes.hints = make(map[dpiRouteKey]dpiRouteHint)
 	}
+	changed := false
 	for key, hint := range dpiRoutes.hints {
 		if !hint.expires.After(now) {
 			delete(dpiRoutes.hints, key)
+			changed = changed || !hint.ambiguous
 		}
 	}
-	changed := false
 	for _, row := range rows {
 		if row.ConntrackID == nil || row.Zone != 0 || row.SeenReply == nil || !*row.SeenReply ||
 			(row.Protocol != "tcp" && row.Protocol != "udp") || row.DestinationPort < 1 || row.DestinationPort > 65535 {
@@ -167,6 +168,9 @@ func updateDPIRouteHints(rows []flowRow, labels map[dpiRowKey]dpiObservation, ow
 			continue
 		}
 		expires := observation.Last.Add(dpiRouteTTL).Truncate(time.Second)
+		if !expires.After(now) {
+			continue
+		}
 		old, exists := dpiRoutes.hints[key]
 		if !exists && len(dpiRoutes.hints) >= 128 {
 			continue
@@ -193,12 +197,11 @@ func (m *flowModule) publishDPIRouteHints() {
 	zones, _ := configuredIngress()
 	now := time.Now()
 	owners := dpiSourceOwners(model, zones, wgMod.Clients(), now)
-	m.mu.Lock()
-	_, continuity := m.events.dpiBoundary()
-	usable := dpiRoutingEnabled() && continuity == nil && !m.truncated && !m.at.IsZero()
-	labels := m.snapshotLabels()
-	changed := updateDPIRouteHints(m.rows, labels, owners, usable, now)
-	m.mu.Unlock()
+	view := m.pageSnapshot()
+	_, continuity := view.events.dpiBoundary()
+	usable := dpiRoutingEnabled() && continuity == nil && !view.truncated && !view.at.IsZero()
+	labels := view.snapshotLabels()
+	changed := updateDPIRouteHints(view.rows, labels, owners, usable, now)
 	if changed {
 		applySoonWithHistory("обновилась классификация nDPI", false)
 	}

@@ -18,6 +18,9 @@ func (s *flowEventSession) dpiBoundary() (dpiBoundary, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.boundaryLocked()
+}
+func (s *flowEventSession) boundaryLocked() (dpiBoundary, error) {
 	cutoff := time.Unix(0, s.frame.DrainedAtNs)
 	if s.failed || s.frame.Epoch == "" || cutoff.After(s.last) || time.Since(cutoff) > 4*time.Second {
 		return dpiBoundary{}, fmt.Errorf("event continuity unavailable")

@@ -41,12 +41,13 @@ type flowEventFrame struct {
 	Rows  []flowLifetime `json:"rows"`
 }
 type flowEventSession struct {
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	done   chan struct{}
-	frame  flowEventFrame
-	last   time.Time
-	failed bool
+	mu      sync.Mutex
+	cancel  context.CancelFunc
+	done    chan struct{}
+	frame   flowEventFrame
+	last    time.Time
+	failed  bool
+	changed chan struct{}
 }
 
 func flowEventProgram() string {
@@ -59,10 +60,10 @@ func flowEventProgram() string {
 func startFlowEvents(r flowEventRunner) *flowEventSession {
 	ctx, cancel := context.WithCancel(workers.Context())
 	s := &flowEventSession{cancel: cancel, done: make(chan struct{}), last: time.Now()}
-	workers.Go(func() {
+	if !workers.Go(func() {
 		defer close(s.done)
 		defer cancel()
-		defer func() { s.mu.Lock(); s.frame = flowEventFrame{}; s.failed = true; s.mu.Unlock() }()
+		defer func() { s.mu.Lock(); s.frame = flowEventFrame{}; s.failed = true; s.notifyLocked(); s.mu.Unlock() }()
 		_ = r.FlowEvents(ctx, flowEventProgram(), func(line string) error {
 			var f flowEventFrame
 			if len(line) > 1<<20 || json.Unmarshal([]byte(line), &f) != nil || len(f.Epoch) != 32 || f.Rows == nil || len(f.Rows) > maxFlowRows {
@@ -83,9 +84,14 @@ func startFlowEvents(r flowEventRunner) *flowEventSession {
 			}
 			s.frame = f
 			s.last = time.Now()
+			s.notifyLocked()
 			return nil
 		})
-	})
+	}) {
+		cancel()
+		close(s.done)
+		return nil
+	}
 	workers.Go(func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -99,6 +105,7 @@ func startFlowEvents(r flowEventRunner) *flowEventSession {
 				if stale {
 					s.frame = flowEventFrame{}
 					s.failed = true
+					s.notifyLocked()
 				}
 				s.mu.Unlock()
 				if stale {
@@ -115,6 +122,7 @@ func (s *flowEventSession) stop() {
 	s.mu.Lock()
 	s.frame = flowEventFrame{}
 	s.failed = true
+	s.notifyLocked()
 	s.mu.Unlock()
 	<-s.done
 	s.mu.Lock()
@@ -131,4 +139,46 @@ func (s *flowEventSession) summary() *lifecycleSummary {
 		return nil
 	}
 	return &lifecycleSummary{Epoch: s.frame.Epoch, At: s.last.Unix(), Active: len(s.frame.Rows), lifecycleCounters: s.frame.lifecycleCounters}
+}
+
+// Frames are immutable. A single broadcast wakes all readers waiting for a later cutoff.
+func (s *flowEventSession) notifyLocked() {
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
+}
+
+func (s *flowEventSession) waitBoundary(ctx context.Context, cutoff time.Time, epoch string) (dpiBoundary, bool) {
+	if s == nil {
+		return dpiBoundary{}, false
+	}
+	timer := time.NewTimer(1500 * time.Millisecond)
+	defer timer.Stop()
+	for ctx.Err() == nil {
+		s.mu.Lock()
+		b, err := s.boundaryLocked()
+		if err != nil || epoch != "" && b.Frame.Epoch != epoch {
+			s.mu.Unlock()
+			break
+		}
+		if !b.At.Before(cutoff) {
+			s.mu.Unlock()
+			return b, true
+		}
+		epoch = b.Frame.Epoch
+		if s.changed == nil {
+			s.changed = make(chan struct{})
+		}
+		changed := s.changed
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return dpiBoundary{}, false
+		case <-timer.C:
+			return dpiBoundary{}, false
+		case <-changed:
+		}
+	}
+	return dpiBoundary{}, false
 }

@@ -1,118 +1,209 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
-// Called under tk. Only the final confirmed winner may change the live service.
-func (m *zapret2) startComparison(request string) {
-	if m.compareBusy || m.poolBusy || time.Now().Before(m.compareNext) {
+// All selection paths share one comparison. No worker may mutate the live
+// service during scoring. Index zero is always the incumbent (empty on boot).
+type strategyComparison struct {
+	profiles                                      []zStrategy
+	targets                                       []string
+	video, request, key, mode, installed, network string
+	pool                                          bool
+	recovery                                      *reserveRecovery
+	base                                          siteCheck
+}
+
+func (m *zapret2) startComparison(request string, failure *siteCheck) {
+	if m.compareBusy || m.poolBusy || m.stopping.Load() || time.Now().Before(m.compareNext) {
 		return
 	}
-	original := m.running
-	current := m.index(original)
+	running := active(zUnit)
+	if !running {
+		if failure != nil {
+			m.compareStatus = "Служба остановлена. Повтор после восстановления"
+			return
+		}
+		m.running, m.installedArgs, m.scopedRuntimeArgs = "", "", ""
+		m.appProfiles = nil
+	}
+	current := m.index(m.running)
+	if current < 0 && running {
+		// A restart with no saved selection must not displace an unknown runtime.
+		for i := range m.strat {
+			if m.adoptRunning(i) {
+				current = i
+				break
+			}
+		}
+		if current < 0 {
+			m.compareStatus = "Работающая стратегия неизвестна. Выберите профиль вручную."
+			m.setSt(1, false, "Требуется выбор стратегии", m.compareStatus)
+			return
+		}
+	}
+	c := strategyComparison{
+		profiles: make([]zStrategy, 1), targets: m.targets(), video: cfg("zapret.reserveVideo", "jNQXAC9IVRw"),
+		request: request, key: m.poolKey(""), mode: cfg("zapret.recoveryMode", "any"), installed: m.installedArgs,
+		network: cfg("zapret.componentNetwork", ""), pool: cfgBool("zapret.reservePool", false),
+	}
+	if current >= 0 {
+		c.profiles[0] = m.strat[current]
+		if failure != nil {
+			c.base = *failure
+			c.recovery = &reserveRecovery{Original: draftHash(m.strat[current].Args)}
+		}
+	} else {
+		m.running = ""
+		m.setSt(1, false, "Изолированный подбор", "Ожидание двух проверок победителя")
+	}
 	if current < 0 {
-		return
+		// Pool qualification requires a running baseline. Bootstrap from a double
+		// measurement without declaring any of the candidates a proven reserve.
+		c.profiles = append(c.profiles, m.strat...)
+	} else {
+		for _, i := range m.recoveryIndices(current) {
+			c.profiles = append(c.profiles, m.strat[i])
+		}
 	}
-	profiles := []zStrategy{m.strat[current]}
-	for _, i := range m.recoveryIndices(current) {
-		profiles = append(profiles, m.strat[i])
-	}
-	targets, video, key := m.targets(), cfg("zapret.reserveVideo", "jNQXAC9IVRw"), m.poolKey("")
 	m.compareBusy = true
 	m.compareStatus = "Начато сравнение в испытательной сети"
-	workers.Go(func() {
-		defer m.setProgress("compare", "", 0, 0)
-		defer func() { m.tk.Lock(); m.compareBusy = false; m.tk.Unlock() }()
-		valid := func() bool {
-			return !m.stopping.Load() && cfgBool("zapret.enabled", true) && cfg("zapret.strategy", "") == "" && cfg("zapret.compareRequest", "") == request && m.running == original && key == m.poolKey("")
-		}
-		var baseline siteCheck
-		scores := make([]int, len(profiles))
-		var expired []string
-		skipped := 0
-		for round := 0; ; round++ {
-			confirm := round >= len(profiles)
-			idx := round
-			if confirm {
-				idx = bestCheckedProfile(scores, 0)
-				if idx <= 0 {
-					break
-				}
-			}
-			p := profiles[idx]
-			if confirm {
-				m.setProgress("compare", "Подтверждение результата · "+p.Name, 0, 0)
-			} else {
-				m.setProgress("compare", "Сравнение стратегий · "+p.Name, round, len(profiles))
-			}
+	job := func() {
+		defer func() {
+			m.setProgress("compare", "", 0, 0)
 			m.tk.Lock()
-			if !valid() {
-				m.tk.Unlock()
+			m.compareBusy = false
+			m.tk.Unlock()
+		}()
+		c.run(m)
+	}
+	if Sim && request == "" {
+		// Deterministic simulator ticks, including startup, finish in one step.
+		m.tk.Unlock()
+		defer m.tk.Lock()
+		job()
+	} else if !workers.Go(job) {
+		m.compareBusy = false
+	}
+}
+
+// Caller holds tk. Recheck all inputs after every long-running isolated trial.
+func (c *strategyComparison) valid(m *zapret2) bool {
+	if m.stopping.Load() || workers.Context().Err() != nil || !cfgBool("zapret.enabled", true) ||
+		cfg("zapret.strategy", "") != "" || cfg("zapret.compareRequest", "") != c.request ||
+		cfg("zapret.recoveryMode", "any") != c.mode || c.pool != cfgBool("zapret.reservePool", false) ||
+		c.network != cfg("zapret.componentNetwork", "") || m.running != c.profiles[0].Name ||
+		m.installedArgs != c.installed || c.key != m.poolKey("") {
+		return false
+	}
+	for _, p := range c.profiles {
+		if p.Name != "" {
+			if i := m.index(p.Name); i < 0 || m.strat[i].Args != p.Args {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (c *strategyComparison) run(m *zapret2) {
+	m.tk.Lock()
+	defer m.tk.Unlock()
+	original := c.profiles[0].Name
+	boot := original == ""
+	scores := make([]int, len(c.profiles))
+	var expired []string
+	var skipped int
+	if !c.valid(m) {
+		m.compareStatus = "Условия сравнения изменились"
+		return
+	}
+	if c.recovery != nil {
+		if err := c.recovery.save("Начата проверка резерва", ""); err != nil {
+			m.compareStatus = err.Error()
+			return
+		}
+	}
+	for round := 0; ; round++ {
+		confirm := round >= len(scores)
+		idx := round
+		if confirm {
+			idx = bestCheckedProfile(scores, 0)
+			if idx <= 0 {
+				break
+			}
+		}
+		if idx == 0 && (boot || c.recovery != nil) {
+			scores[0] = c.base.passed
+			continue
+		}
+		p := c.profiles[idx]
+		if confirm {
+			m.setProgress("compare", "Подтверждение результата · "+p.Name, 0, 0)
+		} else {
+			m.setProgress("compare", "Сравнение стратегий · "+p.Name, round, len(scores))
+		}
+		m.compareStatus = fmt.Sprintf("Проверяется %s (%d/%d)", p.Name, idx+1, len(scores))
+		var check siteCheck
+		if idx == 0 && !eligiblePoolArgs(p.Args) {
+			// A pinned custom incumbent is observed in place, never restarted for a test.
+			check = m.check()
+			if check.setupError != "" || check.total == 0 {
+				m.comparisonError(check.summary(), false)
 				return
 			}
-			if idx == 0 && !eligiblePoolArgs(p.Args) {
-				baseline = m.check()
-				if baseline.setupError != "" || baseline.total == 0 {
-					m.compareNext = time.Now().Add(10 * time.Minute)
-					m.compareStatus = baseline.summary()
-					m.tk.Unlock()
-					return
-				}
-				scores[0] = baseline.passed
-				m.tk.Unlock()
-				continue
-			}
-			m.compareStatus = fmt.Sprintf("Работает %s · проверяется %s (%d/%d)", original, p.Name, idx+1, len(profiles))
-			m.tk.Unlock()
-			// Only supported profile arguments may be executed by the isolated worker.
-			var r isolatedResult
+		} else {
+			r := isolatedResult{Detail: "Профиль не поддерживается изолированной проверкой"}
 			if eligiblePoolArgs(p.Args) {
-				r = isolatedProbe(p.Args, targets, video, true)
-			} else {
-				r.Detail = "Параметры профиля не поддерживаются изолированной проверкой"
-			}
-			m.tk.Lock()
-			if !valid() {
 				m.tk.Unlock()
+				r = isolatedProbe(p.Args, c.targets, c.video, true)
+				m.tk.Lock()
+			}
+			if !c.valid(m) {
+				m.compareStatus = "Условия сравнения изменились, результат отменён"
 				return
 			}
 			i := m.index(p.Name)
-			if i < 0 || m.strat[i].Args != p.Args {
-				scores[idx] = 0
-				m.tk.Unlock()
-				continue
-			}
-			check := siteCheck{total: len(targets), results: map[string]bool{}}
-			if !r.Measured || len(r.Outcomes) != len(targets) || len(targets) == 0 || len(r.Rows) != len(targets) {
+			var ok bool
+			check, ok = isolatedSiteCheck(r, c.targets)
+			if !ok {
 				scores[idx] = 0
 				skipped++
-				if r.Measured && !r.Passed && len(r.Outcomes) == 0 {
+				// A measured startup failure counts toward retention. A missing
+				// lab, malformed result or cancellation is never a failed trial.
+				if r.Measured && !r.Passed && len(r.Outcomes) == 0 && len(r.Rows) == 0 {
 					m.strat[i].Last = r.Detail
 					if m.strat[i].failureExpired(m.poolKey(p.Args), false, time.Now()) {
 						expired = append(expired, p.Name)
 					}
 					m.invalidateProof(i)
 					if err := saveJSON("zapret2.json", m.strat); err != nil {
-						Log("ERROR", "zapret2: %v", err)
+						m.comparisonError(err.Error(), boot)
+						return
 					}
 				}
 				if idx == 0 {
-					m.compareStatus = "Сохранена стратегия " + original + " · " + r.Detail
-					m.compareNext = time.Now().Add(10 * time.Minute)
-					m.tk.Unlock()
+					m.comparisonError(r.Detail, false)
 					return
 				}
-				m.tk.Unlock()
-				continue
-			}
-			for j, ok := range r.Outcomes {
-				check.results[targets[j]] = ok
-				if ok {
-					check.passed++
+				if c.recovery != nil {
+					c.recovery.Attempts = append(c.recovery.Attempts, reserveAttempt{draftHash(p.Args), r.Detail})
 				}
+				if !r.Measured && !confirm && eligiblePoolArgs(p.Args) {
+					m.comparisonError(r.Detail, boot)
+					if c.recovery != nil {
+						if err := c.recovery.save(m.compareStatus, ""); err != nil {
+							Log("ERROR", "zapret2: %v", err)
+						}
+					}
+					return
+				}
+				continue
 			}
 			m.storeReport(i, r.Rows, check)
 			m.strat[i].Last = check.summary()
@@ -123,55 +214,158 @@ func (m *zapret2) startComparison(request string) {
 				m.invalidateProof(i)
 			}
 			if err := saveJSON("zapret2.json", m.strat); err != nil {
-				Log("ERROR", "zapret2: %v", err)
-			}
-			if idx == 0 {
-				baseline = check
-				scores[idx] = check.passed
-			} else if improvesTargets(baseline, check) {
-				if confirm {
-					scores[idx] = min(scores[idx], check.passed)
-				} else {
-					scores[idx] = check.passed
-				}
-			} else {
-				scores[idx] = 0
-			}
-			if confirm && scores[idx] > 0 && bestCheckedProfile(scores, 0) == idx {
-				if cfgBool("zapret.reservePool", false) && !slices.Contains(m.provenIndices(m.index(original), time.Now()), i) {
-					scores[idx] = 0
-					m.tk.Unlock()
-					continue
-				}
-				if !m.apply(i) {
-					m.apply(m.index(original))
-					scores[idx] = 0
-					m.tk.Unlock()
-					continue
-				}
-				if err := setConfigValues(map[string]string{"zapret.picked": p.Name, "zapret.compareRequest": ""}); err != nil {
-					m.apply(m.index(original))
-					m.tk.Unlock()
-					return
-				}
-				m.compareStatus = "Сравнение завершено · выбрана " + p.Name + " · " + check.summary()
-				m.pruneExpired(expired)
-				m.tk.Unlock()
+				m.comparisonError(err.Error(), boot)
 				return
 			}
-			m.tk.Unlock()
 		}
-		m.tk.Lock()
-		defer m.tk.Unlock()
-		if valid() {
-			if err := setCfg("zapret.compareRequest", ""); err != nil {
-				return
-			}
-			m.compareStatus = "Сравнение завершено · сохранена " + original + " · " + baseline.summary()
-			if skipped > 0 {
-				m.compareStatus += fmt.Sprintf(" · без оценки: %d", skipped)
-			}
-			m.pruneExpired(expired)
+		if idx == 0 {
+			c.base = check
+			scores[0] = check.passed
+			continue
 		}
-	})
+		if c.recovery != nil && !confirm {
+			c.recovery.Attempts = append(c.recovery.Attempts, reserveAttempt{draftHash(p.Args), check.summary()})
+		}
+		if !boot && !improvesTargets(c.base, check) || c.pool && check.passed < check.total {
+			scores[idx] = 0
+			continue
+		}
+		if !confirm {
+			scores[idx] = check.passed
+			continue
+		}
+		scores[idx] = min(scores[idx], check.passed)
+		if scores[idx] == 0 || bestCheckedProfile(scores, 0) != idx {
+			continue
+		}
+		i := m.index(p.Name)
+		if !boot && c.pool && !slices.Contains(m.provenIndices(m.index(original), time.Now()), i) {
+			scores[idx] = 0
+			continue
+		}
+		if err := c.commit(m, i); err != nil {
+			m.comparisonError(err.Error(), boot)
+			if c.recovery != nil {
+				if e := c.recovery.save(m.compareStatus, ""); e != nil {
+					Log("ERROR", "zapret2: %v", e)
+				}
+			}
+			return
+		}
+		m.compareStatus = "После двух изолированных проверок выбрана " + p.Name + " · " + check.summary()
+		m.retryAt = time.Time{}
+		m.checkedAt = time.Time{}
+		m.fails = 0
+		if Sim {
+			m.recordHealth(check, m.compareStatus)
+		} else {
+			m.setSt(1, !boot && m.Status().Up, "Ожидание проверки на шлюзе", m.compareStatus)
+			requestRefresh(m)
+		}
+		m.pruneExpired(expired)
+		Decide("INFO", "zapret2: %s → %s", original, m.compareStatus)
+		Emit("routes.changed", "zapret")
+		return
+	}
+	if boot {
+		m.comparisonError("Нет подтверждённой стратегии. Проверьте испытательную сеть и список кандидатов.", true)
+		return
+	}
+	m.compareStatus = "Сравнение завершено · сохранена " + original + " · " + c.base.summary()
+	if skipped > 0 {
+		m.compareStatus += fmt.Sprintf(" · без оценки: %d", skipped)
+	}
+	if c.recovery != nil {
+		if err := c.recovery.save(m.compareStatus, ""); err != nil {
+			m.compareStatus = err.Error()
+		}
+		m.recordHealth(c.base, m.compareStatus)
+	} else if err := setConfigValues(map[string]string{"zapret.compareRequest": "", "zapret.picked": original}); err != nil {
+		m.compareStatus = err.Error()
+	}
+	m.pruneExpired(expired)
+}
+
+func isolatedSiteCheck(r isolatedResult, targets []string) (siteCheck, bool) {
+	if !r.Measured || len(targets) == 0 || len(r.Outcomes) != len(targets) || len(r.Rows) != len(targets) {
+		return siteCheck{}, false
+	}
+	check := siteCheck{total: len(targets), results: make(map[string]bool, len(targets))}
+	for j, ok := range r.Outcomes {
+		check.results[targets[j]] = ok
+		if ok {
+			check.passed++
+		}
+	}
+	return check, true
+}
+func (m *zapret2) comparisonError(reason string, boot bool) {
+	if reason == "" {
+		reason = "Испытание недоступно"
+	}
+	m.compareStatus = reason
+	if boot {
+		m.retryAt = time.Now().Add(time.Duration(max(1, cfgInt("zapret.retryMin", 120))) * time.Minute)
+		m.setSt(2, false, "Нет рабочей стратегии", reason)
+	} else {
+		m.compareNext = time.Now().Add(10 * time.Minute)
+	}
+	Decide("WARN", "zapret2: %s", reason)
+}
+
+// Only the confirmed winner reaches the managed unit. Keep scoped lists until
+// the config commit succeeds so rollback can restore the exact previous args.
+func (c *strategyComparison) commit(m *zapret2, i int) error {
+	if !applyMu.TryLock() {
+		return errors.New("применяются сетевые изменения")
+	}
+	defer applyMu.Unlock()
+	release, err := beginNetworkChange()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if !c.valid(m) {
+		return errors.New("условия применения изменились")
+	}
+	previous := c.profiles[0].Name
+	runtime := m.scopedRuntimeArgs
+	if runtime == "" {
+		runtime = m.installedArgs
+	}
+	raw, readErr := S.ReadFile(zArgs)
+	if previous != "" && (readErr != nil || strings.TrimSpace(raw) != runtime || !active(zUnit)) || previous == "" && active(zUnit) {
+		return errors.New("состояние рабочей службы изменилось")
+	}
+	scoped := m.scopedRuntimeArgs
+	p := m.strat[i]
+	if !m.applyZapretArgs(p.Name, p.Args) {
+		err = errors.New(m.startErr)
+	} else if !Sim && cfgBool(strictQueueKey, false) && zapretQueueOwner() == "" {
+		err = errors.New("нет обработчика очереди 200 после запуска")
+	} else if c.recovery != nil {
+		err = c.recovery.save("Резерв принят", p.Name)
+	} else {
+		err = setConfigValues(map[string]string{"zapret.picked": p.Name, "zapret.compareRequest": ""})
+	}
+	if err == nil {
+		m.appProfiles = nil
+		if !Sim {
+			pruneZapretLists(p.Args)
+		}
+		return nil
+	}
+	if previous == "" {
+		m.running, m.installedArgs = "", ""
+		err = errors.Join(err, stopManagedUnit(zUnit))
+		if readErr == nil {
+			err = errors.Join(err, S.WriteFile(zArgs, raw, 0644))
+		}
+	} else if !m.applyZapretArgs(previous, runtime) {
+		m.setSt(2, false, "Не удалось восстановить исходную стратегию", m.startErr)
+		err = errors.Join(err, errors.New(m.startErr))
+	} else {
+		m.installedArgs, m.scopedRuntimeArgs = c.installed, scoped
+	}
+	return err
 }

@@ -110,20 +110,11 @@ func sampleDPITable(iface string, events *flowEventSession, lan ...string) (Tabl
 	if beforeErr != nil || len(observed) == 0 {
 		return t, result, nil
 	}
-	deadline := time.Now().Add(1500 * time.Millisecond)
-	for {
-		after, err := events.dpiBoundary()
-		if err != nil || after.Frame.Epoch != before.Frame.Epoch {
-			return t, result, nil
-		}
-		if !after.At.Before(c.End) {
-			bindings := bindDPIBatch(observed, c, before, after)
-			result.Counts.Bound = len(bindings)
-			return t, result, bindings
-		}
-		if time.Now().After(deadline) {
-			return t, result, nil
-		}
-		time.Sleep(50 * time.Millisecond)
+	after, ok := events.waitBoundary(workers.Context(), c.End, before.Frame.Epoch)
+	if !ok {
+		return t, result, nil
 	}
+	bindings := bindDPIBatch(observed, c, before, after)
+	result.Counts.Bound = len(bindings)
+	return t, result, bindings
 }
