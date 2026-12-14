@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -70,7 +71,11 @@ func dnsApplyAnswer() error {
 	if routesStarting.Load() {
 		return fmt.Errorf("маршруты ещё запускаются")
 	}
-	return Apply("DNS: обновление адресов по ответу")
+	err := Apply("DNS: обновление адресов по ответу")
+	if errors.Is(err, errRoutePending) {
+		return pendingDNSCovered()
+	}
+	return err
 }
 func (m *dnsModule) tickLocked() {
 	if routingDNS == nil {
@@ -117,6 +122,11 @@ func (m *dnsModule) tickLocked() {
 	routingDNS.mu.Lock()
 	lastError := routingDNS.lastError
 	count := len(routingDNS.entries)
+	capacityFailures := routingDNS.capacityFailures
+	privateClients, privateNames := len(routingDNS.private), 0
+	for _, cache := range routingDNS.private {
+		privateNames += len(cache.entries)
+	}
 	drops := fmt.Sprintf("%d / %d", routingDNS.droppedUDP, routingDNS.droppedTCP)
 	routingDNS.mu.Unlock()
 	level, state := 0, "DNS работает"
@@ -126,7 +136,7 @@ func (m *dnsModule) tickLocked() {
 	if m.clientError != "" {
 		level, state, lastError = 1, "Не готов DNS для клиентов", m.clientError
 	}
-	m.setSt(level, true, state, lastError, [2]string{"Отказано из-за нагрузки UDP / TCP", drops}, [2]string{"UDP/TCP", m.address}, [2]string{"Кэш", fmt.Sprint(count)}, [2]string{"IPv6", "AAAA отклоняется; IPv6-маршрутизация не управляется"})
+	m.setSt(level, true, state, lastError, [2]string{"Отказано из-за нагрузки UDP / TCP", drops}, [2]string{"UDP/TCP", m.address}, [2]string{"Кэш", fmt.Sprintf("%d / 512", count)}, [2]string{"Частный DNS · клиенты / имена", fmt.Sprintf("%d / %d", privateClients, privateNames)}, [2]string{"Отказы из-за лимита адресов", fmt.Sprint(capacityFailures)}, [2]string{"IPv6", "AAAA отклоняется; IPv6-маршрутизация не управляется"})
 }
 func (m *dnsModule) Fields() []Field {
 	return []Field{
@@ -153,9 +163,7 @@ func (m *dnsModule) Set(key, value string) error {
 		}
 		if routingDNS != nil {
 			routingDNS.mu.Lock()
-			routingDNS.entries = map[string]dnsEntry{}
-			routingDNS.retry = map[string]time.Time{}
-			routingDNS.generation++
+			routingDNS.changeResolverLocked()
 			routingDNS.mu.Unlock()
 		}
 		if routeAgentRunning {
@@ -245,9 +253,7 @@ func (m *dnsModule) Set(key, value string) error {
 	}
 	if routingDNS != nil && (key == "dns.enabled" || key == "dns.upstream" || key == "dns.egress") {
 		routingDNS.mu.Lock()
-		routingDNS.entries = map[string]dnsEntry{}
-		routingDNS.retry = map[string]time.Time{}
-		routingDNS.generation++
+		routingDNS.changeResolverLocked()
 		routingDNS.mu.Unlock()
 	}
 	if routeAgentRunning && (key == "dns.enabled" || key == "dns.upstream" || key == "dns.egress" || key == "dns.serveWG") {
@@ -335,7 +341,7 @@ func (m *dnsModule) Metrics() map[string]float64 {
 	}
 	routingDNS.mu.Lock()
 	defer routingDNS.mu.Unlock()
-	return map[string]float64{"cache_entries": float64(len(routingDNS.entries)), "queries": float64(routingDNS.queries), "errors": float64(routingDNS.failures), "refused": float64(routingDNS.refused), "udp_overload": float64(routingDNS.droppedUDP), "tcp_overload": float64(routingDNS.droppedTCP)}
+	return map[string]float64{"private_clients": float64(len(routingDNS.private)), "capacity_failures": float64(routingDNS.capacityFailures), "cache_entries": float64(len(routingDNS.entries)), "queries": float64(routingDNS.queries), "errors": float64(routingDNS.failures), "refused": float64(routingDNS.refused), "udp_overload": float64(routingDNS.droppedUDP), "tcp_overload": float64(routingDNS.droppedTCP)}
 }
 func (m *dnsModule) Tables() []Table {
 	if routingDNS == nil {
@@ -395,11 +401,8 @@ func dnsErrorReply(packet []byte, code dnsmessage.RCode) []byte {
 	reply, _ := m.Pack()
 	return reply
 }
-func (e *dnsEngine) serve(packet []byte, apply func() error) []byte {
-	return e.serveWithResolver(packet, apply, e.exchange, true)
-}
-
 func (e *dnsEngine) servePeerOn(packet []byte, apply func() error, peer net.IP, iface string) []byte {
+	generation := e.queryGeneration()
 	settings, err := currentSecureDNS()
 	if err != nil {
 		return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
@@ -431,17 +434,20 @@ func (e *dnsEngine) servePeerOn(packet []byte, apply func() error, peer net.IP, 
 		}
 	}
 	if configured {
-		return e.serveWithResolver(packet, nil, func(packet []byte) ([]byte, error) {
+		return e.serveWithResolver(packet, apply, func(packet []byte) ([]byte, error) {
 			return exchangeSecureDNS(packet, resolver)
-		}, false)
+		}, &peerDNSContext{ip: peer.String(), iface: iface, resolver: resolver}, generation)
 	}
-	return e.serve(packet, apply)
+	return e.serveWithResolver(packet, apply, e.exchange, nil, generation)
 }
 
-func (e *dnsEngine) serveWithResolver(packet []byte, apply func() error, exchange func([]byte) ([]byte, error), shared bool) []byte {
+func (e *dnsEngine) queryGeneration() uint64 {
 	e.mu.Lock()
-	generation := e.generation
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	return e.generation
+}
+
+func (e *dnsEngine) serveWithResolver(packet []byte, apply func() error, exchange func([]byte) ([]byte, error), peer *peerDNSContext, generation uint64) []byte {
 	request, err := dnsQuestion(packet, false)
 	if err != nil {
 		return dnsErrorReply(packet, dnsmessage.RCodeFormatError)
@@ -453,11 +459,21 @@ func (e *dnsEngine) serveWithResolver(packet []byte, apply func() error, exchang
 		e.mu.Unlock()
 		return dnsErrorReply(packet, dnsmessage.RCodeRefused)
 	}
-	if !shared {
+	host := dnsName(q.Name.String())
+	if peer != nil {
 		e.mu.Lock()
-		watched := e.watchedLocked(dnsName(q.Name.String()))
+		blocked := generation != e.generation || e.peerBlockedLocked(*peer, host)
+		bindOwner := !blocked && peer.iface == "" && e.privateServiceLocked(*peer, host)
 		e.mu.Unlock()
-		if watched {
+		if bindOwner {
+			for _, client := range wgMod.Clients() {
+				if client.IP == peer.ip && !client.Off {
+					peer.owner = client.Pub
+					break
+				}
+			}
+		}
+		if blocked {
 			return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
 		}
 	}
@@ -476,26 +492,60 @@ func (e *dnsEngine) serveWithResolver(packet []byte, apply func() error, exchang
 	if err != nil || m.ID != request.ID || !sameDNSQuestion(m.Questions[0], q) || m.Truncated {
 		return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
 	}
-	if !shared {
-		e.mu.Lock()
-		stillIsolated := generation == e.generation && !e.watchedLocked(dnsName(q.Name.String()))
-		e.mu.Unlock()
-		if !stillIsolated {
-			return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
-		}
+	e.mu.Lock()
+	valid := generation == e.generation
+	watched := e.watchedLocked(host)
+	if peer != nil {
+		valid = valid && !e.peerBlockedLocked(*peer, host)
+		watched = e.privateServiceLocked(*peer, host)
 	}
-	if shared && q.Type == dnsmessage.TypeA && (m.RCode == 0 || m.RCode == dnsmessage.RCodeNameError) {
-		if !e.learn(m, generation, "Запрос через DNS-прокси") {
-			return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
+	e.mu.Unlock()
+	fail := func() []byte { return dnsErrorReply(packet, dnsmessage.RCodeServerFailure) }
+	if !valid {
+		return fail()
+	}
+	if q.Type == dnsmessage.TypeA && (m.RCode == 0 || m.RCode == dnsmessage.RCodeNameError) {
+		if watched {
+			// Do not advertise a longer TTL than the coverage retained locally.
+			repack := false
+			for i, r := range m.Answers {
+				if r.Header.TTL > 3600 {
+					m.Answers[i].Header.TTL = 3600
+					repack = true
+				}
+			}
+			if repack {
+				reply, err = m.Pack()
+				if err != nil {
+					return fail()
+				}
+			}
 		}
-		e.mu.Lock()
-		watched := e.watchedLocked(dnsName(q.Name.String()))
-		e.mu.Unlock()
-		// Новый адрес отдаётся клиенту только после согласования правил.
+		if peer == nil {
+			if !e.learn(m, generation, "Запрос через DNS-прокси") {
+				return fail()
+			}
+		} else if watched {
+			zones, err := configuredIngress()
+			if err != nil || apply == nil || !peer.validSource(zones, wgMod.Clients()) {
+				return fail()
+			}
+			now := e.now()
+			addresses, until := dnsAddresses(m, now)
+			if !e.learnPrivate(*peer, host, dnsEntry{Addresses: addresses, Until: until, Seen: now}, generation) {
+				return fail()
+			}
+		}
 		if watched && apply != nil {
 			if err := apply(); err != nil {
-				return dnsErrorReply(packet, dnsmessage.RCodeServerFailure)
+				return fail()
 			}
+		}
+		e.mu.Lock()
+		valid = generation == e.generation
+		e.mu.Unlock()
+		if !valid {
+			return fail()
 		}
 	}
 	return reply

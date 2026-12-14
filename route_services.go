@@ -6,23 +6,56 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 )
 
 // Services belong to the route revision. The shared flow catalogue supplies
 // templates only. Updating a classifier must not silently change a live exit.
 type routeService struct {
-	Name      string   `json:"name"`
-	Domains   []string `json:"domains,omitempty"`
-	Addresses []string `json:"addresses,omitempty"`
-	Ports     []string `json:"ports,omitempty"`
+	TemplateVersion string   `json:"templateVersion,omitempty"`
+	Name            string   `json:"name"`
+	Domains         []string `json:"domains,omitempty"`
+	Addresses       []string `json:"addresses,omitempty"`
+	Ports           []string `json:"ports,omitempty"`
 }
 
-func serviceTemplates() map[string]routeService {
-	custom, _ := parseFlowCatalog(cfg("flows.catalog", ""))
+// An immutable publication. Drafts are cloned by the editor before editing.
+type catalogSnapshot struct {
+	raw       string
+	custom    flowCatalog
+	templates map[string]routeService
+	version   string
+}
+
+var catalogCache struct {
+	sync.Mutex
+	snapshot *catalogSnapshot
+}
+
+func currentCatalog() *catalogSnapshot {
+	raw := cfg("flows.catalog", "")
+	catalogCache.Lock()
+	defer catalogCache.Unlock()
+	if prev := catalogCache.snapshot; prev != nil && prev.raw == raw {
+		return prev
+	}
+	custom, _ := parseFlowCatalog(raw)
+	next := &catalogSnapshot{raw: raw, custom: custom, templates: buildTemplates(custom)}
+	next.version = fmt.Sprintf("%x", sha256.Sum256([]byte(Version+"\x00"+raw)))
+	catalogCache.snapshot = next
+	return next
+}
+func serviceTemplates() map[string]routeService { return currentCatalog().templates }
+func buildTemplates(custom flowCatalog) map[string]routeService {
 	out := map[string]routeService{}
+	ids := map[string]string{}
 	add := func(key, name string) {
-		id := fmt.Sprintf("svc-%x", sha256.Sum256([]byte(strings.ToLower(name))))[:20]
+		id := ids[name]
+		if id == "" {
+			id = fmt.Sprintf("svc-%x", sha256.Sum256([]byte(strings.ToLower(name))))[:20]
+			ids[name] = id
+		}
 		s := out[id]
 		if s.Name == "" || name < s.Name {
 			s.Name = name
@@ -57,7 +90,7 @@ func validateServices(services map[string]routeService) error {
 	total := 0
 	for id, s := range services {
 		name := strings.ToLower(strings.TrimSpace(s.Name))
-		if !egressIDPattern.MatchString(id) || name == "" || len(s.Name) > 160 || strings.IndexFunc(s.Name, unicode.IsControl) >= 0 || names[name] {
+		if len(s.TemplateVersion) > 64 || !egressIDPattern.MatchString(id) || name == "" || len(s.Name) > 160 || strings.IndexFunc(s.Name, unicode.IsControl) >= 0 || names[name] {
 			return fmt.Errorf("приложение %q: проверьте ID и уникальность названия", s.Name)
 		}
 		names[name] = true
@@ -129,20 +162,21 @@ func (model Routes) activeServices() map[string]routeService {
 // normal DNS proxy's validation, TTL and apply-before-reply behaviour.
 type serviceDomains map[string]bool
 
-func (d serviceDomains) matches(host string) bool {
-	if len(d) == 0 {
-		return false
-	}
-	if d["full:"+host] {
+// Exact name first, then suffixes from most to least specific.
+func visitDomains(host string, includeExact bool, visit func(string) bool) bool {
+	if includeExact && visit("full:"+host) {
 		return true
 	}
 	for host != "" {
-		if d[host] {
+		if visit(host) {
 			return true
 		}
 		_, host, _ = strings.Cut(host, ".")
 	}
 	return false
+}
+func (d serviceDomains) matches(host string) bool {
+	return len(d) > 0 && visitDomains(host, true, func(k string) bool { return d[k] })
 }
 
 func (e *dnsEngine) watchServices(model Routes) {
@@ -152,7 +186,17 @@ func (e *dnsEngine) watchServices(model Routes) {
 			names[d] = true
 		}
 	}
+	zones, _ := configuredIngress()
+	raw := indexRawDNS(model)
+	revision := routeRevision(model) + "|" + cfg(ingressConfigKey, "") + "|" + cfg("zapret.hosts", "")
 	e.mu.Lock()
+	if e.policyRevision != "" && e.policyRevision != revision {
+		e.generation++
+	}
+	e.policyRevision = revision
+	e.rawScopes = raw
+	e.serviceModel = model
+	e.serviceZones = zones
 	e.serviceNames = names
 	e.mu.Unlock()
 }
@@ -168,7 +212,6 @@ func serviceAnswers(s routeService) map[string][]string {
 	}
 	answers := map[string][]string{}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	now := e.now()
 	for host, entry := range e.entries {
 		if !names.matches(host) {
@@ -179,20 +222,20 @@ func serviceAnswers(s routeService) map[string][]string {
 				answers[host] = append(answers[host], ip)
 			}
 		}
-		slices.Sort(answers[host])
+	}
+	e.mu.Unlock()
+	for _, ips := range answers {
+		slices.Sort(ips)
 	}
 	return answers
 }
 
-func (s routeService) resolve() (addresses, ports, missing []string) {
+func (s routeService) resolveIPs(ips []string) (addresses, ports, missing []string) {
 	addresses, ports, _ = parseMatch(strings.Join(slices.Concat(s.Addresses, s.Ports), ", "), false)
-	answers := serviceAnswers(s)
-	for _, ips := range answers {
-		addresses = append(addresses, ips...)
-	}
-	if len(s.Domains) > 0 && len(answers) == 0 {
+	if len(s.Domains) > 0 && len(ips) == 0 {
 		missing = []string{s.Name + " — нет действующих ответов DNS шлюза"}
 	}
+	addresses = append(addresses, ips...)
 	slices.Sort(addresses)
 	return slices.Compact(addresses), ports, missing
 }

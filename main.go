@@ -173,49 +173,7 @@ func main() {
 		return
 	}
 	if *networkCheck {
-		if _, err := parseLocalNetworks(cfg("net.localNetworks", "")); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(2)
-		}
-		pin := cfg("net.pinFlows", "false")
-		if pin != "true" && pin != "false" {
-			fmt.Fprintln(os.Stderr, "net.pinFlows: нужно true или false")
-			os.Exit(2)
-		}
-		dnsSettings, err := readDNSClientSettings(nil)
-		if err == nil {
-			_, err = dnsSettings.plans(Sim)
-		}
-		if err == nil {
-			var exits []*tunnelExit
-			exits, err = configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""), cfg("vpn.externalTUN", ""), extraTransportSettings()...)
-			if err == nil {
-				for _, exit := range exits {
-					Register(exit)
-				}
-				err = loadRoutes()
-			}
-		}
-		if err == nil {
-			err = validateDNSBinding(cfg("dns.egress", ""), cfg("dns.upstream", "127.0.0.53:53"))
-		}
-		if err == nil && familyEnabled("wg-client") {
-			_, err = parseColdWireGuard(cfg(coldWireGuardKey, ""), cfg("vpn.extraWireGuard", ""))
-		}
-		if err == nil {
-			var zones []IngressZone
-			zones, err = configuredIngress()
-			if err == nil && len(zones) != 0 {
-				err = validateIngressRoles(zones, egressProviders())
-			}
-		}
-		if err == nil {
-			_, err = decodeSecureDNS(cfg("dns.secureResolvers", ""))
-		}
-		if err == nil && wgEnabled() {
-			err = validateWGExportDNS(cfg("wg.dns", "1.1.1.1"))
-		}
-		if err != nil {
+		if err := validateStartupNetwork(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
@@ -271,7 +229,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	if err := loadRoutes(); err != nil {
+	if err := readRoutes(true); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
@@ -310,6 +268,61 @@ func main() {
 	if Sim {
 		fmt.Printf("VpnGuard %s — режим имитации. Откройте в браузере: http://%s/\n", Version, addr)
 	}
+	serveGateway(ctx, addr, modulePollsDone)
+}
+
+// Called by the standalone preflight process before any listeners start.
+func validateStartupNetwork() error {
+	if _, err := parseLocalNetworks(cfg("net.localNetworks", "")); err != nil {
+		return err
+	}
+	if pin := cfg("net.pinFlows", "false"); pin != "true" && pin != "false" {
+		return errors.New("net.pinFlows: нужно true или false")
+	}
+	settings, err := readDNSClientSettings(nil)
+	if err != nil {
+		return err
+	}
+	if _, err = settings.plans(Sim); err != nil {
+		return err
+	}
+	exits, err := configuredTunnelExits(cfg("vpn.extraWireGuard", ""), cfg("vpn.olcRTC", ""), cfg("vpn.externalTUN", ""), extraTransportSettings()...)
+	if err != nil {
+		return err
+	}
+	for _, exit := range exits {
+		Register(exit)
+	}
+	if err = loadRoutes(); err != nil {
+		return err
+	}
+	if err = validateDNSBinding(cfg("dns.egress", ""), cfg("dns.upstream", "127.0.0.53:53")); err != nil {
+		return err
+	}
+	if familyEnabled("wg-client") {
+		if _, err = parseColdWireGuard(cfg(coldWireGuardKey, ""), cfg("vpn.extraWireGuard", "")); err != nil {
+			return err
+		}
+	}
+	zones, err := configuredIngress()
+	if err != nil {
+		return err
+	}
+	if len(zones) != 0 {
+		if err = validateIngressRoles(zones, egressProviders()); err != nil {
+			return err
+		}
+	}
+	if _, err = decodeSecureDNS(cfg("dns.secureResolvers", "")); err != nil {
+		return err
+	}
+	if wgEnabled() {
+		return validateWGExportDNS(cfg("wg.dns", "1.1.1.1"))
+	}
+	return nil
+}
+
+func serveGateway(ctx context.Context, addr string, modulePollsDone <-chan struct{}) {
 	httpsAddr, cert, key := os.Getenv("VPNGUARD_HTTPS_LISTEN"), os.Getenv("VPNGUARD_TLS_CERT"), os.Getenv("VPNGUARD_TLS_KEY")
 	if (httpsAddr != "" || cert != "" || key != "") && (httpsAddr == "" || cert == "" || key == "") {
 		fmt.Fprintln(os.Stderr, "для HTTPS укажите адрес, сертификат и ключ")

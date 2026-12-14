@@ -66,17 +66,15 @@ var builtinFlowRules = func() flowCatalog {
 	return rules
 }()
 
-func (rules flowCatalog) service(name string) string {
-	if app := rules["full:"+name]; app != "" {
-		return app
-	}
-	for name != "" {
-		if app := rules["domain:"+name]; app != "" {
-			return app
+func (rules flowCatalog) service(name string) (app string) {
+	visitDomains(name, true, func(k string) bool {
+		if !strings.HasPrefix(k, "full:") {
+			k = "domain:" + k
 		}
-		_, name, _ = strings.Cut(name, ".")
-	}
-	return ""
+		app = rules[k]
+		return app != ""
+	})
+	return app
 }
 
 // A cached address can be shared by unrelated services. Suppress a hint if
@@ -85,16 +83,17 @@ func flowDNSHints(e *dnsEngine, now time.Time) map[string]string {
 	if e == nil {
 		return nil
 	}
-	custom, _ := parseFlowCatalog(cfg("flows.catalog", ""))
+	custom := currentCatalog().custom
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	tracked, observed := snapshotDNSRecords(e.entries), snapshotDNSRecords(e.flowNames)
+	e.mu.Unlock()
 	hints := map[string]string{}
-	observe := func(name string, entry dnsEntry) {
+	observe := func(name string, entry dnsRecord) {
 		service := custom.service(name)
 		if service == "" {
 			service = builtinFlowRules.service(name)
 		}
-		for ip, expires := range entry.Addresses {
+		for ip, expires := range entry.addresses {
 			if !expires.After(now) {
 				continue
 			}
@@ -105,11 +104,11 @@ func flowDNSHints(e *dnsEngine, now time.Time) map[string]string {
 			}
 		}
 	}
-	for name, entry := range e.entries {
-		observe(name, entry)
+	for _, entry := range tracked {
+		observe(entry.host, entry)
 	}
-	for name, entry := range e.flowNames {
-		observe(name, entry)
+	for _, entry := range observed {
+		observe(entry.host, entry)
 	}
 	return hints
 }

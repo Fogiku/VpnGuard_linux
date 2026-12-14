@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"sort"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 	"vpnguard/internal/dnsmessage"
+	"vpnguard/internal/work"
 )
 
 type dnsEntry struct {
@@ -21,6 +23,13 @@ type dnsEntry struct {
 	Seen      time.Time
 }
 type dnsEngine struct {
+	private                map[string]*peerDNSCache
+	rawScopes              rawDNSScopes
+	serviceModel           Routes
+	serviceZones           []IngressZone
+	policyRevision         string
+	capacityFailures       uint64
+	queriesByName          work.KeyedFlight[dnsQueryKey, error]
 	flowNames              map[string]dnsEntry
 	videoHosts             map[string]time.Time
 	peers                  map[dnsPeerKey]*dnsPeerStats
@@ -48,7 +57,10 @@ func newDNSEngine(exchange func([]byte) ([]byte, error)) *dnsEngine {
 func dnsName(name string) string        { return strings.ToLower(strings.TrimSuffix(name, ".")) }
 func dnsMatches(name, root string) bool { return name == root || strings.HasSuffix(name, "."+root) }
 func (e *dnsEngine) watchedLocked(name string) bool {
-	if e.applicationNames[name] || e.serviceNames.matches(name) {
+	return e.serviceNames.matches(name) || e.sharedOnlyLocked(name)
+}
+func (e *dnsEngine) sharedOnlyLocked(name string) bool {
+	if e.applicationNames[name] {
 		return true
 	}
 	for root := range e.tracked {
@@ -132,7 +144,7 @@ func dnsAddresses(m dnsmessage.Message, now time.Time) (map[string]time.Time, ti
 				nextTTL = min(nextTTL, r.Header.TTL)
 			case *dnsmessage.AResource:
 				ttl := min(pathTTL, r.Header.TTL)
-				if ttl == 0 || len(addresses) >= 64 {
+				if ttl == 0 || len(addresses) > 64 {
 					continue
 				}
 				ip := net.IP(body.A[:])
@@ -216,35 +228,9 @@ func (e *dnsEngine) learn(m dnsmessage.Message, generation uint64, source string
 	if !e.watchedLocked(name) {
 		return true
 	}
-	if _, exists := e.entries[name]; !exists && len(e.entries) >= 512 {
-		var oldest string
-		var seen time.Time
-		for key, value := range e.entries {
-			if _, root := e.tracked[key]; root {
-				continue
-			}
-			if oldest == "" || value.Seen.Before(seen) {
-				oldest, seen = key, value.Seen
-			}
-		}
-		if oldest == "" {
-			return true
-		}
-		delete(e.entries, oldest)
+	if !e.storeLocked(e.entries, 512, name, dnsEntry{Addresses: addresses, Until: until, Seen: now, Source: source}) {
+		return false
 	}
-	// Старые ответы CDN нужны клиентам до их собственного срока, даже при ротации.
-	for ip, expiry := range e.entries[name].Addresses {
-		if expiry.After(now) {
-			if next, ok := addresses[ip]; ok {
-				if expiry.After(next) {
-					addresses[ip] = expiry
-				}
-			} else if len(addresses) < 64 {
-				addresses[ip] = expiry
-			}
-		}
-	}
-	e.entries[name] = dnsEntry{Addresses: addresses, Until: until, Seen: now, Source: source}
 	delete(e.retry, name)
 	return true
 }
@@ -252,6 +238,9 @@ func (e *dnsEngine) query(name string) error {
 	e.mu.Lock()
 	generation := e.generation
 	e.mu.Unlock()
+	return e.queriesByName.Do(dnsQueryKey{name, generation}, func() error { return e.queryOnce(name, generation) })
+}
+func (e *dnsEngine) queryOnce(name string, generation uint64) error {
 	packet, err := dnsRequest(name)
 	if err == nil {
 		var reply []byte
@@ -287,11 +276,6 @@ func (e *dnsEngine) query(name string) error {
 		}
 	}
 	return err
-}
-
-func (e *dnsEngine) lookup(name string) []string {
-	ips, _ := e.lookupCoverage(name)
-	return ips
 }
 
 // A live subdomain answer does not establish that the root still resolves.
@@ -392,19 +376,46 @@ func (e *dnsEngine) refresh() {
 	}
 	changed := false
 	for name, entry := range e.entries {
-		for ip, expiry := range entry.Addresses {
+		for _, expiry := range entry.Addresses {
 			if !expiry.After(now) {
-				delete(entry.Addresses, ip)
+				entry.Addresses = maps.Clone(entry.Addresses)
+				maps.DeleteFunc(entry.Addresses, func(_ string, t time.Time) bool { return !t.After(now) })
+				e.entries[name] = entry
 				if e.watchedLocked(name) {
 					changed = true
 				}
+				break
 			}
 		}
 		if len(entry.Addresses) == 0 && now.Sub(entry.Seen) > time.Hour {
 			delete(e.entries, name)
 		}
 	}
+	for ip, cache := range e.private {
+		for host, entry := range cache.entries {
+			for _, expiry := range entry.Addresses {
+				if !expiry.After(now) {
+					live := maps.Clone(entry.Addresses)
+					maps.DeleteFunc(live, func(_ string, t time.Time) bool { return !t.After(now) })
+					entry.Addresses = live
+					cache.entries[host] = entry
+					changed = true
+					break
+				}
+			}
+			if len(entry.Addresses) == 0 {
+				delete(cache.entries, host)
+			}
+		}
+		if len(cache.entries) == 0 {
+			delete(e.private, ip)
+		}
+	}
 	e.mu.Unlock()
+	if changed && routeAgentRunning && !routesStarting.Load() {
+		applySoon("DNS: истёк TTL")
+	}
+	changed = false
 	for _, name := range roots {
 		if workers.Context().Err() != nil {
 			return

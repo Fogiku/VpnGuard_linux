@@ -18,7 +18,23 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test ./...
+      - name: Run unit tests and report skipped cases
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -json ./... | tee "$RUNNER_TEMP/go-tests.jsonl" | python3 -c '
+          import json, os, sys
+          skipped = []
+          for event in map(json.loads, sys.stdin):
+              if event["Action"] == "output":
+                  print(event["Output"], end="")
+              if event["Action"] == "skip" and "Test" in event:
+                  skipped.append(event["Package"] + "." + event["Test"])
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print("Go unit tests skipped", len(skipped), file=summary)
+              for test in skipped:
+                  print("-", test, file=summary)
+          '
   race:
     runs-on: ubuntu-24.04
     steps:
@@ -54,7 +70,7 @@ jobs:
           path: |
             ${{ runner.temp }}/stage0.json
             ${{ runner.temp }}/application-transport.log
-      - run: python3 -m unittest discover -s deploy
+      - run: python3 -m unittest discover -s deploy -v
   root-netns:
     strategy:
       fail-fast: false
@@ -96,6 +112,7 @@ jobs:
           kernel_test sudo unshare --net env PYTHONPATH="$RUNNER_TEMP/path-libs" VPNGUARD_TEST_DISCORD_PATH=1 sh -c 'ip link set lo up && VPNGUARD_TEST_WG_PATH=1 "$1" -test.run "^TestWireGuardClientPolicy$" -test.v' sh "$RUNNER_TEMP/vpnguard-path.test"
           kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestZapretCountersKernel$' -test.v
           kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestClientDefaultIsolatedKernel$' -test.v
+          kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestAuditScopedDNSIsolatedKernel$' -test.v
           kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSCoverageIsolatedKernel$' -test.v
           kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestFlowPinningIsolatedKernel$' -test.v
           kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSInterfaceAccessIsolatedKernel$' -test.v

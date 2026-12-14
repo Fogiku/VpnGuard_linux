@@ -55,7 +55,7 @@ def write_original(raw):
 def change_name(record, label):
     routes = json.loads(base64.b64decode(record['original']))
     routes['profiles'][0]['name'] += label
-    api('routes', {'routes': routes})
+    api('routes', {'routes': routes, 'revision': api('state?page=routes')['routes']['revision']})
     change = json.loads((DATA / 'routes-pending.json').read_text())
     if change['status'] != 'awaiting_confirmation' or change['kernelChanged']:
         raise RuntimeError('probe did not remain a metadata-only confirmation operation')
@@ -98,7 +98,7 @@ def main():
         state = api('state')
         if state['routes']['pending'] or not any(e['id'] == record['ackId'] and e['status'] == 'committed' for e in state['routes']['events']):
             raise RuntimeError('operation was not confirmed')
-        api('routes', {'routes': json.loads(original)})
+        api('routes', {'routes': json.loads(original), 'revision': api('state?page=routes')['routes']['revision']})
         pending = api('state')['routes']['pending']
         api('routeconfirm', {'id': pending['id']})
         if json.loads((DATA / 'routes.json').read_bytes()) != json.loads(original):

@@ -28,6 +28,17 @@ func Rollback() error {
 	return RollbackFrom("")
 }
 func setRoutes(n Routes) error {
-	return setRoutesFrom(n, "")
+	rtMu.Lock()
+	rev := routeRevision(rt)
+	rtMu.Unlock()
+	return setRoutesRevision(n, "", rev)
 }
 func buildState() map[string]any { return buildPageState("", 0, "") }
+func (e *dnsEngine) lookup(name string) []string {
+	ips, _ := e.lookupCoverage(name)
+	return ips
+}
+
+func (e *dnsEngine) serve(packet []byte, apply func() error) []byte {
+	return e.serveWithResolver(packet, apply, e.exchange, nil, e.queryGeneration())
+}

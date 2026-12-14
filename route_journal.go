@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"vpnguard/internal/storage"
 )
 
 //go:embed deploy/route_guard.py
@@ -33,6 +34,7 @@ type routeChange struct {
 	Network       map[string]*string `json:"network"`
 	KernelChanged bool               `json:"kernelChanged"`
 	AwaitAck      bool               `json:"awaitAck"`
+	KeepUndo      bool               `json:"keepUndo,omitempty"`
 	KeepLast      bool               `json:"keepLast"`
 	Requester     string             `json:"requester"`
 }
@@ -238,7 +240,8 @@ func restoreRouteConfiguration(c *routeChange) error {
 	if err == nil {
 		err = saveFile("config.json", b)
 	}
-	if err != nil {
+	var committed *storage.DurabilityError
+	if err != nil && !errors.As(err, &committed) {
 		cfgMap = old
 	}
 	cfgMu.Unlock()
@@ -271,15 +274,17 @@ func finishRouteChange(c *routeChange, status string) error {
 	if err := persistRouteChange(c); err != nil {
 		return err
 	}
-	if status == "committed" && c.KeepLast {
+	if status == "committed" && !c.KeepUndo && c.KeepLast {
 		if err := saveJSON(routeLastFile, c); err != nil {
 			return err
 		}
+		updateUndoDescription(c)
 		previousState = c.Before
-	} else if status == "committed" {
+	} else if status == "committed" && !c.KeepUndo {
 		if err := os.Remove(filepath.Join(DataDir, routeLastFile)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+		updateUndoDescription(nil)
 		previousState = nil
 	}
 	if err := recordRouteEvent(c, status); err != nil {
@@ -332,7 +337,7 @@ func routeOperation(reason string, awaitAck, keepLast bool, fn func() error) err
 			return fmt.Errorf("реестр сетевых ресурсов: %w", err)
 		}
 	}
-	c := &routeChange{ID: fmt.Sprint(time.Now().UnixNano()), Reason: reason, Status: "preparing", Deadline: time.Now().Add(90 * time.Second).Unix(), AwaitAck: awaitAck, KeepLast: keepLast}
+	c := &routeChange{ID: fmt.Sprint(time.Now().UnixNano()), Reason: reason, Status: "preparing", Deadline: time.Now().Add(90 * time.Second).Unix(), AwaitAck: awaitAck, KeepUndo: !awaitAck, KeepLast: keepLast}
 	c.Timer = "vpnguard-routes-" + c.ID
 	activeRouteChange = c
 	defer func() { activeRouteChange = nil }()

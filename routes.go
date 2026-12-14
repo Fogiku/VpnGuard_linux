@@ -27,6 +27,7 @@ import (
 type routeApplyStatus struct {
 	Text        string
 	CanRollback bool
+	UndoReason  string
 	Flows       flowChangeReport
 }
 
@@ -34,8 +35,22 @@ var routeApplyView atomic.Pointer[routeApplyStatus]
 var appliedDNS atomic.Pointer[map[string][]string]
 
 func init() { routeApplyView.Store(&routeApplyStatus{}) }
+
+// applyMu owns the undo description after startup. Do not unmarshal
+// a full kernel snapshot on every DNS query.
+var undoDescription string
+
+func updateUndoDescription(last *routeChange) {
+	undoDescription = ""
+	if last != nil && last.AwaitAck && last.KeepLast {
+		undoDescription = last.Reason
+		if at, err := strconv.ParseInt(last.ID, 10, 64); err == nil {
+			undoDescription += " · " + time.Unix(0, at).UTC().Format(time.RFC3339)
+		}
+	}
+}
 func publishRouteApply() {
-	routeApplyView.Store(&routeApplyStatus{applyInfo, previousState != nil, lastFlowChange})
+	routeApplyView.Store(&routeApplyStatus{Text: applyInfo, Flows: lastFlowChange, CanRollback: undoDescription != "", UndoReason: undoDescription})
 }
 
 type Rule struct {
@@ -112,7 +127,9 @@ func defaultRoutes() Routes {
 		Clients: map[string]string{}, Overrides: map[string][]Rule{},
 		Policy: map[string]ExitPolicy{"meduza": {Reserve: "awg", IfDown: "block"}, "awg": {Reserve: "meduza", IfDown: "block"}, "zapret": {Reserve: "meduza", IfDown: "block"}}}
 }
-func loadRoutes() error {
+func loadRoutes() error { return readRoutes(false) }
+
+func readRoutes(persistMigration bool) error {
 	var next Routes
 	raw, err := os.ReadFile(filepath.Join(DataDir, "routes.json"))
 	switch {
@@ -124,8 +141,24 @@ func loadRoutes() error {
 		if err := json.Unmarshal(raw, &next); err != nil {
 			return fmt.Errorf("routes.json: %w", err)
 		}
+		migrated := migrateReservedProfile(&next)
 		if err := validateRoutes(&next); err != nil {
 			return fmt.Errorf("routes.json: %w", err)
+		}
+		if err := validateRouteStructure(next); err != nil {
+			return fmt.Errorf("routes.json: %w", err)
+		}
+		// An update guard verifies the original file hash until confirmation.
+		// During this window use the migrated model only in memory.
+		if migrated && persistMigration && requireNoRelease() == nil {
+			backup := fmt.Sprintf("routes-before-global-%x.json", sha256.Sum256(raw))
+			if err := saveFile(backup, raw); err != nil {
+				return err
+			}
+			if err := saveJSON("routes.json", next); err != nil {
+				return err
+			}
+			Log("INFO", "Зарезервированный ID профиля заменён, исходный файл %s", backup)
 		}
 	}
 	if next.Clients == nil {
@@ -138,6 +171,11 @@ func loadRoutes() error {
 		next.Policy = map[string]ExitPolicy{}
 	}
 	rt = next
+	if persistMigration {
+		last, _ := readRouteChange(routeLastFile)
+		updateUndoDescription(last)
+		publishRouteApply()
+	}
 	return nil
 }
 
@@ -209,8 +247,11 @@ func parseMatch(text string, resolve bool) ([]string, []string, error) {
 	return resolveMatch(text, resolve, nil)
 }
 
+func matchTokens(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+}
 func resolveMatch(text string, resolve bool, missing *[]string) (addrs, ports []string, err error) {
-	for _, tok := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+	for _, tok := range matchTokens(text) {
 		tok = strings.ToLower(strings.TrimSpace(tok))
 		address, _ := netip.ParseAddr(tok)
 		switch {
@@ -306,6 +347,9 @@ func validateRoutes(r *Routes) error {
 			return errors.New("названия профилей должны быть непустыми и разными")
 		}
 		names[n] = true
+		if p.ID == globalEgressID {
+			return errors.New("ID global зарезервирован для глобальной политики")
+		}
 		if strings.TrimSpace(p.ID) == "" || ids[p.ID] {
 			return errors.New("идентификатор профиля пуст или повторяется")
 		}
@@ -389,8 +433,6 @@ func validateRoutes(r *Routes) error {
 	}
 	return nil
 }
-func profileOf(ip string) string { return rt.profileOf(ip) }
-
 func (rt Routes) profileOf(ip string) string {
 	if p, ok := rt.Clients[ip]; ok {
 		for _, x := range rt.Profiles {
@@ -423,11 +465,18 @@ type compiledRoutes struct {
 	beforeNFT, afterNFT [][]string
 }
 
+func (p compiledRoutes) ipFingerprint() string {
+	data, _ := json.Marshal(p.ipCommands())
+	return string(data)
+}
 func (p compiledRoutes) ipCommands() [][]string {
 	return append(append([][]string(nil), p.beforeNFT...), p.afterNFT...)
 }
 
 func routeAddressSet(tag string) string {
+	if strings.HasPrefix(tag, "private/") {
+		return fmt.Sprintf("mp_%x", sha256.Sum256([]byte(tag)))
+	}
 	if strings.HasPrefix(tag, "lan/") {
 		return fmt.Sprintf("ml_%x", sha256.Sum256([]byte(tag)))
 	}
@@ -592,11 +641,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		}
 	}
 	var sets, lines []string
-	type ruleMatch struct {
-		addresses, ports []string
-		pendingDNS       bool
-		missing          []string
-	}
+	services := snapshotServices(model, zones, clients)
 	matches := make(map[string]ruleMatch)
 	dpiConditions := make(map[string][]dpiRouteMatch)
 	marks := make(map[string]int)
@@ -697,30 +742,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			}
 			return
 		}
-		text := model.condition(r)
-		id, service := serviceID(r)
-		cacheKey := text
-		if service {
-			cacheKey = "service:" + id
-		}
-		match, found := matches[cacheKey]
-		if !found {
-			if service {
-				match.addresses, match.ports, match.missing = model.Services[id].resolve()
-				match.pendingDNS = len(match.addresses) == 0
-			} else {
-				match.addresses, match.ports, _ = resolveMatch(text, true, &match.missing)
-				if len(match.addresses) == 0 {
-					for _, token := range strings.FieldsFunc(text, func(c rune) bool { return c == ',' || unicode.IsSpace(c) }) {
-						if reDomain.MatchString(strings.ToLower(strings.TrimSpace(token))) {
-							match.pendingDNS = true
-							break
-						}
-					}
-				}
-			}
-			matches[cacheKey] = match
-		}
+		text, match := resolveRuleMatch(model, r, src, services, matches)
 		if len(match.missing) > 0 {
 			plan.missingDNS[key] = match.missing
 			plan.dnsConditions[key] = text
@@ -750,77 +772,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			lines = append(lines, "    # правило пропущено: адреса не определились")
 		}
 	}
-	members := map[string][]string{}
-	for _, c := range append(slices.Clone(clients), lanPolicyClients(model, zones)...) {
-		if c.Off {
-			continue
-		}
-		for _, r := range model.Overrides[c.IP] {
-			if !r.Last {
-				emit("ip saddr "+c.IP, r, "ov_"+c.IP+"_"+r.ID)
-			}
-		}
-		p := lanProfile(model, zones, c.IP)
-		members[p] = append(members[p], c.IP)
-	}
-	for _, p := range model.Profiles {
-		if len(members[p.ID]) == 0 {
-			continue
-		}
-		sets = append(sets, fmt.Sprintf("  set c_%s { type ipv4_addr; elements = { %s } }", reID.ReplaceAllString(p.ID, "_"), strings.Join(members[p.ID], ", ")))
-		src := "ip saddr @c_" + reID.ReplaceAllString(p.ID, "_")
-		for _, r := range p.Rules {
-			if !r.Last {
-				emit(src, r, p.ID+"_"+r.ID)
-			}
-		}
-		// A peer fallback replaces only the profile fallback for this source.
-		for _, ip := range members[p.ID] {
-			for _, r := range model.Overrides[ip] {
-				if r.Last {
-					emit("ip saddr "+ip, r, "ov_"+ip+"_"+r.ID)
-				}
-			}
-		}
-		for _, r := range p.Rules {
-			if r.Last {
-				emit(src, r, p.ID+"_"+r.ID)
-			}
-		}
-	}
-	for _, ip := range members[globalEgressID] {
-		src := "ip saddr " + ip
-		for _, r := range model.Overrides[ip] {
-			if r.Last {
-				emit(src, r, "ov_"+ip+"_"+r.ID)
-			}
-		}
-		emit(src, Rule{Exit: globalEgressID, Last: true}, "lan_global_fallback")
-	}
-	for _, network := range lanPolicies {
-		if network.Object.Type != "network" || network.Object.Profile == "" {
-			continue
-		}
-		for _, p := range model.Profiles {
-			if p.ID == network.Object.Profile {
-				for _, rule := range p.Rules {
-					emit(network.match(), rule, "lan_"+network.ID+"_"+rule.ID)
-				}
-			}
-		}
-	}
-	if model.Global != nil {
-		for _, network := range lanPolicies {
-			if network.Object.Type == "network" {
-				emit(network.match(), Rule{Exit: globalEgressID, Last: true}, "lan_global_fallback")
-			}
-		}
-	}
-	if len(zones) != 0 && len(model.Profiles) != 0 {
-		for _, r := range model.Profiles[0].Rules {
-			emit("iifname "+ingressInterfaces(zones), r, "lan/"+model.Profiles[0].ID+"_"+r.ID)
-		}
-	}
+	emitSourcePolicies(model, zones, clients, lanPolicies, services, emit, func(set string) { sets = append(sets, set) })
 	var b strings.Builder
 	b.WriteString("# VpnGuard: создано автоматически, вручную не править\ntable inet vpnguard\ndelete table inet vpnguard\ntable inet vpnguard {\n")
 	b.WriteString(strings.Join(sets, "\n"))
@@ -1074,7 +1026,7 @@ func applyLocked(reason string) error {
 	}
 	plan := compileRoutes(reg)
 	script := plan.nft
-	ipBytes, _ := json.Marshal(plan.ipCommands())
+	ipKey := plan.ipFingerprint()
 	checkKernel := liveKernel()
 	var repairIP [][]string
 	if checkKernel {
@@ -1088,7 +1040,7 @@ func applyLocked(reason string) error {
 		}
 	}
 	ipDrift := len(repairIP) > 0
-	same := script == applied && string(ipBytes) == appliedIP && !ipDrift
+	same := script == applied && ipKey == appliedIP && !ipDrift
 	if same && checkKernel {
 		digest, view, err := kernelDigest(script)
 		same = err == nil && appliedKernelDigest == digest
@@ -1152,7 +1104,7 @@ func applyLocked(reason string) error {
 		Decide("ERROR", "Маршруты: nft отклонил правила (%s) → оставлены прежние. %s", reason, strings.TrimSpace(out))
 		return errors.New("nft: " + strings.TrimSpace(out))
 	}
-	if !checkKernel && string(ipBytes) != appliedIP {
+	if !checkKernel && ipKey != appliedIP {
 		for _, c := range plan.afterNFT {
 			if out, code := run("ip", c...); code != 0 && !(len(c) > 1 && c[0] == "rule" && c[1] == "del") {
 				cause := fmt.Errorf("ip %v: %s", c, out)
@@ -1184,7 +1136,7 @@ func applyLocked(reason string) error {
 		appliedKernelDigest, lastFlowChange = digest, report
 	}
 	appliedDNS.Store(&plan.missingDNS)
-	appliedIP = string(ipBytes)
+	appliedIP = ipKey
 	applied = script
 	setAppliedLANPaths(plan.lanPaths)
 	previousState = before
@@ -1205,6 +1157,9 @@ func RollbackFrom(requester string) error {
 			return errors.New("предыдущего набора правил нет")
 		}
 		owners := wgMod.peerAddresses()
+		if !last.KeepLast || !last.AwaitAck {
+			return errors.New("нет сохранённого пользовательского изменения")
+		}
 		if last.PeerOwners == nil || !maps.Equal(last.PeerOwners, owners) || !snapshotMatchesPeers(last.Before, owners) {
 			return errors.New("состав клиентов WG изменился или не записан в снимке; этот откат недоступен")
 		}
@@ -1217,10 +1172,12 @@ func RollbackFrom(requester string) error {
 				return err
 			}
 		}
-		if err := markRouteKernelChange(); err != nil {
+		// Emergency recovery keeps its kernel image. User undo rebuilds the
+		// selected configuration against current peers, addresses and TTLs.
+		if err := validateRoutes(&last.Model); err != nil {
 			return err
 		}
-		if err := last.Before.restore(); err != nil {
+		if err := validateRouteStructure(last.Model); err != nil {
 			return err
 		}
 		if err := restoreRouteConfiguration(last); err != nil {
@@ -1232,6 +1189,9 @@ func RollbackFrom(requester string) error {
 			}
 		}
 		applied, appliedIP = "", ""
+		if err := applyLocked("ручной откат"); err != nil {
+			return err
+		}
 		applyInfo = time.Now().Format("15:04:05") + " · откат, проверяется связь"
 		return nil
 	})
@@ -1285,15 +1245,9 @@ func startRoutes() {
 		}
 	})
 }
-func setRoutesFrom(n Routes, requester string) error {
-	return setRoutesRevision(n, requester, "")
-}
 
 func setRoutesRevision(n Routes, requester, revision string) error {
-	if err := validateRoutes(&n); err != nil {
-		return err
-	}
-	if err := validateRouteEdits(n); err != nil {
+	if err := prepareRouteEdit(&n, revision); err != nil {
 		return err
 	}
 	applyMu.Lock()
@@ -1301,36 +1255,14 @@ func setRoutesRevision(n Routes, requester, revision string) error {
 	return routeOperation("изменение маршрутов в веб-интерфейсе", true, true, func() error {
 		rtMu.Lock()
 		current := routeRevision(rt)
-		existingLAN := rt.LAN
 		rtMu.Unlock()
-		if revision != "" && current != revision {
-			return errors.New("Маршруты изменились. Обновите страницу и повторите изменение")
-		}
-		if n.LAN == nil && len(existingLAN) != 0 {
-			n.LAN = existingLAN
-			if err := validateRoutes(&n); err != nil {
-				return err
-			}
-		}
-		for id, before := range existingLAN {
-			after, exists := n.LAN[id]
-			if !exists || after.Interface != before.Interface || after.Type != before.Type || after.Via != before.Via {
-				return fmt.Errorf("%s: регистрацию нужно менять в «Клиенты и сети»", id)
-			}
+		if current != revision {
+			return errStaleRouteEdit
 		}
 		activeRouteChange.Requester = requester
 		change, err := ensureRouteJournal()
 		if err != nil {
 			return err
-		}
-		if n.Clients == nil {
-			n.Clients = map[string]string{}
-		}
-		if n.Overrides == nil {
-			n.Overrides = map[string][]Rule{}
-		}
-		if n.Policy == nil {
-			n.Policy = map[string]ExitPolicy{}
 		}
 		rtMu.Lock()
 		rt = n
@@ -1352,6 +1284,7 @@ func routeFingerprint(r Routes) string {
 	copy.Services = copy.activeServices()
 	for id, s := range copy.Services {
 		s.Name = ""
+		s.TemplateVersion = ""
 		copy.Services[id] = s
 	}
 	for i := range copy.Profiles {

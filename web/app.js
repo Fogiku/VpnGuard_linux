@@ -542,7 +542,7 @@ const hero = (lvl, title, text, extra) => `<div class="card hero st${lvl}"><div 
 const decisions = n => `<pre class="lgv" style="margin:0">${S.decisions.slice(-n).reverse().map(l => `<span class="${l.lvl === 'ERROR' ? 'le' : l.lvl === 'WARN' ? 'lw' : 'li'}">${l.t}  ${esc(l.text)}</span>`).join('') || '<span class="li">Решений пока нет</span>'}</pre>`;
 let LASTHTML = '', LASTPAGE = '';
 function setHtml(html, key) {
-  if ((key && key === LASTKEY) || (LASTPAGE === PAGE && LASTHTML === html)) return false;
+  if (LASTPAGE === PAGE && (key ? key === LASTKEY : LASTHTML === html)) return false;
   const open = new Map(Array.from($('page').querySelectorAll('details[data-details-key]'), el => [el.dataset.detailsKey, el.open]));
   LASTKEY = key || ''; LASTHTML = html; LASTPAGE = PAGE;
   $('page').innerHTML = html;
@@ -1705,19 +1705,6 @@ function downloadDiagnosticReport(checks, state) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
-let providerBusy = false;
-async function requestDiagnosticAdvice() {
-  if (providerBusy) return;
-  providerBusy = true;
-  try {
-    const r = await post('diag/recommendation', {}, true);
-    if (!r || PAGE !== 'diag') return;
-    const reasons = {disabled:'Провайдер выключен.', busy:'Другой запрос уже выполняется.', invalid_endpoint:'Проверьте адрес провайдера.', unavailable:'Провайдер недоступен.', invalid_response:'Ответ провайдера не соответствует формату.'};
-    const confidence = {low:'низкая', medium:'средняя', high:'высокая'};
-    const advice = r.advice ? `<p>${esc(r.advice.recommendation)}</p><p class="sub">Уверенность по оценке провайдера — ${esc(confidence[r.advice.confidence])}.</p>` : `<p>${esc(reasons[r.status])}</p>`;
-    modal(`<div class="sec">Рекомендация провайдера</div>${advice}<b>Локальный анализ</b><p>${esc(r.local.summary)}</p><ul>${r.local.observations.map(o => `<li>${esc(o)}</li>`).join('')}</ul><button type="button" onclick="closeModal()">Закрыть</button>`);
-  } finally { providerBusy = false; }
-}
 let diagnosticPending = false;
 let diagnosticRunQueued = false;
 async function pDiag(run = false) {

@@ -336,6 +336,10 @@ def replay(binary, executable):
                     content.locator("#frule button[type=submit]").click()
                     rule = content.locator("[data-rule]").filter(has_text="Example Voice")
                     expect(rule).to_contain_text("udp:3000-3010")
+                    content.locator("#route-io").click()
+                    page.locator("#route-validate").click()
+                    expect(page.locator("#route-preview")).to_contain_text("Сервис · Example Voice")
+                    page.keyboard.press("Escape")
                     rule.get_by_role("button", name="Изменить").click()
                     assert page.locator("#edit-preset").input_value().startswith("service:")
                     page.keyboard.press("Escape")
@@ -377,6 +381,20 @@ def replay(binary, executable):
                     expect(own).to_have_count(0)
                     content.locator("#nrs").select_option(pc1)
                     expect(own).to_contain_text(pc1)
+
+                    visit("Приложения и сервисы")
+                    content.locator("#service-search").fill("Discord")
+                    content.locator(".service-entry:visible [data-service-edit]").click()
+                    editor.locator("#service-copy").select_option(index=1)
+                    editor.locator("#service-name").fill("Voice Copy")
+                    editor.locator("#service-ports").fill("udp:9000")
+                    editor.get_by_role("button", name="Сохранить").click()
+                    expect(editor).to_have_count(0)
+                    copied = json.loads((root / "routes.json").read_text())
+                    assert copied["overrides"] == after["overrides"]
+                    copy_id = next(k for k, s in copied["services"].items() if s["name"] == "Voice Copy")
+                    assert any(r.get("match") == "service:" + copy_id for p in copied["profiles"] for r in p["rules"])
+                    assert all(copied["services"][k] == v for k, v in after["services"].items())
 
                     # Inheriting the global policy must not hide an existing
                     # override or allow it to become a profile-wide rule.

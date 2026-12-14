@@ -1,7 +1,7 @@
 'use strict';
-// Compare only explicit conditions in the displayed order, including personal
-// overrides. A shared DNS address is not proof that two names are equivalent.
-function earlierRouteMatches(list, presets, services) {
+// Display priority conflicts in effective order, including common live DNS addresses.
+// This is an overlap warning, not proof of application identity.
+function earlierRouteMatches(list, presets, services, commonIPs = {}) {
   const parsed = list.map(({r}) => {
     if (r.disabled || r.last) return null;
     const app = ruleService(r,services);
@@ -23,7 +23,7 @@ function earlierRouteMatches(list, presets, services) {
         addresses.push([token, 0, 0]);
       } else return null;
     }
-    return addresses.length || ports.length ? {addresses, ports} : null;
+    return addresses.length || ports.length ? {addresses, ports, service:app ? r.match.trim().slice(8) : ''} : null;
   });
   const intersects = (a,b) => {
     if (a === 'ip' || b === 'ip') return a === b;
@@ -35,7 +35,9 @@ function earlierRouteMatches(list, presets, services) {
   return parsed.map((rule, index) => {
     if (rule) for (let i = 0; i < index; i++) {
       const earlier = parsed[i];
-      if (earlier && overlap(earlier.ports, rule.ports) && overlap(earlier.addresses, rule.addresses)) return i + 1;
+      if (!earlier || !overlap(earlier.ports, rule.ports)) continue;
+      if (overlap(earlier.addresses, rule.addresses) ||
+          (rule.service && earlier.service && Object.hasOwn(commonIPs, rule.service) && commonIPs[rule.service].includes(earlier.service))) return i + 1;
     }
     return null;
   });
@@ -65,7 +67,7 @@ function pRoutes() {
   const { P, c, list } = ruleList(), mine = R.clients.filter(x => x.profile === P.id);
   const defaultExit = featureVisible('meduza') ? 'meduza' : 'direct';
   if (!c) SELC = '';
-  const earlier = earlierRouteMatches(list, R.presets, R.configuration.services);
+  const earlier = earlierRouteMatches(list, R.presets, R.configuration.services, R.sharedIPs?.[c?.ip] || R.sharedIPs?.common);
   const whys = [...new Set(R.profiles.flatMap(p => R.clients.some(x => x.profile === p.id) ? p.rules.filter(r => r.why).map(r => p.name + ': ' + r.why) : []))];
   if (!R.kernelPolicy) whys.push('Нет подтверждения установки правил в ядре');
   if (Object.keys(R.unresolvedDNS || {}).length) whys.push('Есть домены с неполным ответом DNS. Для неопознанного назначения проверяется следующее правило.');
@@ -86,7 +88,7 @@ function pRoutes() {
       installed != null && 'Правил в ядре при проверке: ' + installed,
       devices.length && 'Интерфейс по FIB при смене выхода: ' + devices.join(', '),
       (resets || expired) && 'Сброшено: ' + resets + ' · завершились сами: ' + expired,
-      earlier[k] && 'Условия пересекаются с правилом №' + earlier[k] + '. При совпадении у него выше приоритет',
+      earlier[k] && 'Условия или действующие адреса DNS пересекаются с правилом №' + earlier[k] + '. При совпадении у него выше приоритет',
     ].filter(Boolean).map(esc).join(' · ');
     return `<div class="fnode rule${x.sc === 'o' ? ' ov' : ''}" data-rule="${k}"><div class="row rhead">${fixed ? '' : `<span class="grip" draggable="true" data-drag="rule" data-k="${k}" title="Перетащите, чтобы изменить порядок">⠿</span>`}<span class="num">${k + 1}</span>
       <div class="grow"><div class="n1">${esc(r.title)}</div><div class="n3">${x.sc === 'o' ? 'Только ' + esc(routeClientLabel(c)) + ' · ' : c ? 'Весь профиль · ' + esc(P.name) + ' · ' : ''}${r.last ? (x.sc === 'p' && c?.overrides.some(rule => rule.last) ? 'по умолчанию для профиля · у клиента свой выход' : 'правило по умолчанию') : service ? esc(service.name + " · " + serviceSummary(service)) : esc(r.preset ? (R.presets.find(p => p.id === r.preset) || {}).match : r.match)}</div></div>
@@ -104,9 +106,9 @@ function pRoutes() {
   const extra = (S.routeResources || []).filter(r => r.priority && Number(r.table) >= 103 && Number(r.table) <= 199);
   const assignments = extra.length ? '<div class="card"><div class="sec">Назначения дополнительных VPN</div><table><tr><th>Выход</th><th>Метка</th><th>Таблица</th><th>Приоритет</th></tr>' +
     extra.map(r => `<tr><td>${esc(M(r.owner)?.name || r.owner)}</td><td>0x${r.mark.toString(16)}</td><td>${esc(r.table)}</td><td>${r.priority}</td></tr>`).join('') + '</table></div>' : '';
-  const key = 'routes' + JSON.stringify([extra, S.routeResourceError, R.profiles, R.clients.map(x => [x.ip, x.name, x.on, x.profile, x.overrides]), R.exits, R.pinFlows, R.revision, R.serviceTemplates, R.serviceDNS, R.globalDecision, R.problemTraffic, R.applyInfo, R.kernelPolicy, R.unresolvedDNS, R.flowChanges, R.events, SELP, SELC, OPENX, R.canRollback]);
+  const key = 'routes' + JSON.stringify([extra, S.routeResourceError, R.profiles, R.clients.map(x => [x.ip, x.name, x.on, x.profile, x.overrides]), R.exits, R.pinFlows, R.revision, R.sharedIPs, R.catalogVersion, R.undoReason, R.serviceDNS, R.globalDecision, R.problemTraffic, R.applyInfo, R.kernelPolicy, R.unresolvedDNS, R.flowChanges, R.events, SELP, SELC, OPENX, R.canRollback]);
   const done = setHtml(hero(lvl, ['Правила сверены с ядром', 'Есть предупреждения', 'Часть трафика заблокирована'][lvl], whys.join(' · ') || 'Проверка ядра ' + displayDate(R.kernelPolicy?.observed) + ' · ' + (R.applyInfo || 'ещё не применялись'),
-      `<div class="row"><button type="button" id="global-egress">Глобальная политика</button><button type="button" id="route-io">Импорт и экспорт</button>${M('wg') ? '<button type="button" id="btrial">Испытать выход</button>' : ''}<button type="button" id="bnft">Показать правила nftables</button>${R.canRollback ? '<button type="button" id="brb">Откатить последнее изменение</button>' : ''}</div>`) +
+      `<div class="row"><button type="button" id="global-egress">Глобальная политика</button><button type="button" id="route-io">Импорт и экспорт</button>${M('wg') ? '<button type="button" id="btrial">Испытать выход</button>' : ''}<button type="button" id="bnft">Показать правила nftables</button>${R.canRollback ? `<button type="button" id="brb">Откатить последнее изменение</button><span class="sub">${esc(R.undoReason || '')}</span>` : ''}</div>`) +
     (R.configuration.global ? `<div class="card"><b>Глобальная политика</b> · ${R.configuration.global.order.map(exitName).join(' → ')}<p>Текущий выход · ${exitName(R.globalDecision.exit)} ${esc(R.globalDecision.reason)}</p>
       ${R.problemTraffic ? `<p>HTTPS ${esc(R.problemTraffic.target)} · ${esc(R.problemTraffic.cause)} · резерв ${exitName(R.problemTraffic.reserve)} · ${new Date(R.problemTraffic.observedAt * 1000).toLocaleTimeString()}</p>` : ''}</div>` : '') +
     (S.routeResourceError ? '<div class="card err">' + esc(S.routeResourceError) + '</div>' : '') + assignments +
@@ -280,13 +282,27 @@ function editGlobalEgress(R, profileId, setDefault = true) {
 function importExportRoutes(R) {
   const draft = RT(R);
   modal(`<div class="sec">Импорт и экспорт правил</div><form id="routes-import"><div class="field"><label for="routes-json">Политики в формате JSON</label><textarea id="routes-json" rows="12"></textarea></div>
+    <pre id="route-preview" aria-live="polite" hidden></pre>
     <div class="row"><button type="button" id="route-validate">Проверить</button><button type="submit" class="p">Применить</button></div></form>`);
   $('routes-json').value = JSON.stringify(draft, null, 2);
   const parse = () => {
     try { return JSON.parse($('routes-json').value); }
     catch (e) { toast(e.message, true); return null; }
   };
-  $('route-validate').onclick = () => { const routes = parse(); if (routes) post('routes/validate', {routes}); };
+  const preview = $('route-preview'), input = $('routes-json');
+  input.oninput = () => { preview.hidden = true; };
+  $('route-validate').onclick = async () => {
+    const text = input.value, routes = parse();
+    preview.hidden = true;
+    if (!routes) return;
+    const plan = await post('routes/validate', {routes, revision:R.revision, preview:'1'});
+    if (!plan || plan.version !== 1 || !preview.isConnected || text !== input.value) return;
+    const labels = {manual:'Условие', service:'Сервис', preset:'Набор', application:'Приложение', dpi:'nDPI', default:'Всё остальное'};
+    preview.textContent = ['Правила прошли проверку · ' + plan.revision.slice(0,10),
+      'Указанные выходы по профилям и устройствам. Личные правила имеют приоритет.',
+      ...plan.rules.map(r => [r.scope, r.id, labels[r.kind], r.condition, r.disabled ? 'Выключено' : '→ '+r.exit].filter(Boolean).join(' · '))].join('\n');
+    preview.hidden = false;
+  };
   $('routes-import').onsubmit = async ev => {
     ev.preventDefault(); const routes = parse();
     if (routes && await post('routes', {routes, revision:R.revision})) closeModal();
