@@ -255,28 +255,52 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			tx = window.value("client." + c.IP)
 			rx = window.value("upload." + c.IP)
 		}
+		profile, source := clientProfile(model, nil, c.IP)
 		clients = append(clients, map[string]any{"ip": c.IP, "name": c.Name, "on": c.On, "off": c.Off, "tx": tx, "rx": rx, "seen": c.Seen,
-			"profile": model.profileOf(c.IP), "overrides": viewRules(model.Overrides[c.IP], model.Policy, controller, "ov_"+c.IP)})
+			"profile": profile, "profileSource": source, "overrides": viewRules(model.Overrides[c.IP], model.Policy, controller, "ov_"+c.IP)})
 	}
 	traffic := currentIngressTraffic(now)
+	var observed map[string]lanObservation
+	if len(zones) > 0 || page == "clients" {
+		observed = lanPresence(zones, traffic, now.Unix())
+	}
 	local := lanPolicyClients(model, zones)
 	known := make(map[string]bool, len(local))
 	for _, c := range local {
 		known[c.IP] = true
 	}
 	if page == "home" || page == "clients" || page == "routes" || page == "" {
-		for ip := range traffic {
+		add := func(ip string) {
 			if !known[ip] && ingressZoneFor(zones, ip) != "" {
 				local = append(local, WgClient{IP: ip})
+				known[ip] = true
+			}
+		}
+		for _, zone := range zones {
+			for _, raw := range zone.Sources {
+				if p := lanPrefix(raw); p.Bits() == 32 {
+					add(p.Addr().String())
+				}
+			}
+		}
+		for ip := range traffic {
+			add(ip)
+		}
+		for _, row := range observed {
+			if recentLANActivity(row.Last, now.Unix()) && row.Interface == ingressZoneFor(zones, row.IP) {
+				add(row.IP)
 			}
 		}
 	}
 	slices.SortFunc(local, func(a, b WgClient) int { return strings.Compare(a.IP, b.IP) })
 	for _, c := range local {
 		sample := traffic[c.IP]
-		clients = append(clients, map[string]any{"ip": c.IP, "name": lanClientName(model, c.IP), "ingress": ingressZoneFor(zones, c.IP),
-			"tx": sample.DownloadBPS, "rx": sample.UploadBPS, "on": sample.Active, "observed": sample.Download != nil || sample.Upload != nil,
-			"downloadTotal": sample.Download, "uploadTotal": sample.Upload, "profile": lanProfile(model, zones, c.IP),
+		iface := ingressZoneFor(zones, c.IP)
+		obs := observed[iface+"/"+c.IP]
+		profile, source := clientProfile(model, zones, c.IP)
+		clients = append(clients, map[string]any{"ip": c.IP, "name": lanClientName(model, c.IP), "ingress": iface, "last": obs.Last, "activity": obs.activity,
+			"tx": sample.DownloadBPS, "rx": sample.UploadBPS, "on": recentLANActivity(obs.Last, now.Unix()), "observed": obs.Last > 0 || sample.Download != nil || sample.Upload != nil,
+			"downloadTotal": sample.Download, "uploadTotal": sample.Upload, "profile": profile, "profileSource": source,
 			"overrides": viewRules(model.Overrides[c.IP], model.Policy, controller, "ov_"+c.IP)})
 	}
 
@@ -294,7 +318,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		"routes":        map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "flowChanges": info.Flows, "unresolvedDNS": appliedDNS.Load(), "kernelPolicy": observedRules.Load(), "canRollback": info.CanRollback, "undoReason": info.UndoReason, "pending": pendingRouteView(), "events": routeHistory()},
 		"decisions":     snapshotLog(&decRing)}
 	if page == "clients" {
-		out["lanClients"] = viewLAN(model, zones, now, traffic)
+		out["lanClients"] = viewLAN(model, zones, now, traffic, observed)
 	}
 	if slices.Contains([]string{"", "routes", "route-services", "global", "adaptive", "problem-traffic", "egress", "wg-client", "olc", "external-tun", "awg"}, page) {
 		routePage := out["routes"].(map[string]any)

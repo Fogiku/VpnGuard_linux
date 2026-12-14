@@ -149,24 +149,30 @@ func lanObjectChain(model Routes, zones []IngressZone, ip netip.Addr, iface stri
 }
 
 func lanProfile(model Routes, zones []IngressZone, ip string) string {
+	id, _ := clientProfile(model, zones, ip)
+	return id
+}
+
+// Report the source from the same lookup used for routing and DNS.
+func clientProfile(model Routes, zones []IngressZone, ip string) (id, source string) {
 	if object, ok := model.LAN[ip]; ok && object.Profile != "" && lanZoneCovers(zones, object.Interface, lanPrefix(ip)) {
-		return object.Profile
+		return object.Profile, "device"
 	}
 	if model.Clients[ip] != "" {
-		return model.profileOf(ip)
+		return model.profileOf(ip), "device"
 	}
 	if addr, err := netip.ParseAddr(ip); err == nil {
 		chain := lanObjectChain(model, zones, addr, ingressZoneFor(zones, ip))
 		for _, object := range chain {
 			if object.Profile != "" {
-				return object.Profile
+				return object.Profile, "network"
 			}
 		}
 		if len(chain) != 0 && model.Global != nil {
-			return globalEgressID
+			return globalEgressID, "global"
 		}
 	}
-	return model.profileOf(ip)
+	return model.profileOf(ip), "default"
 }
 
 // An explicit device resolver precedes the legacy per-IP setting. Network

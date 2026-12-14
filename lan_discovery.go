@@ -21,18 +21,21 @@ type lanObservation struct {
 	First     int64  `json:"first"`
 	Last      int64  `json:"last"`
 	Conflict  bool   `json:"conflict,omitempty"`
+	activity  string
+	remaining *int64
 	packets   uint64
 	revision  uint64
 }
 
 var lanDiscovery struct {
 	sync.Mutex
-	dir   string
-	rows  map[string]lanObservation
-	saved time.Time
-	dirty bool
-	paths string
-	seen  map[string]lanObservation
+	dir       string
+	rows      map[string]lanObservation
+	saved     time.Time
+	dirty     bool
+	paths     string
+	seen      map[string]lanObservation
+	reachable map[string]lanObservation
 }
 
 func lanEthernetInterfaces(zones []IngressZone) []string {
@@ -85,6 +88,7 @@ func readLANObservations(output string) []lanObservation {
 							Concat []string `json:"concat"`
 						} `json:"val"`
 						Counter packetTotals `json:"counter"`
+						Expires *int64       `json:"expires"`
 					} `json:"elem"`
 				}
 				if json.Unmarshal(raw, &value) != nil {
@@ -94,7 +98,7 @@ func readLANObservations(output string) []lanObservation {
 				if len(fields) == 3 && extraIfaceName.MatchString(fields[0]) &&
 					lanPrefix(fields[1]).Bits() == 32 && privateIngressPrefix(lanPrefix(fields[1])) &&
 					validLANMAC(fields[2]) && value.Element.Counter.Packets > 0 {
-					rows = append(rows, lanObservation{Interface: fields[0], IP: fields[1], LinkMAC: fields[2], packets: value.Element.Counter.Packets})
+					rows = append(rows, lanObservation{Interface: fields[0], IP: fields[1], LinkMAC: fields[2], packets: value.Element.Counter.Packets, remaining: value.Element.Expires})
 				}
 			}
 		}
@@ -111,7 +115,7 @@ func loadLANDiscovery() {
 	if !loadJSON(lanDiscoveryFile, &rows) || len(rows) > maxLANObservations || rows == nil {
 		rows = make(map[string]lanObservation)
 	}
-	lanDiscovery.rows, lanDiscovery.seen = rows, nil
+	lanDiscovery.rows, lanDiscovery.seen, lanDiscovery.reachable = rows, nil, nil
 }
 
 func lanObservations() map[string]lanObservation {
@@ -136,10 +140,17 @@ func storeLANObservations(rows []lanObservation, revision uint64, now time.Time)
 			continue
 		}
 		old, found := lanDiscovery.rows[key]
-		row.First, row.Last, row.revision = now.Unix(), now.Unix(), revision
+		row.Last = now.Unix()
+		if row.remaining != nil && *row.remaining >= 0 && *row.remaining <= lanSetSeconds {
+			row.Last -= lanSetSeconds - *row.remaining
+		}
+		row.First = row.Last
 		if found {
 			row.First = old.First
-			row.Conflict = old.Conflict || old.LinkMAC != row.LinkMAC
+			if row.Last < old.Last && old.Last <= now.Unix() {
+				row.Last, row.LinkMAC = old.Last, old.LinkMAC
+			}
+			row.Conflict = old.Conflict || old.LinkMAC != samples[macKey].LinkMAC
 		} else if len(lanDiscovery.rows) >= maxLANObservations {
 			var oldest string
 			for id, entry := range lanDiscovery.rows {

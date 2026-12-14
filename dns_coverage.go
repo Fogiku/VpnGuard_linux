@@ -88,15 +88,25 @@ func dnsCacheCoverage(name, ip string) string {
 	return "адреса нет среди действующих A-записей этого имени"
 }
 
+// UI tags may be hashed. Derive the nft set from the original compiler
+// tag, and never turn a user-supplied identifier into a set name.
+func dnsRuleSet(key string) (title, set string) {
+	visitRouteRules(func(tag, name string) {
+		if safeRuleTag(tag) == key {
+			title, set = name, routeAddressSet(tag)
+		}
+	})
+	return title, set
+}
+
 func compareDNSAddress(args map[string]string) (string, error) {
 	name := dnsName(strings.TrimSpace(args["name"]))
 	ip, err := netip.ParseAddr(strings.TrimSpace(args["ip"]))
 	if !reDomain.MatchString(name) || err != nil || !ip.Is4() {
 		return "", fmt.Errorf("укажите доменное имя и IPv4, полученный клиентом")
 	}
-	tag := args["rule"]
-	title, ok := ruleLabels()[tag]
-	if !ok {
+	title, set := dnsRuleSet(args["rule"])
+	if set == "" {
 		return "", fmt.Errorf("выберите существующее правило")
 	}
 	peer := ""
@@ -111,7 +121,6 @@ func compareDNSAddress(args map[string]string) (string, error) {
 		}
 		peer = "\nОтвет DNS-клиенту: " + detail + "."
 	}
-	set := routeAddressSet(tag)
 	cache := dnsCacheCoverage(name, ip.String())
 	kernel := "набор недоступен"
 	if Sim {

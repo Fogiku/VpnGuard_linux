@@ -192,6 +192,13 @@ func TestDPIServiceCoverage(t *testing.T) {
 
 func wireGuardTestPeer(t *testing.T) string {
 	t.Helper()
+	return testWGPair(t, "wg_server", 41001, "10.99.0.1", "10.99.0.2", "10.99.0.2/32", "10.99.0.1/32", false)
+}
+
+// Both sockets are created in the gateway namespace before moving the peer.
+// A tunnel exit initiates its own handshake, unlike an incoming client.
+func testWGPair(t *testing.T, name string, port int, local, remote, allowed, peerAllowed string, outbound bool) string {
+	t.Helper()
 	client := kernelNamespace(t)
 	serverKey, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -203,17 +210,21 @@ func wireGuardTestPeer(t *testing.T) string {
 	}
 	configure := func(iface string, port int, own, peer *ecdh.PrivateKey, allowed, endpoint string) {
 		kernelCommand(t, "ip", "link", "add", iface, "type", "wireguard")
-		cfg := fmt.Sprintf("[Interface]\nListenPort=%d\nPrivateKey=%s\n[Peer]\nPublicKey=%s\nAllowedIPs=%s/32\n%s", port, base64.StdEncoding.EncodeToString(own.Bytes()), base64.StdEncoding.EncodeToString(peer.PublicKey().Bytes()), allowed, endpoint)
+		cfg := fmt.Sprintf("[Interface]\nListenPort=%d\nPrivateKey=%s\n[Peer]\nPublicKey=%s\nAllowedIPs=%s\n%s", port, base64.StdEncoding.EncodeToString(own.Bytes()), base64.StdEncoding.EncodeToString(peer.PublicKey().Bytes()), allowed, endpoint)
 		if _, code := S.Run(3*time.Second, cfg, "wg", "setconf", iface, "/proc/self/fd/0"); code != 0 {
 			t.Fatal("test WireGuard configuration failed")
 		}
 	}
-	configure("wg_server", 41001, serverKey, clientKey, "10.99.0.2", "")
-	configure("wg_peer", 41002, clientKey, serverKey, "10.99.0.1", "Endpoint=127.0.0.1:41001\n")
+	endpoint, peerEndpoint := "", fmt.Sprintf("Endpoint=127.0.0.1:%d\n", port)
+	if outbound {
+		endpoint, peerEndpoint = fmt.Sprintf("Endpoint=127.0.0.1:%d\n", port+1), ""
+	}
+	configure(name, port, serverKey, clientKey, allowed, endpoint)
+	configure("wg_peer", port+1, clientKey, serverKey, peerAllowed, peerEndpoint)
 	kernelCommand(t, "ip", "link", "set", "wg_peer", "netns", client)
-	kernelCommand(t, "ip", "addr", "add", "10.99.0.1/24", "dev", "wg_server")
-	kernelCommand(t, "ip", "link", "set", "wg_server", "up")
-	for _, args := range [][]string{{"ip", "addr", "add", "10.99.0.2/24", "dev", "wg_peer"}, {"ip", "link", "set", "wg_peer", "up"}} {
+	kernelCommand(t, "ip", "addr", "add", local+"/24", "dev", name)
+	kernelCommand(t, "ip", "link", "set", name, "up")
+	for _, args := range [][]string{{"ip", "addr", "add", remote + "/24", "dev", "wg_peer"}, {"ip", "link", "set", "wg_peer", "up"}} {
 		kernelCommand(t, append([]string{"nsenter", "-t", client, "-n"}, args...)...)
 	}
 	return client

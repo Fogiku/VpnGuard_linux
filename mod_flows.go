@@ -348,7 +348,7 @@ func (m *flowModule) pageTables(offset, limit int, client string) []Table {
 		}
 		rows = append(rows, []string{strconv.Itoa(i), r.Protocol, fmt.Sprintf("%s:%d", r.Source, r.SourcePort), fmt.Sprintf("%s:%d", r.Destination, r.DestinationPort), fmt.Sprintf("0x%08x", r.Mark), app, id, strconv.Itoa(int(r.Zone)), observedAt, flowPinLabel(r.Mark, resources), signal, service, basis, source})
 	}
-	note := "DNS-подсказка использует активные записи кэша шлюза. Общий IP может обслуживать разные сервисы. nDPI 4.2 не сообщает вероятность в процентах. Метка nDPI относится к последней выборке и подтверждённому поколению conntrack. Unknown означает, что nDPI обработал поток и вернул Unknown. Для привязки включите наблюдение жизненного цикла и сбор nDPI. Маршруты не изменяются."
+	note := "DNS-подсказка использует активные записи кэша шлюза. Общий IP может обслуживать разные сервисы. nDPI 4.2 не сообщает вероятность в процентах. Метка nDPI относится к последней выборке и подтверждённому поколению conntrack. Unknown означает, что nDPI обработал поток и вернул Unknown. Для привязки включите наблюдение жизненного цикла и сбор nDPI. Для новых соединений подтверждённая метка учитывается в правилах nDPI при включённом закреплении потоков."
 	if !m.at.IsZero() {
 		note += " Снимок: " + m.at.Format(time.RFC3339)
 	}

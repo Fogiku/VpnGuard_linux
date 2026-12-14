@@ -578,12 +578,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	hasApps := len(model.Applications) != 0 || autoApps
 	var dpiOwners map[string]string
 	if dpiEnabled {
-		dpiOwners = make(map[string]string, len(clients))
-		for _, c := range clients {
-			if !c.Off {
-				dpiOwners[c.IP] = c.Pub
-			}
-		}
+		dpiOwners = dpiSourceOwners(model, zones, clients, controller.now)
 	}
 	if dpiEnabled || hasApps {
 		udpController.available = maps.Clone(available)
@@ -678,8 +673,8 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 			if pinFlows {
 				state = " ct state new"
 			}
-			lines = append(lines, fmt.Sprintf("    %s%s ip saddr %s ip daddr %s %s dport %d meta time < %q %s",
-				src, state, d.client, d.addr.Addr(), d.protocol, d.addr.Port(), d.until.Local().Format(time.DateTime), markRule(int(value))))
+			lines = append(lines, fmt.Sprintf("    %s%s ip saddr %s ip daddr %s %s dport %d meta time < %q%s %s",
+				src, state, d.client, d.addr.Addr(), d.protocol, d.addr.Port(), d.until.Local().Format(time.DateTime), d.guard, markRule(int(value))))
 		}
 		if r.Last {
 			if r.Exit == globalEgressID {
@@ -788,7 +783,7 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 	}
 	if pinFlows {
 		// Зарезервированы только биты 16..23 ct mark; остальные биты сохраняются.
-		// Восстанавливаем маршрут только на входе от WG, а не для обратных пакетов.
+		// Восстанавливаем маршрут на управляемых входах WG и LAN.
 		var marks []string
 		for _, r := range reg.reserved {
 			if r.Mark <= 0xff {

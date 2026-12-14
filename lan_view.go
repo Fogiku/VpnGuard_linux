@@ -8,26 +8,28 @@ import (
 )
 
 type lanViewRow struct {
-	ID         string    `json:"id"`
-	Type       string    `json:"type"`
-	Interface  string    `json:"interface"`
-	Name       string    `json:"name,omitempty"`
-	Network    string    `json:"network,omitempty"`
-	Via        string    `json:"via,omitempty"`
-	MAC        string    `json:"mac,omitempty"`
-	Conflict   bool      `json:"conflict,omitempty"`
-	First      int64     `json:"first,omitempty"`
-	Last       int64     `json:"last,omitempty"`
-	Active     bool      `json:"active,omitempty"`
-	Registered bool      `json:"registered"`
-	Access     string    `json:"access,omitempty"`
-	Profile    string    `json:"profile,omitempty"`
-	Policy     lanObject `json:"policy"`
-	Upload     uint64    `json:"upload,omitempty"`
-	Download   uint64    `json:"download,omitempty"`
+	ID            string    `json:"id"`
+	Type          string    `json:"type"`
+	Interface     string    `json:"interface"`
+	Name          string    `json:"name,omitempty"`
+	Network       string    `json:"network,omitempty"`
+	Via           string    `json:"via,omitempty"`
+	MAC           string    `json:"mac,omitempty"`
+	Conflict      bool      `json:"conflict,omitempty"`
+	First         int64     `json:"first,omitempty"`
+	Last          int64     `json:"last,omitempty"`
+	Active        bool      `json:"active"`
+	Activity      string    `json:"activity,omitempty"`
+	Registered    bool      `json:"registered"`
+	Access        string    `json:"access,omitempty"`
+	Profile       string    `json:"profile,omitempty"`
+	ProfileSource string    `json:"profileSource,omitempty"`
+	Policy        lanObject `json:"policy"`
+	Upload        uint64    `json:"upload,omitempty"`
+	Download      uint64    `json:"download,omitempty"`
 }
 
-func viewLAN(model Routes, zones []IngressZone, now time.Time, traffic map[string]ingressClientTraffic) []lanViewRow {
+func viewLAN(model Routes, zones []IngressZone, now time.Time, traffic map[string]ingressClientTraffic, observed map[string]lanObservation) []lanViewRow {
 	topology := currentLANTopology(zones)
 	view := lanDeviceViewContext{model: model, zones: zones, topology: topology, now: now}
 	for _, entry := range orderedLANPolicies(model, zones) {
@@ -35,7 +37,6 @@ func viewLAN(model Routes, zones []IngressZone, now time.Time, traffic map[strin
 			view.invalid = append(view.invalid, entry)
 		}
 	}
-	observed := lanObservations()
 	rows := make(map[string]lanViewRow)
 	networks := registeredLANNetworks(model, zones)
 	for _, zone := range zones {
@@ -46,6 +47,9 @@ func viewLAN(model Routes, zones []IngressZone, now time.Time, traffic map[strin
 			prefix := lanPrefix(raw)
 			if prefix.Bits() < 32 {
 				object := model.LAN[raw]
+				if object.Type == "network" && object.Interface == zone.Interface {
+					continue // already present in registeredLANNetworks
+				}
 				object.Type, object.Interface = "network", zone.Interface
 				networks = append(networks, lanNetwork{raw, prefix, object})
 				continue
@@ -104,7 +108,9 @@ func viewLAN(model Routes, zones []IngressZone, now time.Time, traffic map[strin
 			}
 		}
 		t := traffic[row.ID]
-		row.Active = row.Active || t.Active
+		if row.Interface != ingressZoneFor(zones, row.ID) {
+			t = ingressClientTraffic{}
+		}
 		if t.Upload != nil {
 			row.Upload = t.Upload.Bytes
 		}
@@ -125,6 +131,9 @@ func viewLAN(model Routes, zones []IngressZone, now time.Time, traffic map[strin
 		for _, client := range rows {
 			if client.Network == network.ID && client.Type != "network" {
 				row.Active = row.Active || client.Active
+				if client.Last > row.Last {
+					row.Last, row.Activity = client.Last, client.Activity
+				}
 				row.Upload += client.Upload
 				row.Download += client.Download
 			}
@@ -153,7 +162,7 @@ func (v lanDeviceViewContext) device(obs lanObservation, id, iface string, objec
 	p := lanPrefix(id)
 	local := connectedLANPrefix(v.topology.interfaces[iface], p)
 	row := lanViewRow{ID: id, Interface: iface, Type: "remote", Name: object.Name, Via: object.Via, Policy: object,
-		First: obs.First, Last: obs.Last, Active: obs.Last > 0 && v.now.Unix()-obs.Last <= 90, Registered: registered}
+		First: obs.First, Last: obs.Last, Active: recentLANActivity(obs.Last, v.now.Unix()), Activity: obs.activity, Registered: registered}
 	if local {
 		row.Type, row.MAC = "local", obs.LinkMAC
 		row.Conflict = obs.Conflict || object.MAC != "" && obs.LinkMAC != "" && obs.LinkMAC != object.MAC
@@ -168,7 +177,13 @@ func (v lanDeviceViewContext) device(obs lanObservation, id, iface string, objec
 		row.Via = via
 	}
 	if lanZoneCovers(v.zones, iface, p) {
-		row.Access, row.Profile = "allow", lanProfile(v.model, v.zones, id)
+		row.Access = "allow"
+		row.Profile, row.ProfileSource = clientProfile(v.model, v.zones, id)
+		// Registration moves an explicit per-IP assignment into the LAN
+		// object. Keep inherited network and global policies inheritable.
+		if row.Policy.Profile == "" && row.Type != "router" {
+			row.Policy.Profile = v.model.Clients[id]
+		}
 		for _, entry := range v.invalid {
 			if entry.Object.Interface == iface && entry.Prefix.Contains(p.Addr()) {
 				row.Access = "route-missing"

@@ -73,7 +73,54 @@ func configuredDPIRules() bool {
 	return false
 }
 
-// Only confirmed, active original WG flows can inform subsequent connections.
+// A WG public key identifies the peer. On Ethernet, require recent packet
+// evidence on the admitted interface, including an unambiguous source MAC.
+// Neither a neighbour entry nor an IP assignment is packet evidence.
+func dpiSourceOwners(model Routes, zones []IngressZone, peers []WgClient, now time.Time) map[string]string {
+	owners := make(map[string]string, len(peers))
+	for _, c := range peers {
+		if !c.Off && c.Pub != "" {
+			owners[c.IP] = c.Pub
+		}
+	}
+	if len(zones) == 0 {
+		return owners
+	}
+	for _, obs := range lanObservations() {
+		if obs.packets == 0 || lanPrefix(obs.IP).Bits() != 32 || obs.Conflict || !validLANMAC(obs.LinkMAC) || !recentLANActivity(obs.Last, now.Unix()) ||
+			!lanZoneCovers(zones, obs.Interface, lanPrefix(obs.IP)) {
+			continue
+		}
+		object := model.LAN[obs.IP]
+		if object.Type == "router" || object.Via != "" || object.Interface != "" && object.Interface != obs.Interface ||
+			object.MAC != "" && object.MAC != obs.LinkMAC {
+			continue
+		}
+		owners[obs.IP] = "lan:" + obs.Interface + "/" + obs.LinkMAC
+	}
+	return owners
+}
+
+func dpiSourceInterface(owner string) string {
+	if lan, ok := strings.CutPrefix(owner, "lan:"); ok {
+		iface, _, _ := strings.Cut(lan, "/")
+		return iface
+	}
+	return activeWGInterface()
+}
+
+// An IP can be reassigned before the next refresh. Check the L2 identity
+// on the packet itself in addition to the owner check at compilation.
+// Place this last so conntrack replay needs L2 data only for a matching tuple.
+func dpiSourceGuard(owner string) string {
+	if lan, ok := strings.CutPrefix(owner, "lan:"); ok {
+		iface, mac, _ := strings.Cut(lan, "/")
+		return fmt.Sprintf(" iifname %q ether saddr %s", iface, mac)
+	}
+	return ""
+}
+
+// Only confirmed, active original client flows can inform subsequent connections.
 // A conflicting label for the same endpoint suppresses the hint until expiry.
 func updateDPIRouteHints(rows []flowRow, labels map[dpiRowKey]dpiObservation, owners map[string]string, usable bool, now time.Time) bool {
 	dpiRoutes.Lock()
@@ -98,7 +145,7 @@ func updateDPIRouteHints(rows []flowRow, labels map[dpiRowKey]dpiObservation, ow
 			continue
 		}
 		observation, ok := labels[dpiKey(row)]
-		if !ok || observation.Source != wgMod.iface() || observation.Last.After(now) ||
+		if !ok || observation.Source == "" || observation.Last.After(now) ||
 			now.Sub(observation.Last) >= dpiRouteTTL || row.Mark&0x00ff0000 == 0 {
 			continue
 		}
@@ -112,7 +159,7 @@ func updateDPIRouteHints(rows []flowRow, labels map[dpiRowKey]dpiObservation, ow
 		}
 		key := dpiRouteKey{src.String(), dst.String(), row.Protocol, row.DestinationPort}
 		owner := owners[key.source]
-		if owner == "" {
+		if owner == "" || observation.Source != dpiSourceInterface(owner) {
 			continue
 		}
 		label := strings.ToLower(observation.Flow.Application)
@@ -140,15 +187,17 @@ func updateDPIRouteHints(rows []flowRow, labels map[dpiRowKey]dpiObservation, ow
 }
 
 func (m *flowModule) publishDPIRouteHints() {
-	owners := map[string]string{}
-	for publicKey, ip := range wgMod.peerAddresses() {
-		owners[ip] = publicKey
-	}
+	rtMu.Lock()
+	model := rt
+	rtMu.Unlock()
+	zones, _ := configuredIngress()
+	now := time.Now()
+	owners := dpiSourceOwners(model, zones, wgMod.Clients(), now)
 	m.mu.Lock()
 	_, continuity := m.events.dpiBoundary()
 	usable := dpiRoutingEnabled() && continuity == nil && !m.truncated && !m.at.IsZero()
 	labels := m.snapshotLabels()
-	changed := updateDPIRouteHints(m.rows, labels, owners, usable, time.Now())
+	changed := updateDPIRouteHints(m.rows, labels, owners, usable, now)
 	m.mu.Unlock()
 	if changed {
 		applySoonWithHistory("обновилась классификация nDPI", false)
@@ -166,8 +215,8 @@ func dpiMatches(label string, owners map[string]string, now time.Time) []dpiRout
 	for key, hint := range dpiRoutes.hints {
 		if !hint.ambiguous && hint.expires.After(now) && hint.label == label && hint.owner == owners[key.source] && hint.owner != "" {
 			// Absolute expiry also applies to a saved ruleset after rollback.
-			conditions = append(conditions, dpiRouteMatch{key.protocol, fmt.Sprintf("ip saddr %s ip daddr %s %s dport %d meta time < %q",
-				key.source, key.destination, key.protocol, key.port, hint.expires.Local().Format(time.DateTime))})
+			conditions = append(conditions, dpiRouteMatch{key.protocol, fmt.Sprintf("ip saddr %s ip daddr %s %s dport %d meta time < %q%s",
+				key.source, key.destination, key.protocol, key.port, hint.expires.Local().Format(time.DateTime), dpiSourceGuard(hint.owner))})
 		}
 	}
 	slices.SortFunc(conditions, func(a, b dpiRouteMatch) int { return strings.Compare(a.expression, b.expression) })

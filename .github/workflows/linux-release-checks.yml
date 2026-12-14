@@ -113,6 +113,8 @@ jobs:
           kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestZapretCountersKernel$' -test.v
           kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestClientDefaultIsolatedKernel$' -test.v
           kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestAuditScopedDNSIsolatedKernel$' -test.v
+          kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestLANWGParityIsolatedKernel$' -test.v
+          kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 VPNGUARD_TEST_WG_PATH=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestLANWGMultiExitKernel$' -test.v
           kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSCoverageIsolatedKernel$' -test.v
           kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestFlowPinningIsolatedKernel$' -test.v
           kernel_test sudo unshare --net env VPNGUARD_NETNS_TEST=1 "$RUNNER_TEMP/vpnguard-path.test" -test.run '^TestDNSInterfaceAccessIsolatedKernel$' -test.v

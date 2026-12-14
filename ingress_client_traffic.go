@@ -9,7 +9,8 @@ import (
 type ingressClientTraffic struct {
 	Upload, Download       *packetTotals
 	UploadBPS, DownloadBPS *float64
-	Active                 bool
+	Last                   int64
+	remaining              *int64
 }
 
 type ingressCounterElements struct {
@@ -29,6 +30,7 @@ func parseIngressClientElements(set *ingressCounterElements, rows map[string]ing
 			Element *struct {
 				Value   string        `json:"val"`
 				Counter *packetTotals `json:"counter"`
+				Expires *int64        `json:"expires"`
 			} `json:"elem"`
 		}
 		if json.Unmarshal(raw, &entry) != nil || entry.Element == nil || entry.Element.Counter == nil {
@@ -39,12 +41,37 @@ func parseIngressClientElements(set *ingressCounterElements, rows map[string]ing
 			continue
 		}
 		row := rows[ip.String()]
+		if expiry := entry.Element.Expires; entry.Element.Counter.Packets > 0 && expiry != nil && *expiry >= 0 && *expiry <= lanSetSeconds && (row.remaining == nil || *expiry > *row.remaining) {
+			row.remaining = expiry
+		}
 		if set.Name == ingressUploadSet {
 			row.Upload = entry.Element.Counter
 		} else {
 			row.Download = entry.Element.Counter
 		}
 		rows[ip.String()] = row
+	}
+}
+
+// nft reports remaining seconds for our 15-minute dynamic sets.
+// Never turn an old non-zero cumulative total into a new packet.
+const lanSetSeconds = 15 * 60
+
+func updateClientTraffic(previous, view ruleCountView) {
+	for ip, current := range view.Clients {
+		old := previous.Clients[ip]
+		current.UploadBPS = zapretRate(previous, view, old.Upload, current.Upload)
+		current.DownloadBPS = zapretRate(previous, view, old.Download, current.Download)
+		if current.remaining != nil {
+			current.Last = view.At - lanSetSeconds + *current.remaining
+		}
+		if previous.Revision == view.Revision && previous.At <= view.At {
+			current.Last = max(current.Last, old.Last)
+		}
+		if current.UploadBPS != nil && *current.UploadBPS > 0 || current.DownloadBPS != nil && *current.DownloadBPS > 0 {
+			current.Last = view.At
+		}
+		view.Clients[ip] = current
 	}
 }
 

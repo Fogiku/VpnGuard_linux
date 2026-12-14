@@ -317,9 +317,19 @@ func collectQuality() {
 }
 
 func ruleLabels() map[string]string {
-	rtMu.Lock()
-	defer rtMu.Unlock()
 	labels := map[string]string{}
+	visitRouteRules(func(tag, title string) {
+		labels[safeRuleTag(tag)] = title
+	})
+	return labels
+}
+
+func visitRouteRules(visit func(tag, title string)) {
+	rtMu.Lock()
+	model := rt
+	rtMu.Unlock()
+	zones, _ := configuredIngress()
+	prefixes := profileRulePrefixes(model, zones)
 	title := func(r Rule) string {
 		if r.Title != "" {
 			return r.Title
@@ -329,18 +339,22 @@ func ruleLabels() map[string]string {
 		}
 		return r.ID
 	}
-	for _, p := range rt.Profiles {
-		for _, r := range p.Rules {
-			labels[safeRuleTag(p.ID+"_"+r.ID)] = p.Name + " / " + title(r)
-			labels[safeRuleTag("lan/"+p.ID+"_"+r.ID)] = "LAN / " + p.Name + " / " + title(r)
+	for _, p := range model.Profiles {
+		for _, prefix := range prefixes[p.ID] {
+			name := p.Name
+			if prefix != p.ID {
+				name = prefix + " / " + name
+			}
+			for _, r := range p.Rules {
+				visit(prefix+"_"+r.ID, name+" / "+title(r))
+			}
 		}
 	}
-	for ip, rules := range rt.Overrides {
+	for ip, rules := range model.Overrides {
 		for _, r := range rules {
-			labels[safeRuleTag("ov_"+ip+"_"+r.ID)] = ip + " / " + title(r)
+			visit("ov_"+ip+"_"+r.ID, ip+" / "+title(r))
 		}
 	}
-	return labels
 }
 
 func parseRuleCounts(output string, labels map[string]string, traffic *zapretTraffic) ([]ruleCount, bool, error) {
@@ -475,15 +489,7 @@ func collectRuleCounts() {
 	}
 	networkTelemetry.Lock()
 	previous := networkTelemetry.Counters
-	for ip, current := range view.Clients {
-		old := previous.Clients[ip]
-		current.UploadBPS = zapretRate(previous, view, old.Upload, current.Upload)
-		current.DownloadBPS = zapretRate(previous, view, old.Download, current.Download)
-		if current.UploadBPS != nil && *current.UploadBPS > 0 || current.DownloadBPS != nil && *current.DownloadBPS > 0 {
-			current.Active = true
-		}
-		view.Clients[ip] = current
-	}
+	updateClientTraffic(previous, view)
 	view.Zapret.Bps = zapretRate(previous, view, previous.Zapret.Out, view.Zapret.Out)
 	view.Zapret.InBps = zapretRate(previous, view, previous.Zapret.In, view.Zapret.In)
 	networkTelemetry.Counters = view
@@ -530,6 +536,7 @@ func startNetworkTelemetry() {
 	workers.Every(0, 10*time.Second, func() {
 		collectRuleCounts()
 		if !Sim && !routesStarting.Load() {
+			collectLANNeighbours()
 			checkLANReturnPaths()
 		}
 	})

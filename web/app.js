@@ -551,6 +551,20 @@ function setHtml(html, key) {
 }
 
 // ---------------------------------------------------------------- главная
+function profileOrigin(row) {
+  return {device:'Назначен устройству', network:'Унаследован от сети', global:'Глобальная политика', default:'Первый профиль по умолчанию'}[row.profileSource] || '';
+}
+function profileNote(row) {
+  return row.profileSource && row.profileSource !== 'global' ? `<div class="sub">${esc(profileOrigin(row))}</div>` : '';
+}
+function lanStatusText(row) {
+  return (row.active ?? row.on) ? 'В сети' : row.last ? 'Нет недавней активности' : 'Нет данных';
+}
+function lanStatus(row) {
+  const active = row.active ?? row.on;
+  const source = {traffic:'Трафик через шлюз',packet:'Пакеты с устройства',neighbor:'Сосед подтверждён Linux'}[row.activity];
+  return `<span class="${active ? 'c0' : 'c-1'}">${lanStatusText(row)}</span>${active && source ? `<div class="sub">${source}</div>` : ''}`;
+}
 function clientTrafficCell(bps, total) {
   return `${bps == null ? '—' : rate(bps)}${total ? `<div class="sub">${total.bytes.toLocaleString('ru-RU')} Б</div>` : ''}`;
 }
@@ -562,7 +576,7 @@ function pHome() {
     (!basic && S.setupPending ? '<div class="card row"><a href="#setup">Первичная настройка</a><span>Проверьте адрес шлюза и включённые модули.</span></div>' : '') +
     (basic ? '' : `<div class="grid">${S.modules.filter(m => m.id !== 'inet' && !m.aux && featureVisible(m.id)).map(m => `<div class="tile" onclick="location.hash='${m.page ? m.id : 'routes'}'" tabindex="0"><div class="t"><span class="dot ${m.status.level >= 0 ? 'l' + m.status.level : ''}"></span>${esc(m.name)}</div><div class="s">${esc(m.status.busy ? '⟳ ' + m.status.busy : m.status.state)}</div><div class="d">${esc(m.status.why || (m.metrics.rx != null ? (m.id === 'meduza' ? 'Из туннеля · ' : m.id === 'wg' ? 'К клиентам · ' : '↓ ') + rate(m.metrics.rx) : ['meduza','wg'].includes(m.id) ? 'Нет замера скорости' : ""))}</div></div>`).join('')}</div>`) + `
     <div class="sec">Трафик клиентов</div><div class="card"><p class="sub">${esc(trafficWindowLabel())}</p><table><tr><th>Клиент</th><th>Адрес</th><th>Вход</th><th>Профиль</th><th>Состояние</th><th>От клиента</th><th>К клиенту</th></tr>
-    ${cl.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.ip)}</td><td>${esc(c.ingress || 'WireGuard')}</td><td>${esc((S.routes.profiles.find(p => p.id === c.profile) || {}).name)}${c.overrides.length ? ' + свои правила: ' + c.overrides.length : ''}</td><td class="${c.on ? 'c0' : 'c-1'}">${c.off ? 'отключён' : c.on ? 'на связи' : esc(c.seen || (c.observed ? 'наблюдался' : 'ожидается трафик'))}</td><td>${clientTrafficCell(c.rx,c.uploadTotal)}</td><td>${clientTrafficCell(c.tx,c.downloadTotal)}</td></tr>`).join('')}</table></div>
+    ${cl.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.ip)}</td><td>${esc(c.ingress || 'WireGuard')}</td><td>${esc(c.profile === 'global' ? 'Глобальная политика' : S.routes.profiles.find(p => p.id === c.profile)?.name || '—')}${c.overrides.length ? ' + свои правила: ' + c.overrides.length : ''}${profileNote(c)}</td><td class="${c.on ? 'c0' : 'c-1'}">${c.ingress ? lanStatus(c) : c.off ? 'отключён' : c.on ? 'на связи' : esc(c.seen || 'ожидается трафик')}</td><td>${clientTrafficCell(c.rx,c.uploadTotal)}</td><td>${clientTrafficCell(c.tx,c.downloadTotal)}</td></tr>`).join('')}</table></div>
     ` + (basic ? '' : `<div class="sec">Журнал решений</div><div class="card">${decisions(12)}</div>`));
 }
 // ---------------------------------------------------------------- страница модуля (строится из описания модуля)
@@ -1421,15 +1435,16 @@ function pClients() {
       <td><b>${esc(r.name || r.id)}</b>${r.name ? '<div class="sub">' + esc(r.id) + '</div>' : ''}</td>
       <td>${esc(lanTypes[r.type])} · ${esc(r.interface)}${r.network ? '<div class="sub">' + esc(r.network) + '</div>' : ''}</td>
       <td>${esc(r.mac || r.via || '—')}${r.conflict ? '<div class="sub">Смена или конфликт MAC</div>' : ''}</td>
-      <td>${esc(profileName(r.profile))}</td><td>${esc(lanAccess[r.access] || 'Ожидает разрешения')}${r.active ? '<div class="sub">На связи</div>' : ''}</td>
+      <td>${esc(profileName(r.profile))}${profileNote(r)}</td><td>${esc(lanAccess[r.access] || 'Ожидает разрешения')}</td><td>${lanStatus(r)}</td>
       <td>${size(r.upload)} / ${size(r.download)}</td><td>${displayDate(r.last * 1000)}${r.first ? '<div class="sub">Впервые ' + esc(displayDate(r.first * 1000)) + '</div>' : ''}</td>
       <td><button type="button" data-lan-edit="${i}">${r.registered ? 'Политика' : 'Зарегистрировать'}</button></td></tr>`).join('');
   if (!setHtml(`<div class="card row"><span>Устройства ${devices.length} · Сети ${networks.length} · Активные ${all.filter(r => r.type !== 'network' && r.active).length}</span>
       <a href="#add-ingress">Добавить устройство или сеть</a><button type="button" class="bad" data-reset-managed-flows>Сбросить все потоки клиентов</button></div>
+    <p class="sub">«В сети» означает, что за последние 90 секунд шлюз видел пакеты устройства или Linux недавно подтвердил его доступность. Разрешение транзита указано отдельно.</p>
     <div class="row" aria-label="Реестр LAN">${tabs.map(([key,label]) => `<button type="button" data-lan-tab="${key}" aria-pressed="${key === lanTab}" class="${key === lanTab ? 'p' : ''}">${label}</button>`).join('')}</div>
-    <div class="card">${rows.length ? `<div class="lan-table"><table><tr><th>Объект</th><th>Тип и вход</th><th>MAC или роутер</th><th>Профиль</th><th>Транзит</th><th>От / к, байт</th><th>Обращения</th><th></th></tr>${localRows}</table></div>` : '<p class="sub">Записей пока нет.</p>'}</div>` +
+    <div class="card">${rows.length ? `<div class="lan-table"><table><tr><th>Объект</th><th>Тип и вход</th><th>MAC или роутер</th><th>Профиль</th><th>Транзит</th><th>Состояние</th><th>От / к, байт</th><th>Обращения</th><th></th></tr>${localRows}</table></div>` : '<p class="sub">Записей пока нет.</p>'}</div>` +
     (lanTab === 'devices' && M('wg') ? blockHtml({title:'Клиенты WireGuard', cols:['Клиент','Адрес','Профиль','Состояние'],
-      rows:wireguard.map(c => [c.name,c.ip,profileName(c.profile),c.off ? 'Отключён' : c.on ? 'На связи' : c.seen || '—'])}) : '') +
+      rows:wireguard.map(c => [c.name,c.ip,profileName(c.profile) + " · " + profileOrigin(c),c.off ? 'Отключён' : c.on ? 'На связи' : c.seen || '—'])}) : '') +
     '<div class="card row">' + moduleLink('wg','Управление клиентами WireGuard') + '<a href="#routes">Профили и правила</a><a href="#dns">Настройки DNS</a><a href="#flows">Потоки</a><a href="#problem-traffic">Диагностика блокировок</a></div>')) return;
   bindManagedFlowReset();
   document.querySelectorAll('[data-lan-tab]').forEach(button => button.onclick = () => { lanTab = button.dataset.lanTab; render(); });

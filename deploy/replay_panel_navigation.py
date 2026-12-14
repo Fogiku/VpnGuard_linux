@@ -137,6 +137,14 @@ def replay(binary, executable):
                     expect(nav.get_by_role("link")).to_have_count(1)
                     mode.select_option("advanced")
                     expect(nav.get_by_role("link", name="Клиенты и сети")).to_be_visible()
+                    assert page.evaluate("""() => {
+                      const draft = {profiles:[{id:'p1'},{id:'p2'},{id:'p3'}],
+                        clients:{wg:'p2',other:'p3'}, lan:{
+                          device:{profile:'p2'}, network:{profile:'p2'}, child:{profile:''}}};
+                      removeRouteProfile(draft,'p2');
+                      return [draft.clients.wg, draft.lan.device.profile, draft.lan.network.profile,
+                              draft.lan.child.profile, draft.clients.other];
+                    }""") == ["p1", "p1", "p1", "", "p3"]
                     assert page.evaluate("""() => earlierRouteMatches([
                         {sc:'o', r:{match:'198.51.100.0/24 tcp:440-445'}},
                         {sc:'p', r:{match:'198.51.100.9 tcp:443'}},
@@ -177,6 +185,7 @@ def replay(binary, executable):
                     expect(page.locator("#title")).to_have_text("Клиенты и сети")
                     client = content.get_by_role("row").filter(has_text="192.168.201.50")
                     expect(client).to_contain_text("Обычный")
+                    expect(client).to_contain_text("Нет данных")
                     assert json.loads((root / "routes.json").read_text())["lan"]["192.168.201.50"]["type"] == "device"
 
                     visit("Главная")

@@ -62,6 +62,18 @@ function routeScopeOptions(view, profile, client) {
       `<option value="${esc(x.ip)}"${x.ip === client?.ip ? ' selected' : ''}>Только ${esc(routeClientLabel(x))}</option>`).join('')}</optgroup>`;
   }).join('');
 }
+function removeRouteProfile(rt, id) {
+  const remaining = rt.profiles.filter(p => p.id !== id);
+  if (!remaining.length || remaining.length === rt.profiles.length) return;
+  rt.profiles = remaining;
+  const target = remaining[0].id;
+  for (const [ip, profile] of Object.entries(rt.clients)) {
+    if (profile === id) rt.clients[ip] = target;
+  }
+  for (const row of Object.values(rt.lan || {})) {
+    if (row.profile === id) row.profile = target;
+  }
+}
 function pRoutes() {
   const R = S.routes, groups = routeGroups(R); if (!groups.some(p => p.id === SELP)) SELP = R.profiles[0].id;
   const { P, c, list } = ruleList(), mine = R.clients.filter(x => x.profile === P.id);
@@ -74,7 +86,7 @@ function pRoutes() {
   if (R.flowChanges?.unknown > 0) whys.push('У ' + R.flowChanges.unknown + ' соединений не удалось подтвердить смену выхода');
   const lvl = whys.length ? (R.profiles.some(p => p.rules.some(r => r.state === 'bad')) ? 2 : 1) : 0;
   const tiles = groups.map(p => `<div class="tile${p.id === P.id ? ' sel' : ''}" data-selp="${p.id}" ${p.inherited ? '' : `data-drop="${p.id}"`} tabindex="0" role="button"><div class="t">${p.inherited ? 'Личные правила устройств' : 'Профиль · правил: '+p.rules.length}</div><div class="s">${esc(p.name)}</div>
-    <div class="chips">${R.clients.filter(x => x.profile === p.id).map(x => `<span class="chip${x.on ? '' : ' off'}${x.ip === SELC ? ' sel' : ''}" draggable="true" data-drag="client" data-ip="${x.ip}" title="${x.ip} · перетащите в другой профиль; щелчок — свои правила клиента"><span class="dot ${x.on ? 'l0' : ''}"></span>${esc(x.name)}${x.overrides.length ? ' ●' : ''}</span>`).join('') || '<span class="n3">нет клиентов — перетащите сюда</span>'}</div></div>`).join('');
+    <div class="chips">${R.clients.filter(x => x.profile === p.id).map(x => `<span class="chip${x.on ? '' : ' off'}${x.ip === SELC ? ' sel' : ''}" draggable="true" data-drag="client" data-ip="${x.ip}" title="${esc(x.ip)} · ${esc(profileOrigin(x))} · ${x.ingress ? esc(x.ingress)+' · '+lanStatusText(x)+' · ' : ''}перетащите в другой профиль; щелчок — свои правила клиента"><span class="dot ${x.on ? 'l0' : ''}"></span>${esc(x.name)}${x.overrides.length ? ' ●' : ''}</span>`).join('') || '<span class="n3">нет клиентов — перетащите сюда</span>'}</div></div>`).join('');
   const rules = list.map((x, k) => { const r = x.r, n = list.filter(y => y.sc === x.sc && !y.r.last).length, fixed = r.last;
     const service = ruleService(r,R.configuration.services);
     const tags = r.tags || [(x.sc === 'o' ? 'ov_' + c.ip : P.id) + '_' + r.id];
@@ -106,7 +118,7 @@ function pRoutes() {
   const extra = (S.routeResources || []).filter(r => r.priority && Number(r.table) >= 103 && Number(r.table) <= 199);
   const assignments = extra.length ? '<div class="card"><div class="sec">Назначения дополнительных VPN</div><table><tr><th>Выход</th><th>Метка</th><th>Таблица</th><th>Приоритет</th></tr>' +
     extra.map(r => `<tr><td>${esc(M(r.owner)?.name || r.owner)}</td><td>0x${r.mark.toString(16)}</td><td>${esc(r.table)}</td><td>${r.priority}</td></tr>`).join('') + '</table></div>' : '';
-  const key = 'routes' + JSON.stringify([extra, S.routeResourceError, R.profiles, R.clients.map(x => [x.ip, x.name, x.on, x.profile, x.overrides]), R.exits, R.pinFlows, R.revision, R.sharedIPs, R.catalogVersion, R.undoReason, R.serviceDNS, R.globalDecision, R.problemTraffic, R.applyInfo, R.kernelPolicy, R.unresolvedDNS, R.flowChanges, R.events, SELP, SELC, OPENX, R.canRollback]);
+  const key = 'routes' + JSON.stringify([extra, S.routeResourceError, R.profiles, R.clients.map(x => [x.ip, x.name, x.on, x.ingress, !!x.last, x.profile, x.overrides]), R.exits, R.pinFlows, R.revision, R.sharedIPs, R.catalogVersion, R.undoReason, R.serviceDNS, R.globalDecision, R.problemTraffic, R.applyInfo, R.kernelPolicy, R.unresolvedDNS, R.flowChanges, R.events, SELP, SELC, OPENX, R.canRollback]);
   const done = setHtml(hero(lvl, ['Правила сверены с ядром', 'Есть предупреждения', 'Часть трафика заблокирована'][lvl], whys.join(' · ') || 'Проверка ядра ' + displayDate(R.kernelPolicy?.observed) + ' · ' + (R.applyInfo || 'ещё не применялись'),
       `<div class="row"><button type="button" id="global-egress">Глобальная политика</button><button type="button" id="route-io">Импорт и экспорт</button>${M('wg') ? '<button type="button" id="btrial">Испытать выход</button>' : ''}<button type="button" id="bnft">Показать правила nftables</button>${R.canRollback ? `<button type="button" id="brb">Откатить последнее изменение</button><span class="sub">${esc(R.undoReason || '')}</span>` : ''}</div>`) +
     (R.configuration.global ? `<div class="card"><b>Глобальная политика</b> · ${R.configuration.global.order.map(exitName).join(' → ')}<p>Текущий выход · ${exitName(R.globalDecision.exit)} ${esc(R.globalDecision.reason)}</p>
@@ -118,7 +130,7 @@ function pRoutes() {
       <span class="sub grow">${P.inherited ? 'Личные правила проверяются до глобальной политики. Выберите устройство, чтобы изменить его правила.' : 'Сначала проверяются личные правила устройства, затем правила профиля. Срабатывает первое совпадение. Изменения общих правил действуют на весь профиль.'}</span>
       <button type="button" id="bdelp"${P.inherited ? ' hidden' : ''}${R.profiles.length < 2 ? ' disabled' : ''}>Удалить профиль</button></div>
       <div id="flowhost"><div class="scheme" id="scheme"><svg id="wires" aria-hidden="true"></svg>
-        <div class="col"><div class="fglh">Откуда</div><div class="fnode" id="me" style="margin-top:30px"><div class="n1">${esc(c ? c.name : P.name)}</div><div class="n3">${c ? c.ip + (P.inherited ? ' · свои правила + глобальная политика' : ' · свои правила + профиль') : 'клиентов: ' + mine.length + ' · на связи: ' + mine.filter(x => x.on).length}</div>
+        <div class="col"><div class="fglh">Откуда</div><div class="fnode" id="me" style="margin-top:30px"><div class="n1">${esc(c ? c.name : P.name)}</div><div class="n3">${c ? esc(c.ip) + (c.ingress ? ' · '+esc(c.ingress)+' · '+lanStatusText(c) : '') + (P.inherited ? ' · свои правила + глобальная политика' : ' · свои правила + профиль') : 'клиентов: ' + mine.length + ' · на связи: ' + mine.filter(x => x.on).length}</div>
           <div class="chips">${mine.map(x => `<span class="chip${x.ip === SELC ? ' sel' : ''}" data-selc="${x.ip}" role="button" tabindex="0"><span class="dot ${x.on ? 'l0' : ''}"></span>${esc(x.name)}</span>`).join('') || '<span class="n3">пока никого</span>'}</div></div></div>
         <div class="col"><div class="fglh">Правила</div>${rules}
           <form class="fnode add" id="frule"><div class="row"><div class="field"><label for="nrw">Какой трафик</label><select id="nrw">${trafficOptions(R)}</select></div>
@@ -187,7 +199,7 @@ function pRoutes() {
   q('[data-del]', b => { b.onclick = () => { const k = +b.dataset.del, rt = RT(R); at(rt, k).splice(list[k].i, 1); if (rt.overrides[SELC] && !rt.overrides[SELC].length) delete rt.overrides[SELC]; saveRT(rt); }; });
   q('[data-mv]', b => { b.onclick = () => { const [k, d] = b.dataset.mv.split(':').map(Number), rt = RT(R), a = at(rt, k), i = list[k].i; a.splice(i + d, 0, a.splice(i, 1)[0]); saveRT(rt, true); }; });
   $('pname').onchange = ev => { const rt = RT(R); rt.profiles.find(p => p.id === P.id).name = ev.target.value.trim(); ev.target.blur(); saveRT(rt); };
-  $('bdelp').onclick = async () => { if (!(await ask(`Удалить профиль «${P.name}»? Его клиенты перейдут в первый из оставшихся профилей.`, 'Удалить'))) return; const rt = RT(R); rt.profiles = rt.profiles.filter(p => p.id !== P.id); Object.keys(rt.clients).forEach(ip => { if (rt.clients[ip] === P.id) rt.clients[ip] = rt.profiles[0].id; }); Object.values(rt.lan || {}).forEach(row => { if (row.profile === P.id) row.profile = ''; }); SELP = ''; saveRT(rt); };
+  $('bdelp').onclick = async () => { if (!(await ask(`Удалить профиль «${P.name}»? Его клиенты перейдут в первый из оставшихся профилей.`, 'Удалить'))) return; const rt = RT(R); removeRouteProfile(rt, P.id); SELP = ''; saveRT(rt); };
   $('fprof').onsubmit = ev => { ev.preventDefault(); const name = $('npn').value.trim(); if (!name) return toast('Введите название профиля', true); const rt = RT(R), id = uid('p'); rt.profiles.push({ id: id, name: name, rules: [{ id: uid('r'), title: 'Всё остальное', exit: defaultExit, last: true }] }); SELP = id; document.activeElement.blur(); saveRT(rt); };
   $('nrs').onchange = () => {
     const scope = $('nrs').value;
@@ -330,7 +342,7 @@ function dropTarget(ev) { if (!DRAG) return null; if (DRAG.type === 'client') re
 document.addEventListener('dragover', ev => { const t = dropTarget(ev); document.querySelectorAll('.over').forEach(e => { if (e !== t) e.classList.remove('over'); }); if (t) { ev.preventDefault(); t.classList.add('over'); } });
 document.addEventListener('drop', ev => {
   const t = dropTarget(ev); if (!t) return; ev.preventDefault(); const rt = RT(), d = DRAG; DRAG = null;
-  if (d.type === 'client') { const row = rt.lan?.[d.ip]; if (row?.type === 'device') row.profile = t.dataset.drop; else { if (rt.clients[d.ip] === t.dataset.drop) return; rt.clients[d.ip] = t.dataset.drop; } SELP = t.dataset.drop; SELC = ''; saveRT(rt); return; }
+  if (d.type === 'client') { const row = rt.lan?.[d.ip]; if (row?.type === 'device') { row.profile = t.dataset.drop; delete rt.clients[d.ip]; } else { if (rt.clients[d.ip] === t.dataset.drop) return; rt.clients[d.ip] = t.dataset.drop; } SELP = t.dataset.drop; SELC = ''; saveRT(rt); return; }
   const { P, list } = ruleList(), x = list[d.k], a = x.sc === 'o' ? rt.overrides[SELC] : rt.profiles.find(p => p.id === P.id).rules; let to = list[+t.dataset.rule].i; const r = a.splice(x.i, 1)[0];
   if (x.i < to) to--; if (x.sc === 'p') to = Math.min(to, a.length - 1); a.splice(to, 0, r); saveRT(rt, true);
 });

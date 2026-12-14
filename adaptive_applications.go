@@ -593,6 +593,7 @@ func (e *dnsEngine) watchApplications(applications map[string]ApplicationPolicy,
 }
 
 type applicationMatch struct {
+	guard        string
 	client, exit string
 	until        time.Time
 	addr         netip.AddrPort
@@ -678,12 +679,16 @@ func applicationRouteMatches(c adaptiveController, name string, target applicati
 		endpoint := target
 		endpoint.addr = netip.AddrPortFrom(key.ip, target.addr.Port())
 		exit, expiry := c.confirmedApplicationReserve(name, endpoint, choice, policy, resources, observations)
+		guard := ""
 		if exit != "" && target.policy.DPI != "" {
 			dpiExpiry := applicationDPIExpiry(endpoint, key.client, owners, c.now)
 			if dpiExpiry.IsZero() {
 				exit = ""
-			} else if dpiExpiry.Before(expiry) {
-				expiry = dpiExpiry
+			} else {
+				guard = dpiSourceGuard(owners[key.client])
+				if dpiExpiry.Before(expiry) {
+					expiry = dpiExpiry
+				}
 			}
 		}
 		if exit == "" {
@@ -696,7 +701,7 @@ func applicationRouteMatches(c adaptiveController, name string, target applicati
 		if proof.until.Before(expiry) {
 			expiry = proof.until
 		}
-		matches = append(matches, applicationMatch{key.client, exit, expiry, endpoint.addr, endpoint.policy.network()})
+		matches = append(matches, applicationMatch{guard: guard, client: key.client, exit: exit, until: expiry, addr: endpoint.addr, protocol: endpoint.policy.network()})
 	}
 	sortApplicationMatches(matches)
 	return matches
@@ -728,7 +733,7 @@ func automaticApplicationMatches(tcp, udp adaptiveController, resources map[stri
 		if proof.until.Before(expiry) {
 			expiry = proof.until
 		}
-		matches = append(matches, applicationMatch{signal.key.client, exit, expiry, target.addr, signal.key.protocol})
+		matches = append(matches, applicationMatch{client: signal.key.client, exit: exit, until: expiry, addr: target.addr, protocol: signal.key.protocol})
 	}
 	sortApplicationMatches(matches)
 	return matches
