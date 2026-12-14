@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	awgconf "vpnguard/internal/provider/amnezia"
+	wireguard "vpnguard/internal/provider/wireguard"
 )
 
 type awg struct {
@@ -42,28 +44,6 @@ func (m *awg) configs() []string {
 	return out
 }
 func (m *awg) ok() bool { return probe(m.name(), cfg("vpn.probeUrl", "https://1.1.1.1")) }
-func latestAWGHandshake(output string, now int64) int64 {
-	var latest int64
-	for _, line := range strings.Split(output, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			continue
-		}
-		stamp, err := strconv.ParseInt(fields[1], 10, 64)
-		if err == nil && stamp > latest && stamp <= now {
-			latest = stamp
-		}
-	}
-	return latest
-}
-
-func awgHandshakeStatus(stamp, now int64) (bool, string) {
-	if stamp <= 0 || stamp > now {
-		return false, "нет данных о рукопожатии"
-	}
-	age := now - stamp
-	return age < 180, fmt.Sprintf("%d с назад", age)
-}
 
 // Tick serializes samples. Publish only complete directions from comparable dumps.
 func (m *awg) updateTransfer(name, output string, at time.Time) {
@@ -139,7 +119,7 @@ func (m *awg) Tick() {
 		m.setSt(2, false, "Нет конфигурации", "Загрузите конфигурацию AmneziaWG на этой странице")
 		return
 	}
-	if err := rejectWGHooks(conf); err != nil {
+	if err := wireguard.RejectHooks(conf); err != nil {
 		m.setSt(2, false, "Запрещённые команды AmneziaWG", err.Error())
 		return
 	}
@@ -153,10 +133,10 @@ func (m *awg) Tick() {
 	now := time.Now().Unix()
 	if out, code := run("awg", "show", n, "latest-handshakes"); code == 0 {
 		now = time.Now().Unix()
-		stamp = latestAWGHandshake(out, now)
+		stamp = awgconf.LatestHandshake(out, now)
 	}
 	m.lastHandshake.Store(stamp)
-	recent, hs := awgHandshakeStatus(stamp, now)
+	recent, hs := awgconf.HandshakeStatus(stamp, now)
 	transfer, code := run("awg", "show", n, "transfer")
 	if code != 0 {
 		transfer = ""
@@ -320,59 +300,6 @@ var reAwgName = regexp.MustCompile(`^[a-z0-9_-]{1,15}$`)
 
 // Inspect only active Table directives inside [Interface]. In repair mode
 // keep comments, spacing and the contents of peer sections intact.
-func awgTable(lines []string, repair bool) (header int, found, allOff bool) {
-	header = -1
-	allOff = true
-	inInterface := false
-	for i, line := range lines {
-		code, _, _ := strings.Cut(line, "#")
-		trimmed := strings.TrimSpace(code)
-		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-			inInterface = strings.EqualFold(trimmed, "[Interface]")
-			if inInterface && header < 0 {
-				header = i
-			}
-			continue
-		}
-		key, value, ok := strings.Cut(code, "=")
-		if !inInterface || !ok || !strings.EqualFold(strings.TrimSpace(key), "Table") {
-			continue
-		}
-		found = true
-		old := strings.TrimSpace(value)
-		if old == "off" {
-			continue
-		}
-		allOff = false
-		if repair {
-			start := len(key) + 1 + len(value) - len(strings.TrimLeft(value, " \t"))
-			lines[i] = line[:start] + "off" + line[start+len(old):]
-		}
-	}
-	return
-}
-
-// normalizeAwg проверяет конфигурацию и добавляет Table = off: маршрутами управляет VpnGuard, а не awg-quick.
-func normalizeAwg(text string) (string, error) {
-	if err := rejectWGHooks(text); err != nil {
-		return "", err
-	}
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	for _, need := range []string{"[Interface]", "[Peer]", "PrivateKey", "PublicKey", "Endpoint"} {
-		if !strings.Contains(text, need) {
-			return "", errors.New("в конфигурации нет «" + need + "»")
-		}
-	}
-	lines := strings.Split(text, "\n")
-	header, found, _ := awgTable(lines, true)
-	if header < 0 {
-		return "", errors.New("в конфигурации нет секции [Interface]")
-	}
-	if !found {
-		lines[header] += "\nTable = off"
-	}
-	return strings.TrimSpace(strings.Join(lines, "\n")) + "\n", nil
-}
 func (m *awg) Actions() []Action {
 	return []Action{
 		{ID: "add", Title: "Загрузить конфигурацию", Args: []Field{{Key: "name", Title: "Имя (латиница, до 15 знаков)", Type: "text"}, {Key: "text", Title: "Текст файла .conf", Type: "textarea"}}},
@@ -384,7 +311,7 @@ func awgServiceAction(action, unit string) error {
 	name := strings.TrimPrefix(unit, "awg-quick@")
 	conf, err := S.ReadFile(filepath.Join(cfg("awg.dir", "/etc/amnezia/amneziawg"), name+".conf"))
 	if err == nil {
-		if err := rejectWGHooks(conf); err != nil {
+		if err := wireguard.RejectHooks(conf); err != nil {
 			return err
 		}
 	} else if !os.IsNotExist(err) {
@@ -409,7 +336,7 @@ func (m *awg) Do(id string, a map[string]string) (string, error) {
 		if !reAwgName.MatchString(a["name"]) {
 			return "", errors.New("имя: только строчная латиница, цифры, - и _, до 15 знаков")
 		}
-		t, err := normalizeAwg(a["text"])
+		t, err := awgconf.Normalize(a["text"])
 		if err != nil {
 			return "", err
 		}
@@ -502,7 +429,7 @@ func (m *awg) Checks() []Check {
 			}},
 		{ID: "awg.handshake", Title: "Сервер отвечает на рукопожатие",
 			Run: func() Finding {
-				recent, text := awgHandshakeStatus(m.lastHandshake.Load(), time.Now().Unix())
+				recent, text := awgconf.HandshakeStatus(m.lastHandshake.Load(), time.Now().Unix())
 				return Finding{OK: recent, Text: text, Hint: "Сервер недоступен, сменил ключи или блокируется. Проверьте сервер или загрузите другую конфигурацию"}
 			}},
 		{ID: "awg.traffic", Title: "Трафик проходит через туннель",
@@ -510,7 +437,7 @@ func (m *awg) Checks() []Check {
 		{ID: "awg.table", Title: "В конфигурации стоит Table = off", FixTitle: "Исправить конфигурацию",
 			Run: func() Finding {
 				t, _ := S.ReadFile(m.dir() + "/" + m.name() + ".conf")
-				_, found, off := awgTable(strings.Split(t, "\n"), false)
+				_, found, off := awgconf.Table(strings.Split(t, "\n"), false)
 				return Finding{OK: found && off, Text: m.name() + ".conf", Hint: "Без этой строки awg-quick заберёт себе весь трафик шлюза в обход правил"}
 			},
 			Fix: func() (string, error) {
@@ -521,7 +448,7 @@ func (m *awg) Checks() []Check {
 				if err != nil {
 					return "", err
 				}
-				n, err := normalizeAwg(t)
+				n, err := awgconf.Normalize(t)
 				if err != nil {
 					return "", err
 				}

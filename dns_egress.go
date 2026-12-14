@@ -36,7 +36,7 @@ func selectedDNSBinding(id, upstream string) (dnsEgressBinding, error) {
 	disabled := rt.Policy[id].Disabled
 	rtMu.Unlock()
 	var proof geoProof
-	if global.strictGeo() {
+	if global.StrictGeo() {
 		var ok bool
 		proof, ok = geoApproved(global, time.Now())[id]
 		if !ok {
@@ -51,7 +51,7 @@ func selectedDNSBinding(id, upstream string) (dnsEgressBinding, error) {
 	}
 	p := findEgress(id)
 	e := p.Exit()
-	if disabled || !p.Ready() || !extraIfaceName.MatchString(e.Iface) || e.Iface == "lo" || global.strictGeo() && proof.Iface != e.Iface {
+	if disabled || !p.Ready() || !extraIfaceName.MatchString(e.Iface) || e.Iface == "lo" || global.StrictGeo() && proof.Iface != e.Iface {
 		return dnsEgressBinding{}, fmt.Errorf("выход DNS %q недоступен", id)
 	}
 	resources, err := currentRouteResources()

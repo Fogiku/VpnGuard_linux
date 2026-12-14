@@ -12,6 +12,8 @@ import (
 	httpprobe "vpnguard/internal/probe"
 )
 
+var gatewayCommands = command.NewSupervisor()
+
 type Sys interface {
 	// Run возвращает общий вывод и код выхода (-1 — команду не удалось запустить).
 	Run(timeout time.Duration, stdin, name string, args ...string) (string, int)
@@ -58,10 +60,14 @@ func runSystemCommand(timeout time.Duration, stdin, name string, args []string, 
 	return runSystemCommandContext(context.Background(), timeout, stdin, name, args, jsonOutput)
 }
 func runSystemCommandContext(parent context.Context, timeout time.Duration, stdin, name string, args []string, jsonOutput bool) (string, string, int) {
-	return command.Run(parent, timeout, stdin, name, args, jsonOutput, nil)
+	ctx, release := gatewayCommands.Bind(parent)
+	defer release()
+	return command.Run(ctx, timeout, stdin, name, args, jsonOutput, nil)
 }
 func (realSys) Stream(timeout time.Duration, stdin string, line func(string), name string, args ...string) int {
-	_, _, code := command.Run(workers.Context(), timeout, stdin, name, args, false, line)
+	ctx, release := gatewayCommands.Bind(workers.Context())
+	defer release()
+	_, _, code := command.Run(ctx, timeout, stdin, name, args, false, line)
 	return code
 }
 func (realSys) ReadFile(p string) (string, error) { b, err := os.ReadFile(p); return string(b), err }
@@ -105,15 +111,16 @@ func probe(iface, url string) bool {
 	return ok
 }
 
-var gatewayProbes httpprobe.Engine
+var gatewayProbes = httpprobe.NewEngine()
 
 // probeMs — то же и время ответа в миллисекундах (для теста протоколов).
 func probeMs(iface, url string) (bool, int) {
 	if iface == "" {
 		return false, -1
 	}
-	h := gatewayProbes.Measure(httpprobe.Key{Interface: iface, Target: url}, func() httpprobe.HTTP {
-		out, code := S.Run(9*time.Second, "", "curl", "--disable", "-s", "-o", "/dev/null", "-w", "%{http_code} %{time_total}", "--interface", iface, "--noproxy", "*", "--max-time", "6", "--", url)
+	ctx := workers.Context()
+	h := gatewayProbes.Measure(ctx, httpprobe.Key{Interface: iface, Target: url}, func() httpprobe.HTTP {
+		out, code := runProbeCommand(ctx, 9*time.Second, "curl", "--disable", "-s", "-o", "/dev/null", "-w", "%{http_code} %{time_total}", "--interface", iface, "--noproxy", "*", "--max-time", "6", "--", url)
 		return httpprobe.Curl(out, code)
 	})
 	if !h.Available() {

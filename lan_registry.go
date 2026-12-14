@@ -12,19 +12,6 @@ import (
 
 const maxLANObjects = 512
 
-type lanObject struct {
-	Type      string          `json:"type"`
-	Interface string          `json:"interface"`
-	Name      string          `json:"name,omitempty"`
-	Profile   string          `json:"profile,omitempty"`
-	Access    string          `json:"access,omitempty"`
-	MAC       string          `json:"mac,omitempty"`
-	Via       string          `json:"via,omitempty"`
-	Country   string          `json:"country,omitempty"`
-	DNS       *secureResolver `json:"dns,omitempty"`
-	DNSAccess string          `json:"dnsAccess,omitempty"`
-}
-
 func lanPrefix(id string) netip.Prefix {
 	if ip, err := netip.ParseAddr(id); err == nil && ip.Is4() {
 		return netip.PrefixFrom(ip, 32)
@@ -74,7 +61,7 @@ func validateLANObjects(objects map[string]lanObject, profiles map[string]bool) 
 			return fmt.Errorf("%s: нужен двухбуквенный код страны", id)
 		}
 		if object.DNS != nil {
-			if err := object.DNS.validate(); err != nil {
+			if err := object.DNS.Validate(validateDNSBinding); err != nil {
 				return fmt.Errorf("%s: %w", id, err)
 			}
 		}
@@ -159,7 +146,7 @@ func clientProfile(model Routes, zones []IngressZone, ip string) (id, source str
 		return object.Profile, "device"
 	}
 	if model.Clients[ip] != "" {
-		return model.profileOf(ip), "device"
+		return model.ProfileOf(ip), "device"
 	}
 	if addr, err := netip.ParseAddr(ip); err == nil {
 		chain := lanObjectChain(model, zones, addr, ingressZoneFor(zones, ip))
@@ -172,7 +159,7 @@ func clientProfile(model Routes, zones []IngressZone, ip string) (id, source str
 			return globalEgressID, "global"
 		}
 	}
-	return model.profileOf(ip), "default"
+	return model.ProfileOf(ip), "default"
 }
 
 // An explicit device resolver precedes the legacy per-IP setting. Network

@@ -29,7 +29,7 @@ func (r egressRanking) best() *egressRecommendation {
 
 func rankedEgress(id string, policy ExitPolicy, available egressSnapshot, interfaces map[string]string, samples []qualityResult, target string, now time.Time) egressRanking {
 	// IfDown is an emergency action and is never ranked.
-	reserves := policy.reserves()
+	reserves := policy.ReserveIDs()
 	candidates := make([]egressRecommendation, 0, 1+len(reserves))
 	stamp, oldest := now.Unix(), now.Add(-egressSampleMaxAge).Unix()
 	for i := -1; i < len(reserves); i++ {
@@ -109,7 +109,7 @@ func (c adaptiveController) choose(id string, policy ExitPolicy) (string, string
 	if id == globalEgressID {
 		return c.chooseGlobal()
 	}
-	if c.global.strictGeo() && id != "block" {
+	if c.global.StrictGeo() && id != "block" {
 		policy.IfDown = "block"
 		return chooseExit(id, policy, func(key string) (egressStatus, bool) {
 			status, ok := c.available.lookup(key)
@@ -152,7 +152,7 @@ func refreshAdaptiveRoutes() {
 		return
 	}
 	rtMu.Lock()
-	enabled := hasAdaptivePolicy(rt.Policy) || rt.Global.usesMetrics() || rt.Global != nil && rt.Global.Mode == "adaptive"
+	enabled := hasAdaptivePolicy(rt.Policy) || rt.Global.UsesMetrics() || rt.Global != nil && rt.Global.Mode == "adaptive"
 	rtMu.Unlock()
 	if enabled {
 		applySoonWithHistory("обновлены замеры выходов", false)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -8,21 +9,26 @@ import (
 	"io"
 	"maps"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"vpnguard/internal/dnsmodel"
 	"vpnguard/internal/work"
 )
 
-type dnsEntry struct {
-	Source    string
-	Addresses map[string]time.Time
-	Until     time.Time
-	Seen      time.Time
+type dnsEntry = dnsmodel.Entry
+
+// Derived only from the shared cache. Private answers never enter this view.
+type dnsCoverage struct {
+	ips       []string
+	root      bool
+	at, until time.Time
 }
 type dnsEngine struct {
+	coverage               map[string]dnsCoverage
 	private                map[string]*peerDNSCache
 	rawScopes              rawDNSScopes
 	serviceModel           Routes
@@ -54,8 +60,8 @@ var routingDNS *dnsEngine
 func newDNSEngine(exchange func([]byte) ([]byte, error)) *dnsEngine {
 	return &dnsEngine{entries: map[string]dnsEntry{}, tracked: map[string]time.Time{}, retry: map[string]time.Time{}, now: time.Now, exchange: exchange}
 }
-func dnsName(name string) string        { return strings.ToLower(strings.TrimSuffix(name, ".")) }
-func dnsMatches(name, root string) bool { return name == root || strings.HasSuffix(name, "."+root) }
+func dnsName(name string) string        { return dnsmodel.Name(name) }
+func dnsMatches(name, root string) bool { return dnsmodel.Matches(name, root) }
 func (e *dnsEngine) watchedLocked(name string) bool {
 	return e.serviceNames.matches(name) || e.sharedOnlyLocked(name)
 }
@@ -116,75 +122,8 @@ func sameDNSQuestion(a, b dnsmessage.Question) bool {
 	return dnsName(a.Name.String()) == dnsName(b.Name.String()) && a.Type == b.Type && a.Class == b.Class
 }
 
-// Учитываем только A из answer и цепочку CNAME, начинающуюся с вопроса.
-// Не используем glue/additional, неподтверждённые имена и адреса с TTL=0.
 func dnsAddresses(m dnsmessage.Message, now time.Time) (map[string]time.Time, time.Time) {
-	addresses := map[string]time.Time{}
-	until := now
-	if m.Truncated || (m.RCode != dnsmessage.RCodeSuccess && m.RCode != dnsmessage.RCodeNameError) || len(m.Questions) != 1 || m.Questions[0].Type != dnsmessage.TypeA {
-		return addresses, until
-	}
-	name := dnsName(m.Questions[0].Name.String())
-	pathTTL := uint32(3600)
-	visited := map[string]bool{}
-	// NXDOMAIN can carry a CNAME, but never establishes an address.
-	for hop := 0; m.RCode == dnsmessage.RCodeSuccess && hop < 16; hop++ {
-		if visited[name] {
-			break
-		}
-		visited[name] = true
-		var next string
-		nextTTL := pathTTL
-		for _, r := range m.Answers {
-			if r.Header.Class != dnsmessage.ClassINET || dnsName(r.Header.Name.String()) != name {
-				continue
-			}
-			switch body := r.Body.(type) {
-			case *dnsmessage.CNAMEResource:
-				next = dnsName(body.CNAME.String())
-				nextTTL = min(nextTTL, r.Header.TTL)
-			case *dnsmessage.AResource:
-				ttl := min(pathTTL, r.Header.TTL)
-				if ttl == 0 || len(addresses) > 64 {
-					continue
-				}
-				ip := net.IP(body.A[:])
-				if ip.IsUnspecified() || ip.IsMulticast() || ip.Equal(net.IPv4bcast) {
-					continue
-				}
-				expiry := now.Add(time.Duration(ttl) * time.Second)
-				key := ip.String()
-				if old, ok := addresses[key]; !ok || expiry.Before(old) {
-					addresses[key] = expiry
-				}
-			}
-		}
-		if next == "" {
-			break
-		}
-		name, pathTTL = next, nextTTL
-	}
-	for _, expiry := range addresses {
-		if until.Equal(now) || expiry.Before(until) {
-			until = expiry
-		}
-	}
-	if len(addresses) == 0 {
-		for _, r := range m.Authorities {
-			if soa, ok := r.Body.(*dnsmessage.SOAResource); ok && r.Header.Class == dnsmessage.ClassINET {
-				zone := dnsName(r.Header.Name.String())
-				if zone != "" && !dnsMatches(dnsName(m.Questions[0].Name.String()), zone) {
-					continue
-				}
-				ttl := min(r.Header.TTL, soa.MinTTL, uint32(60))
-				expiry := now.Add(time.Duration(ttl) * time.Second)
-				if until.Equal(now) || expiry.Before(until) {
-					until = expiry
-				}
-			}
-		}
-	}
-	return addresses, until
+	return dnsmodel.Addresses(m, now)
 }
 
 func (e *dnsEngine) learn(m dnsmessage.Message, generation uint64, source string) bool {
@@ -206,6 +145,7 @@ func (e *dnsEngine) learn(m dnsmessage.Message, generation uint64, source string
 		if !e.storeLocked(e.entries, 512, name, dnsEntry{Addresses: addresses, Until: until, Seen: now, Source: source}) {
 			return false
 		}
+		e.coverage = nil
 		delete(e.retry, name)
 	}
 	if collectFlows && len(addresses) > 0 {
@@ -301,6 +241,12 @@ func (e *dnsEngine) lookupCoverage(name string) ([]string, bool) {
 	}
 	e.tracked[name] = now
 	fresh := e.entries[name].Until.After(now) || e.retry[name].After(now)
+	if fresh {
+		if hit, ok := e.coverage[name]; ok && !now.Before(hit.at) && now.Before(hit.until) {
+			e.mu.Unlock()
+			return slices.Clone(hit.ips), hit.root
+		}
+	}
 	e.mu.Unlock()
 	if !fresh {
 		_ = e.query(name)
@@ -309,11 +255,15 @@ func (e *dnsEngine) lookupCoverage(name string) ([]string, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	set := map[string]bool{}
+	until := e.entries[name].Until
 	root := false
 	for key, entry := range e.entries {
 		if dnsMatches(key, name) {
 			for ip, expiry := range entry.Addresses {
 				if expiry.After(now) {
+					if expiry.Before(until) {
+						until = expiry
+					}
 					set[ip] = true
 					root = root || key == name
 				}
@@ -325,6 +275,13 @@ func (e *dnsEngine) lookupCoverage(name string) ([]string, bool) {
 		ips = append(ips, ip)
 	}
 	sort.Strings(ips)
+	// Bound the view independently of the size of the underlying CDN cache.
+	if until.After(now) && len(ips) <= 256 && len(e.coverage) < 256 {
+		if e.coverage == nil {
+			e.coverage = make(map[string]dnsCoverage)
+		}
+		e.coverage[name] = dnsCoverage{slices.Clone(ips), root, now, until}
+	}
 	return ips, root
 }
 
@@ -367,6 +324,7 @@ func (e *dnsEngine) refresh() {
 	for name, seen := range e.tracked {
 		if now.Sub(seen) > 15*time.Minute {
 			delete(e.tracked, name)
+			delete(e.coverage, name)
 			delete(e.retry, name)
 			continue
 		}
@@ -392,6 +350,7 @@ func (e *dnsEngine) refresh() {
 				entry.Addresses = maps.Clone(entry.Addresses)
 				maps.DeleteFunc(entry.Addresses, func(_ string, t time.Time) bool { return !t.After(now) })
 				e.entries[name] = entry
+				e.coverage = nil
 				if e.watchedLocked(name) {
 					changed = true
 				}
@@ -400,6 +359,7 @@ func (e *dnsEngine) refresh() {
 		}
 		if len(entry.Addresses) == 0 && now.Sub(entry.Seen) > time.Hour {
 			delete(e.entries, name)
+			e.coverage = nil
 		}
 	}
 	for ip, cache := range e.private {
@@ -485,10 +445,12 @@ func exchangeDNS(packet []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := dialer.Dial("udp4", upstream)
+	ctx := workers.Context()
+	c, err := dialer.DialContext(ctx, "udp4", upstream)
 	if err != nil {
 		return nil, err
 	}
+	stopUDP := context.AfterFunc(ctx, func() { c.Close() })
 	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
 	_, err = c.Write(query)
 	reply := make([]byte, 65535)
@@ -496,6 +458,7 @@ func exchangeDNS(packet []byte) ([]byte, error) {
 	if err == nil {
 		n, err = c.Read(reply)
 	}
+	stopUDP()
 	c.Close()
 	if err != nil {
 		return nil, err
@@ -513,11 +476,13 @@ func exchangeDNS(packet []byte) ([]byte, error) {
 		return nil, err
 	}
 	if m.Truncated {
-		c, err = dialer.Dial("tcp4", upstream)
+		c, err := dialer.DialContext(ctx, "tcp4", upstream)
 		if err != nil {
 			return nil, err
 		}
 		defer c.Close()
+		stopTCP := context.AfterFunc(ctx, func() { c.Close() })
+		defer stopTCP()
 		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
 		var size [2]byte
 		binary.BigEndian.PutUint16(size[:], uint16(len(query)))

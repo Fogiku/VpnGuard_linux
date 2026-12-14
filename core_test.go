@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	awgconf "vpnguard/internal/provider/amnezia"
+	mdzcli "vpnguard/internal/provider/meduza"
 )
 
 // Проверки логики на имитации: без изменений в системе.
@@ -111,17 +113,17 @@ func TestCompileAndValidate(t *testing.T) {
 	}
 }
 func TestParsersAndLimits(t *testing.T) {
-	if got := pickList(`{"services":[{"id":"nl-1","name":"NL"},{"id":"x","available":false}]}`, "services"); len(got) != 1 || got[0].ID != "nl-1" {
+	if got := mdzcli.List(`{"services":[{"id":"nl-1","name":"NL"},{"id":"x","available":false}]}`, "services"); len(got) != 1 || got[0].ID != "nl-1" {
 		t.Errorf("pickList: %+v", got)
 	}
-	if got := pickList(`["ultra","vless2"]`, "protocols"); len(got) != 2 {
+	if got := mdzcli.List(`["ultra","vless2"]`, "protocols"); len(got) != 2 {
 		t.Errorf("pickList для простого списка: %+v", got)
 	}
-	n, err := normalizeAwg("[Interface]\nPrivateKey = a\n[Peer]\nPublicKey = b\nEndpoint = 1.2.3.4:1\n")
+	n, err := awgconf.Normalize("[Interface]\nPrivateKey = a\n[Peer]\nPublicKey = b\nEndpoint = 1.2.3.4:1\n")
 	if err != nil || !strings.Contains(n, "Table = off") {
 		t.Errorf("normalizeAwg: %v %q", err, n)
 	}
-	if _, err := normalizeAwg("мусор"); err == nil {
+	if _, err := awgconf.Normalize("мусор"); err == nil {
 		t.Error("неполная конфигурация должна отклоняться")
 	}
 	if a, p, err := parseMatch("1.2.3.4, 10.0.0.0/8, udp:53, tcp:1000-2000", false); err != nil || len(a) != 2 || len(p) != 2 {

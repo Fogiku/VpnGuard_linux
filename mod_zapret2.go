@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"vpnguard/internal/work"
 )
 
 type strategyReport struct {
@@ -305,29 +306,21 @@ func (m *zapret2) check() (result siteCheck) {
 	report := make([]string, len(targets))
 	passed := make([]bool, len(targets))
 	proofs := make([]zapretPathProof, len(targets))
-	var probes sync.WaitGroup
-	slots := make(chan struct{}, 3)
-	for i, target := range targets {
-		probes.Add(1)
-		go func(i int, target string) {
-			defer probes.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			if m.stopping.Load() {
-				return
-			}
-			var detail string
-			rows[i], detail, passed[i], proofs[i] = m.checkTargetDetails(address, target)
-			report[i] = reportTarget(target, i) + " | " + detail
-			m.mu.Lock()
-			p := m.progress["sites"]
-			p.Done++
-			m.progress["sites"] = p
-			m.mu.Unlock()
-		}(i, target)
-	}
-	probes.Wait()
-	if m.stopping.Load() {
+	work.ForEach(workers.Context(), len(targets), 3, func(i int) {
+		target := targets[i]
+		if m.stopping.Load() {
+			return
+		}
+		var detail string
+		rows[i], detail, passed[i], proofs[i] = m.checkTargetDetails(address, target)
+		report[i] = reportTarget(target, i) + " | " + detail
+		m.mu.Lock()
+		p := m.progress["sites"]
+		p.Done++
+		m.progress["sites"] = p
+		m.mu.Unlock()
+	})
+	if workers.Context().Err() != nil || m.stopping.Load() {
 		result.setupError = "Агент останавливается"
 		return
 	}

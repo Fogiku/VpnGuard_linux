@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"os/exec"
+	"sync"
+	"time"
 )
 
 type panelFeature struct {
@@ -10,13 +12,45 @@ type panelFeature struct {
 	Installed bool `json:"installed"`
 }
 
-func panelFeatures() map[string]panelFeature {
-	tool := func(name string) bool {
-		_, err := exec.LookPath(name)
-		return Sim || err == nil
+// Filesystem discovery is only a display hint. The operational toggle and
+// every admission check still read the live configuration.
+type toolInventory struct {
+	mu        sync.Mutex
+	expires   time.Time
+	installed map[string]bool
+}
+
+var panelTools toolInventory
+
+func (t *toolInventory) snapshot(now time.Time, probe func(string) bool) map[string]bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if now.Before(t.expires) {
+		return t.installed
 	}
-	nfq, err := os.Stat("/opt/zapret2/nfq2/nfqws2")
-	zapret := panelFeature{cfgBool("zapret.enabled", true), Sim || err == nil && nfq.Mode().IsRegular() && nfq.Mode().Perm()&0o111 != 0}
+	next := map[string]bool{}
+	for _, name := range []string{"awg", "awg-quick", "meduzavpn", "wg", "olcrtc", "openvpn", "openconnect", "sstpc", "/opt/zapret2/nfq2/nfqws2"} {
+		next[name] = probe(name)
+	}
+	t.installed = next
+	t.expires = now.Add(3 * time.Second)
+	return next
+}
+
+func panelFeatures() map[string]panelFeature {
+	var installed map[string]bool
+	if !Sim {
+		installed = panelTools.snapshot(time.Now(), func(name string) bool {
+			if name[0] == '/' {
+				nfq, err := os.Stat(name)
+				return err == nil && nfq.Mode().IsRegular() && nfq.Mode().Perm()&0o111 != 0
+			}
+			_, err := exec.LookPath(name)
+			return err == nil
+		})
+	}
+	tool := func(name string) bool { return Sim || installed[name] }
+	zapret := panelFeature{cfgBool("zapret.enabled", true), tool("/opt/zapret2/nfq2/nfqws2")}
 	awg := panelFeature{cfgBool("awg.enabled", true), tool("awg")}
 	features := map[string]panelFeature{
 		"zapret": zapret, "strategies": zapret, "ai": zapret,

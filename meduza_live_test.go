@@ -3,10 +3,11 @@ package main
 import (
 	"testing"
 	"time"
+	mdzcli "vpnguard/internal/provider/meduza"
 )
 
 func TestMeduzaLiveCLIFormat(t *testing.T) {
-	items := pickList(`{"services":[{"id":"10008620","name":"Frankfurt-1","country":"de","ipv4":"167.17.190.121"}]}`, "services")
+	items := mdzcli.List(`{"services":[{"id":"10008620","name":"Frankfurt-1","country":"de","ipv4":"167.17.190.121"}]}`, "services")
 	if len(items) != 1 || items[0].Host != "167.17.190.121" {
 		t.Fatalf("server address lost: %+v", items)
 	}
@@ -20,7 +21,7 @@ func TestMeduzaLiveCLIFormat(t *testing.T) {
 		{map[string]any{"connected": true}, true},
 		{map[string]any{"connected": false, "state": "connected"}, false},
 	} {
-		if got := meduzaConnected(tc.state); got != tc.want {
+		if got := mdzcli.Connected(tc.state); got != tc.want {
 			t.Errorf("status %v: got %v, want %v", tc.state, got, tc.want)
 		}
 	}

@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"sync"
@@ -82,6 +83,13 @@ type moduleActions interface {
 	Actions() []Action
 	Do(id string, args map[string]string) (string, error)
 }
+
+// contextualPoller is preferred for long-running checks. Legacy Tick
+// remains the synchronous fallback for short, bounded reads.
+type contextualPoller interface{ TickContext(context.Context) }
+type probeDrainer interface{ drainProbe() }
+type listenerOwner interface{ closeListeners() }
+
 type moduleMonitor interface {
 	ID() string
 	Period() time.Duration
@@ -273,7 +281,38 @@ func (s *moduleScheduler) awaitStartup(ctx context.Context, m Module) bool {
 
 func requestRefresh(m Module) { modulePolls.request(m, false) }
 
-func Register(m Module) { Mods = append(Mods, m) }
+// Registration is startup-only. Publish one immutable order before DNS,
+// routing or any other background reader can inspect the registry.
+var registryFrozen bool
+
+func Register(m Module) {
+	if registryFrozen {
+		panic("module registration after startup")
+	}
+	Mods = append(Mods, m)
+}
+func freezeModules() error {
+	seen := map[string]bool{}
+	for _, m := range Mods {
+		id := m.ID()
+		if id == "" || seen[id] {
+			return fmt.Errorf("повторный или пустой ID модуля %q", id)
+		}
+		seen[id] = true
+	}
+	// A provider registered first cannot know which dynamic tunnel IDs
+	// will be loaded from disk. Validate the final combined namespace.
+	for _, p := range registeredEgress {
+		id := p.ID()
+		if seen[id] || !egressIDPattern.MatchString(id) || id == "zapret.raw" {
+			return fmt.Errorf("некорректный или занятый ID выхода %q", id)
+		}
+		seen[id] = true
+	}
+	sort.SliceStable(Mods, func(i, j int) bool { return Mods[i].Order() < Mods[j].Order() })
+	registryFrozen = true
+	return nil
+}
 func mod(id string) Module {
 	for _, m := range Mods {
 		if !olcVisible(m) {
@@ -288,7 +327,6 @@ func mod(id string) Module {
 
 // startModules starts independent poll loops and reports when all have stopped.
 func startModules(ctx context.Context) <-chan struct{} {
-	sort.SliceStable(Mods, func(i, j int) bool { return Mods[i].Order() < Mods[j].Order() })
 	initial := make(chan struct{}, len(Mods))
 	var polls sync.WaitGroup
 	polls.Add(len(Mods))
@@ -357,7 +395,7 @@ func pollModuleOnce(ctx context.Context, m Module) (success bool) {
 		if requireNoNetplanChange() != nil && (m.ID() == "wg" || m.Exit() != nil) {
 			return true
 		}
-		if poll, ok := m.(interface{ TickContext(context.Context) }); ok {
+		if poll, ok := m.(contextualPoller); ok {
 			poll.TickContext(ctx)
 		} else {
 			m.Tick()

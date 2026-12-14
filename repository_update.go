@@ -195,7 +195,9 @@ func startRepositoryUpdate(version, requester string) error {
 		}
 	}
 	// The transient service survives replacement/restart of the web agent and cleans its staging files.
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	parent, release := gatewayCommands.Bind(context.Background())
+	defer release()
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "systemd-run", "--collect", "--unit=vpnguard-repository-update", "/usr/bin/python3", "-I", filepath.Join(dir, "repository_install.py"), strings.TrimSuffix(repositoryFeed, "releases/")+"bin-v"+version+"/", version, runtime.GOARCH, r.SHA256[runtime.GOARCH], requester)
 	cmd.WaitDelay = 2 * time.Second
@@ -226,7 +228,9 @@ func confirmRepositoryUpdate(jobID, requester string) error {
 		return errors.New("нет ожидающего обновления для этого клиента и версии")
 	}
 	job := filepath.Join("/var/backups/vpnguard/updates", jobID)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	parent, release := gatewayCommands.Bind(context.Background())
+	defer release()
+	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-I", filepath.Join(job, "guard.py"), "confirm", job)
 	cmd.WaitDelay = 2 * time.Second

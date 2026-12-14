@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	mdzcli "vpnguard/internal/provider/meduza"
 )
 
 func (m *meduza) RecoveryStrategyIdentity() string {
 	m.mu.Lock()
-	protocol, service, endpoint := m.curProto, pickStr(m.st, "service"), pickStr(m.st, "endpoint")
+	protocol, service, endpoint := m.curProto, mdzcli.Field(m.st, "service"), mdzcli.Field(m.st, "endpoint")
 	m.mu.Unlock()
 	if protocol == "" {
 		return ""

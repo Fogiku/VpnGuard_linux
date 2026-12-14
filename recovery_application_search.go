@@ -245,7 +245,7 @@ func enqueueApplicationSearch(provider string, plan applicationProbePlan, row ap
 	rtMu.Lock()
 	model := rt
 	rtMu.Unlock()
-	if model.Global.strictGeo() || plan.target.policy.Country != "" || model.Policy[provider].Disabled {
+	if model.Global.StrictGeo() || plan.target.policy.Country != "" || model.Policy[provider].Disabled {
 		return "", errors.New("действующая политика запрещает испытание через этот выход")
 	}
 	target := recoveryTarget(plan.target)
@@ -294,7 +294,7 @@ func enqueueApplicationSearch(provider string, plan applicationProbePlan, row ap
 	scopeAllowed := func() bool {
 		current, ok := resolveApplicationSearchPlan(observation)
 		rtMu.Lock()
-		allowed := !rt.Global.strictGeo() && !rt.Policy[provider].Disabled
+		allowed := !rt.Global.StrictGeo() && !rt.Policy[provider].Disabled
 		rtMu.Unlock()
 		return ok && allowed && current.primary == provider && current.target.policy.Country == "" &&
 			recoveryTarget(current.target) == target && (provider != "zapret" || zapretScopedHostAllowed(target.Host))
@@ -396,7 +396,7 @@ func executeApplicationSearch(ctx context.Context, job applicationSearchJob) (re
 	plan, planOK := resolveApplicationSearchPlan(job.observation)
 	observation, proofOK := currentSearchObservation(job.observation, job.req.Target)
 	rtMu.Lock()
-	allowed := !rt.Global.strictGeo() && !rt.Policy[job.provider].Disabled
+	allowed := !rt.Global.StrictGeo() && !rt.Policy[job.provider].Disabled
 	rtMu.Unlock()
 	if !planOK || !proofOK || !allowed || plan.target.policy.Country != "" ||
 		job.automatic && job.provider != plan.primary && job.provider != plan.reserve {

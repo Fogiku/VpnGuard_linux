@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -282,7 +281,7 @@ func (m *zapret2) reviewScopedProfiles(now time.Time) {
 	}
 	profile.Checked = now
 	target := zapretRecoveryTarget(profile.Target)
-	if m.probeRecoveryApplicationLocked(context.Background(), target, wanIface()) {
+	if m.probeRecoveryApplicationLocked(workers.Context(), target, wanIface()) {
 		if currentZapretPathProof(target, wanIface(), time.Now()).Cause == "responding" {
 			profile.Failures = 0
 			profile.Expires = now.Add(30 * time.Minute)

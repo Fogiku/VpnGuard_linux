@@ -53,13 +53,13 @@ func maintainEgressStandby(model Routes, providers map[string]EgressProvider, no
 				continue
 			}
 			hasHot := false
-			for _, id := range policy.reserves() {
+			for _, id := range policy.ReserveIDs() {
 				hasHot = hasHot || !model.Policy[id].Disabled && providers[id] != nil && providers[id].Ready()
 			}
 			if hasHot {
 				continue
 			}
-			for _, id := range policy.reserves() {
+			for _, id := range policy.ReserveIDs() {
 				warm, ok := providers[id].(EgressPrewarmProvider)
 				if ok && !model.Policy[id].Disabled && warm.Standby().CanWake {
 					needed[id] = true

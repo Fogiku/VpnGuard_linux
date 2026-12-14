@@ -55,7 +55,9 @@ func measureSession(flow flowRow, scenario string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
+	parent, release := gatewayCommands.Bind(workers.Context())
+	defer release()
+	ctx, cancel := context.WithTimeout(parent, 80*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", "-c", sessionPathScript)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }

@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"vpnguard/internal/routing"
 	"vpnguard/internal/work"
 )
 
@@ -53,48 +54,14 @@ func publishRouteApply() {
 	routeApplyView.Store(&routeApplyStatus{Text: applyInfo, Flows: lastFlowChange, CanRollback: undoDescription != "", UndoReason: undoDescription})
 }
 
-type Rule struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Preset   string `json:"preset,omitempty"`
-	Match    string `json:"match,omitempty"` // домены, адреса, сети и порты (udp:27000-27100) через запятую
-	Exit     string `json:"exit"`
-	Last     bool   `json:"last,omitempty"` // «всё остальное»
-	Disabled bool   `json:"disabled,omitempty"`
-}
-type Profile struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Rules []Rule `json:"rules"`
-}
-type ExitPolicy struct {
-	Reserve  string   `json:"reserve"`
-	IfDown   string   `json:"ifDown"` // block | direct
-	Reserves []string `json:"reserves,omitempty"`
-	Adaptive bool     `json:"adaptive,omitempty"`
-	Disabled bool     `json:"disabled,omitempty"`
-}
-
-func (p ExitPolicy) reserves() []string {
-	if len(p.Reserves) > 0 {
-		return p.Reserves
-	}
-	if p.Reserve != "" {
-		return []string{p.Reserve}
-	}
-	return nil
-}
-
-type Routes struct {
-	Profiles     []Profile                    `json:"profiles"`
-	Clients      map[string]string            `json:"clients"`   // IP клиента → профиль
-	Overrides    map[string][]Rule            `json:"overrides"` // IP клиента → правила поверх профиля
-	Policy       map[string]ExitPolicy        `json:"policy"`
-	Global       *GlobalEgressPolicy          `json:"global,omitempty"`
-	Services     map[string]routeService      `json:"services,omitempty"`
-	Applications map[string]ApplicationPolicy `json:"applications,omitempty"`
-	LAN          map[string]lanObject         `json:"lan,omitempty"`
-}
+// Wire-compatible aliases keep gateway adapters and persisted profiles on one model.
+type Rule = routing.Rule
+type Profile = routing.Profile
+type ExitPolicy = routing.ExitPolicy
+type Routes = routing.Model[ApplicationPolicy]
+type routeService = routing.Service
+type GlobalEgressPolicy = routing.GlobalEgressPolicy
+type lanObject = routing.LANObject
 
 var (
 	routeApplyDeferred bool
@@ -223,7 +190,7 @@ func chooseExit(id string, p ExitPolicy, lookup func(string) (egressStatus, bool
 	if primary.up {
 		return id, "ok", ""
 	}
-	for _, id := range p.reserves() {
+	for _, id := range p.ReserveIDs() {
 		if reserve, ok := lookup(id); ok && reserve.up {
 			return id, "warn", primary.name + " не отвечает → резерв " + reserve.name
 		}
@@ -433,16 +400,6 @@ func validateRoutes(r *Routes) error {
 	}
 	return nil
 }
-func (rt Routes) profileOf(ip string) string {
-	if p, ok := rt.Clients[ip]; ok {
-		for _, x := range rt.Profiles {
-			if x.ID == p {
-				return p
-			}
-		}
-	}
-	return rt.Profiles[0].ID
-}
 
 // Compile строит сценарий nftables и команды ip по текущему состоянию выходов.
 func Compile() (script string, ipCmds [][]string) {
@@ -531,13 +488,13 @@ func compileRouteModel(reg routeRegistry, model Routes, clients []WgClient) comp
 		lanGuard, lanAccess, lanGeo = lanPolicyRules(lanPolicies, model, topology)
 		localNetworks = lanLocalDestinations(localNetworks, topology, lanPolicies, zones)
 	}
-	if model.Global.strictGeo() {
+	if model.Global.StrictGeo() {
 		localNetworks = slices.DeleteFunc(localNetworks, func(network string) bool {
 			return !privateIngressPrefix(netip.MustParsePrefix(network))
 		})
 	}
 	exits, available, interfaces := snapshotRouteExits(model, byOwner, plan.expected)
-	controller := newAdaptiveController(available, interfaces, pinFlows && (hasAdaptivePolicy(model.Policy) || model.Global.usesMetrics()))
+	controller := newAdaptiveController(available, interfaces, pinFlows && (hasAdaptivePolicy(model.Policy) || model.Global.UsesMetrics()))
 	controller.global = model.Global
 	controller.geo = geoApproved(model.Global, controller.now)
 	controller.act = pinFlows
@@ -900,7 +857,7 @@ func (table *routeTable) writeForwarding(b *strings.Builder, lanPorts []string) 
 		fmt.Fprintf(b, "    meta mark 0x14 ip daddr { %s } return comment \"local management bypass\"\n", strings.Join(table.localNetworks, ", "))
 	}
 	fmt.Fprintf(b, "    meta mark 0x%x counter drop\n", table.byOwner["block"].Mark)
-	if hasIngress && table.model.Global.strictGeo() {
+	if hasIngress && table.model.Global.StrictGeo() {
 		fmt.Fprintf(b, "    iifname %s ct direction original jump geo_gate\n", ingress)
 	}
 	if table.lanGeo != "" {
@@ -951,7 +908,7 @@ func (table *routeTable) writeForwarding(b *strings.Builder, lanPorts []string) 
 		b.WriteString(geoGateRules(table.appGeo[country], table.byOwner, table.available, table.interfaces))
 		b.WriteString("    counter drop comment \"app geo unverified\"\n  }\n")
 	}
-	if table.model.Global.strictGeo() {
+	if table.model.Global.StrictGeo() {
 		b.WriteString("  chain geo_gate {\n")
 		b.WriteString(geoGateRules(table.controller.geo, table.byOwner, table.available, table.interfaces))
 		b.WriteString("    counter drop comment \"geo unverified\"\n  }\n")
@@ -1323,7 +1280,7 @@ func routeFingerprint(r Routes) string {
 	b, _ := json.Marshal(r)
 	var copy Routes
 	json.Unmarshal(b, &copy)
-	copy.Services = copy.activeServices()
+	copy.Services = copy.ActiveServices()
 	for id, s := range copy.Services {
 		s.Name = ""
 		s.TemplateVersion = ""

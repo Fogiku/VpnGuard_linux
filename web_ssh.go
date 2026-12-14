@@ -170,12 +170,21 @@ func serveWebSSH(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "достигнут предел активных SSH-сеансов", http.StatusTooManyRequests)
 		return
 	}
+	// net/http.Shutdown does not wait for upgraded connections.
+	leave, ok := workers.Enter()
+	if !ok {
+		http.Error(w, "агент останавливается", http.StatusServiceUnavailable)
+		return
+	}
+	defer leave()
 	upgrader := websocket.Upgrader{CheckOrigin: webSSHOrigin, HandshakeTimeout: 5 * time.Second}
 	socket, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer socket.Close()
+	stop := context.AfterFunc(r.Context(), func() { socket.Close() })
+	defer stop()
 	output := &webSSHOutput{socket: socket}
 	socket.SetReadLimit(48 << 10)
 	_ = socket.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -245,9 +254,11 @@ func serveWebSSHTerminal(ctx context.Context, socket *websocket.Conn, out *webSS
 	socket.SetReadLimit(16 << 10)
 	out.status("connected", "SSH-сеанс подключён")
 	readDone := make(chan error, 1)
-	go func() { readDone <- readWebSSHInput(socket, session, input) }()
+	var pumps sync.WaitGroup
+	defer func() { raw.Close(); socket.Close(); pumps.Wait() }()
+	pumps.Go(func() { readDone <- readWebSSHInput(socket, session, input) })
 	sshDone := make(chan error, 1)
-	go func() { sshDone <- session.Wait() }()
+	pumps.Go(func() { sshDone <- session.Wait() })
 	tick := time.NewTicker(20 * time.Second)
 	defer tick.Stop()
 	for {

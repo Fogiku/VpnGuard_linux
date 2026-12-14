@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	wireguard "vpnguard/internal/provider/wireguard"
 )
 
 const coldWireGuardKey = "vpn.coldWireGuard"
@@ -70,7 +71,7 @@ func coldWireGuardAllowed(iface string) bool {
 }
 
 func verifyColdWireGuard(conf string) error {
-	if err := rejectWGHooks(conf); err != nil {
+	if err := wireguard.RejectHooks(conf); err != nil {
 		return err
 	}
 	var tableOff bool
@@ -267,7 +268,7 @@ func usedEgressIDs(model Routes) []string {
 
 func standbyPolicy(model Routes, id string) (string, ExitPolicy) {
 	if id == globalEgressID && model.Global != nil && len(model.Global.Order) != 0 {
-		return model.Global.Order[0], model.Global.fallback()
+		return model.Global.Order[0], model.Global.Fallback()
 	}
 	return id, model.Policy[id]
 }
@@ -284,7 +285,7 @@ func standbyCandidates(model Routes, providers map[string]EgressProvider) []Egre
 		if providers[id] == nil || ready(id) {
 			continue
 		}
-		reserves := policy.reserves()
+		reserves := policy.ReserveIDs()
 		hasReadyReserve := false
 		for _, reserve := range reserves {
 			hasReadyReserve = hasReadyReserve || ready(reserve)

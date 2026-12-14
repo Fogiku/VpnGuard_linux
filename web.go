@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -21,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"vpnguard/internal/panelapi"
 )
 
 //go:embed web
@@ -55,7 +55,7 @@ func forecastExit(id string, policy ExitPolicy, available egressSnapshot) map[st
 	choose := func(primaryDown, reserveDown bool) string {
 		exit, _, _ := chooseExit(id, policy, func(key string) (egressStatus, bool) {
 			status, ok := available[key]
-			if (primaryDown && key == id) || (reserveDown && slices.Contains(policy.reserves(), key)) {
+			if (primaryDown && key == id) || (reserveDown && slices.Contains(policy.ReserveIDs(), key)) {
 				status.up = false
 			}
 			return status, ok
@@ -83,7 +83,7 @@ func collectPanelModules(page string, flowOffset int, flowClient string, window 
 			interfaces[id] = exit.Iface
 		}
 		exits = append(exits, map[string]any{"id": id, "name": name, "color": color, "up": st.Up, "level": st.Level, "state": st.State,
-			"why": st.Why, "policy": id != "direct" && id != "block", "tcpOnly": exit.TCPOnly, "capabilities": exit.capabilities(), "provider": descriptor, "interface": exit.Iface})
+			"why": st.Why, "policy": id != "direct" && id != "block", "tcpOnly": exit.TCPOnly, "capabilities": exit.Capabilities(), "provider": descriptor, "interface": exit.Iface})
 	}
 	level, problems := 0, []string{}
 	for _, m := range Mods {
@@ -218,7 +218,7 @@ func collectPanelRouting(page string, panel panelModules) panelRouting {
 			available[id] = status
 		}
 	}
-	if model.Global.strictGeo() {
+	if model.Global.StrictGeo() {
 		for _, exit := range exits {
 			id := exit["id"].(string)
 			if assigned[id] {
@@ -252,7 +252,7 @@ func collectPanelRouting(page string, panel panelModules) panelRouting {
 			exit["standby"] = standby
 		}
 		exit["reserve"] = policy.Reserve
-		exit["reserves"], exit["adaptive"], exit["disabled"] = policy.reserves(), policy.Adaptive, policy.Disabled
+		exit["reserves"], exit["adaptive"], exit["disabled"] = policy.ReserveIDs(), policy.Adaptive, policy.Disabled
 		if policy.IfDown == "" {
 			policy.IfDown = "block"
 		}
@@ -589,16 +589,16 @@ func webHandler(addr string) http.Handler {
 			http.ServeContent(w, r, "index.html", time.Time{}, strings.NewReader(page))
 			return
 		}
+		// Static imports have stable paths across releases.
+		if strings.HasSuffix(r.URL.Path, ".js") {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		files.ServeHTTP(w, r)
 	})
 	for _, p := range remotePaths[1:] {
 		mux.HandleFunc(p, remoteAuth.serveRemote)
 	}
-	js := func(w http.ResponseWriter, v any) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(v)
-	}
+	js := panelapi.JSON
 	authError := func(w http.ResponseWriter, r *http.Request, code, retry int, message string) {
 		closeOnAuthRejection(w, r)
 		if retry != 0 {
@@ -624,59 +624,7 @@ func webHandler(addr string) http.Handler {
 					return
 				}
 			}
-			reject := func(code int, message string) {
-				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				w.WriteHeader(code)
-				js(w, map[string]string{"error": message})
-			}
-			if !post && r.Method != http.MethodGet {
-				w.Header().Set("Allow", http.MethodGet)
-				reject(http.StatusMethodNotAllowed, "Для чтения требуется GET")
-				return
-			}
-			body := map[string]json.RawMessage{}
-			if post {
-				if r.Method != http.MethodPost || r.Header.Get("X-VG") == "" {
-					w.WriteHeader(http.StatusForbidden)
-					js(w, map[string]string{"error": "изменения принимаются только POST-запросом из веб-интерфейса"})
-					return
-				}
-				data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-				if err != nil {
-					var limit *http.MaxBytesError
-					if errors.As(err, &limit) {
-						reject(http.StatusRequestEntityTooLarge, "Размер запроса превышает 1 МиБ")
-					} else {
-						reject(http.StatusBadRequest, "Не удалось прочитать запрос")
-					}
-					return
-				}
-				if json.Unmarshal(data, &body) != nil || body == nil || !validActionFields(path, body) {
-					reject(http.StatusBadRequest, "Ожидается один корректный объект JSON")
-					return
-				}
-			}
-			host, _, _ := net.SplitHostPort(r.RemoteAddr)
-			body["_flowClient"], _ = json.Marshal(r.URL.Query().Get("client"))
-			body["_offset"], _ = json.Marshal(r.URL.Query().Get("offset"))
-			body["_service"], _ = json.Marshal(r.URL.Query().Get("service"))
-			body["_page"], _ = json.Marshal(r.URL.Query().Get("page"))
-			body["_remoteIP"], _ = json.Marshal(host)
-			body["_routeProtocol"], _ = json.Marshal(r.Header.Get("X-VG-Route-Confirm"))
-			res, err := h(r.Context(), body)
-			if err != nil {
-				js(w, map[string]any{"error": err.Error()})
-				return
-			}
-			// Shared history bytes contain no requester-specific fields. This
-			// fast path runs only after the common authentication and method checks.
-			if data, ok := res.(historyResponse); ok {
-				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				w.Header().Set("Cache-Control", "no-store")
-				_, _ = w.Write(data)
-				return
-			}
-			js(w, map[string]any{"ok": true, "result": res})
+			panelapi.Serve(w, r, path, post, h)
 		})
 	}
 	api := func(path string, post bool, h func(map[string]json.RawMessage) (any, error)) {
@@ -1054,28 +1002,4 @@ func registerModuleAPI(api apiRegistrar, str apiText, routeProtocol apiProtocol)
 func unifiedRecoveryExperience() map[string]any {
 	return map[string]any{"schemaVersion": 1, "exits": egressExperienceView(), "strategies": strategyExperienceView(),
 		"trials": recoveryExperienceView(), "applications": recoveryApplicationSearchView(), "applicationProfiles": scopedZapretProfilesView()}
-}
-
-func validActionFields(path string, body map[string]json.RawMessage) bool {
-	isString := func(raw json.RawMessage) bool { return len(raw) > 0 && raw[0] == '"' }
-	switch path {
-	case "set":
-		return isString(body["module"]) && isString(body["key"]) && isString(body["value"])
-	case "do":
-		if !isString(body["module"]) || !isString(body["action"]) {
-			return false
-		}
-		if raw, ok := body["args"]; ok {
-			var args map[string]json.RawMessage
-			if json.Unmarshal(raw, &args) != nil || args == nil {
-				return false
-			}
-			for _, v := range args {
-				if !isString(v) {
-					return false
-				}
-			}
-		}
-	}
-	return true
 }

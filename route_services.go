@@ -12,14 +12,6 @@ import (
 
 // Services belong to the route revision. The shared flow catalogue supplies
 // templates only. Updating a classifier must not silently change a live exit.
-type routeService struct {
-	TemplateVersion string   `json:"templateVersion,omitempty"`
-	Name            string   `json:"name"`
-	Domains         []string `json:"domains,omitempty"`
-	Addresses       []string `json:"addresses,omitempty"`
-	Ports           []string `json:"ports,omitempty"`
-}
-
 // An immutable publication. Drafts are cloned by the editor before editing.
 type catalogSnapshot struct {
 	raw       string
@@ -81,9 +73,7 @@ func buildTemplates(custom flowCatalog) map[string]routeService {
 	return out
 }
 
-func serviceID(r Rule) (string, bool) {
-	return strings.CutPrefix(strings.TrimSpace(r.Match), "service:")
-}
+func serviceID(r Rule) (string, bool) { return r.ServiceID() }
 
 func validateServices(services map[string]routeService) error {
 	names := map[string]bool{}
@@ -131,39 +121,12 @@ func validateServices(services map[string]routeService) error {
 	return nil
 }
 
-func (model Routes) condition(r Rule) string {
+func ruleCondition(model Routes, r Rule) string {
 	if id, ok := serviceID(r); ok {
 		s := model.Services[id]
 		return strings.Join(slices.Concat(s.Domains, s.Addresses, s.Ports), ", ")
 	}
 	return matchText(r)
-}
-
-func (model Routes) activeServiceIDs() map[string]struct{} {
-	active := make(map[string]struct{}, min(len(model.Services), 64))
-	add := func(rules []Rule) {
-		for _, r := range rules {
-			if id, ok := serviceID(r); ok && !r.Disabled {
-				active[id] = struct{}{}
-			}
-		}
-	}
-	for _, p := range model.Profiles {
-		add(p.Rules)
-	}
-	for _, rules := range model.Overrides {
-		add(rules)
-	}
-	return active
-}
-
-func (model Routes) activeServices() map[string]routeService {
-	ids := model.activeServiceIDs()
-	active := make(map[string]routeService, len(ids))
-	for id := range ids {
-		active[id] = model.Services[id]
-	}
-	return active
 }
 
 // Deliberately passive. A single template may contain hundreds of regional
@@ -190,7 +153,7 @@ func (d serviceDomains) matches(host string) bool {
 
 func (e *dnsEngine) watchServices(model Routes) {
 	names := serviceDomains{}
-	for id := range model.activeServiceIDs() {
+	for id := range model.ActiveServiceIDs() {
 		s := model.Services[id]
 		for _, d := range s.Domains {
 			names[d] = true
@@ -240,7 +203,7 @@ func serviceAnswers(s routeService) map[string][]string {
 	return answers
 }
 
-func (s routeService) resolveIPs(ips []string) (addresses, ports, missing []string) {
+func resolveServiceIPs(s routeService, ips []string) (addresses, ports, missing []string) {
 	addresses, ports, _ = parseMatch(strings.Join(slices.Concat(s.Addresses, s.Ports), ", "), false)
 	if len(s.Domains) > 0 && len(ips) == 0 {
 		missing = []string{s.Name + " — нет действующих ответов DNS шлюза"}

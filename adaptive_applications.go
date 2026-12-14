@@ -332,7 +332,7 @@ func applicationPlans(model Routes) []applicationProbePlan {
 			if err != nil || target.policy.Country != "" {
 				continue
 			}
-			primary, reserves := rule.Exit, model.Policy[rule.Exit].reserves()
+			primary, reserves := rule.Exit, model.Policy[rule.Exit].ReserveIDs()
 			if rule.Exit == globalEgressID {
 				if model.Global == nil || model.Global.Mode != "adaptive" || len(model.Global.Order) < 2 {
 					continue
@@ -447,7 +447,7 @@ func applicationGeoEnabled(applications map[string]ApplicationPolicy) bool {
 }
 
 func (c adaptiveController) chooseApplicationCountry(destination, country string, policy ExitPolicy, approved map[string]geoProof) string {
-	ids := append([]string{destination}, policy.reserves()...)
+	ids := append([]string{destination}, policy.ReserveIDs()...)
 	if destination == globalEgressID {
 		if c.global == nil || len(c.global.Order) == 0 {
 			return "block"
@@ -457,7 +457,7 @@ func (c adaptiveController) chooseApplicationCountry(destination, country string
 			ids = ids[:1]
 		}
 	}
-	if c.global.strictGeo() && country != c.global.Country {
+	if c.global.StrictGeo() && country != c.global.Country {
 		return "block"
 	}
 	for _, id := range ids {
@@ -602,10 +602,10 @@ type applicationMatch struct {
 
 func (c adaptiveController) confirmedApplicationReserve(name string, target applicationTarget, selected string, policy ExitPolicy,
 	resources map[string]routeResource, observations map[string]applicationObservation) (string, time.Time) {
-	if !c.act || c.global.strictGeo() || target.policy.Country != "" || selected == "block" {
+	if !c.act || c.global.StrictGeo() || target.policy.Country != "" || selected == "block" {
 		return "", time.Time{}
 	}
-	primary, reserves := selected, policy.reserves()
+	primary, reserves := selected, policy.ReserveIDs()
 	if selected == globalEgressID {
 		if c.global == nil || c.global.Mode != "adaptive" || len(c.global.Order) < 2 {
 			return "", time.Time{}

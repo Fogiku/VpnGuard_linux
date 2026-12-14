@@ -10,14 +10,6 @@ import (
 
 const globalEgressID = "global"
 
-type GlobalEgressPolicy struct {
-	Order    []string `json:"order"`
-	Mode     string   `json:"mode"`
-	IfDown   string   `json:"ifDown"`
-	Country  string   `json:"country,omitempty"`
-	AutoApps bool     `json:"autoApps,omitempty"`
-}
-
 func validateGlobalEgress(g *GlobalEgressPolicy) error {
 	if g == nil {
 		return nil
@@ -50,24 +42,12 @@ func validateGlobalEgress(g *GlobalEgressPolicy) error {
 	return nil
 }
 
-func (g *GlobalEgressPolicy) usesMetrics() bool {
-	return g != nil && (g.Mode == "latency" || g.Mode == "stability")
-}
-
-func (g *GlobalEgressPolicy) fallback() ExitPolicy {
-	policy := ExitPolicy{IfDown: g.IfDown}
-	if g.Mode != "manual" {
-		policy.Reserves = g.Order[1:]
-	}
-	return policy
-}
-
 func (c adaptiveController) chooseGlobal() (string, string, string) {
 	g := c.global
 	if g == nil || len(g.Order) == 0 {
 		return "block", "bad", "Глобальная политика не настроена"
 	}
-	if g.strictGeo() {
+	if g.StrictGeo() {
 		for i, id := range g.Order {
 			proof, verified := c.geo[id]
 			if verified && c.available[id].up && proof.Iface == c.interfaces[id] {
@@ -80,7 +60,7 @@ func (c adaptiveController) chooseGlobal() (string, string, string) {
 		return "block", "bad", "Нет доступного выхода с подтверждённой страной " + g.Country
 	}
 	primary := g.Order[0]
-	policy := g.fallback()
+	policy := g.Fallback()
 	lookup := func(id string) (egressStatus, bool) {
 		s, _ := c.available.lookup(id)
 		if s.name == "" {
@@ -89,7 +69,7 @@ func (c adaptiveController) chooseGlobal() (string, string, string) {
 		return s, true
 	}
 	current, state, why := chooseExit(primary, policy, lookup)
-	if !c.act || !g.usesMetrics() || current == "block" {
+	if !c.act || !g.UsesMetrics() || current == "block" {
 		return current, state, why
 	}
 	ranking := func(rows []qualityResult) egressRanking {

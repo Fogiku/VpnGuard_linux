@@ -18,6 +18,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test panel modules
+        run: node --test frontend-tests/*.test.mjs
       - name: Run unit tests and report skipped cases
         shell: bash
         run: |

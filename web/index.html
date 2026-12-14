@@ -13,7 +13,7 @@
   <nav id="nav" aria-label="Разделы VpnGuard"><div class="logo">Vpn<b>Guard</b><small id="ver">—</small></div><div id="navitems"></div></nav>
   <main>
     <header>
-      <div class="row"><button class="menu-btn" type="button" onclick="nav.classList.toggle('open')" aria-label="Меню">☰</button><h1 id="title">Главная</h1></div>
+      <div class="row"><button class="menu-btn" type="button" id="menu-toggle" aria-label="Меню">☰</button><h1 id="title">Главная</h1></div>
       <div class="row header-controls"><label class="row interface-mode">Режим интерфейса
         <select id="interface-mode"><option value="basic">Базовый</option><option value="advanced" selected>Расширенный</option></select>
       </label><span class="stub" id="simnote" hidden>Режим имитации: система не затрагивается</span><span class="dot" id="adot"></span><span class="sub" id="agent">загрузка…</span></div>
@@ -38,10 +38,6 @@
 </div>
 <div id="toast" role="status"></div>
 <div class="modal" id="modal"><div class="card" id="mbody"></div></div>
-<script src="requests.js?v={{VERSION}}"></script>
-<script src="route-services.js?v={{VERSION}}"></script>
-<script src="routes.js?v={{VERSION}}"></script>
-<script src="app.js?v={{VERSION}}"></script>
-<script src="resources.js?v={{VERSION}}"></script>
+<script type="module" src="app.js?v={{VERSION}}"></script>
 </body>
 </html>

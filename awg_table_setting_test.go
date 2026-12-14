@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	awgconf "vpnguard/internal/provider/amnezia"
 )
 
 func TestAWGTableNormalization(t *testing.T) {
@@ -14,16 +15,16 @@ func TestAWGTableNormalization(t *testing.T) {
 		{"Table = off # managed\n", "Table = off # managed\n"},
 	} {
 		prefix := "# example [Interface]\n[Interface]\n"
-		got, err := normalizeAwg(prefix + tc.settings + tail)
+		got, err := awgconf.Normalize(prefix + tc.settings + tail)
 		if err != nil || got != prefix+tc.want+tail {
 			t.Fatalf("setting %q: %q, %v", tc.settings, got, err)
 		}
-		again, err := normalizeAwg(got)
+		again, err := awgconf.Normalize(got)
 		if err != nil || again != got {
 			t.Fatal("normalization changed on retry")
 		}
 	}
-	if _, err := normalizeAwg(strings.ReplaceAll("# [Interface]\n"+tail, "[Peer]", "# [Peer]")); err == nil {
+	if _, err := awgconf.Normalize(strings.ReplaceAll("# [Interface]\n"+tail, "[Peer]", "# [Peer]")); err == nil {
 		t.Fatal("accepted a commented interface header")
 	}
 }

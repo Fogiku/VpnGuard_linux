@@ -23,12 +23,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	mdzcli "vpnguard/internal/provider/meduza"
 )
 
-type mdzItem struct {
-	ID, Name, Info string
-	Host           string // адрес сервера (host:port), если CLI его отдаёт
-}
+type mdzItem = mdzcli.Item
 type mdzPing struct {
 	Host string  `json:"host"`
 	Ms   float64 `json:"ms"` // -1 — не отвечает
@@ -135,82 +133,8 @@ func (m *meduza) cli(args ...string) (string, int) {
 }
 
 // pickStr — первое непустое значение из полей с известными именами.
-func pickStr(d map[string]any, names ...string) string {
-	for _, n := range names {
-		if v, ok := d[n]; ok && v != nil {
-			s := fmt.Sprint(v)
-			if f, isF := v.(float64); isF {
-				s = strconv.FormatFloat(f, 'f', -1, 64)
-			}
-			if s != "" {
-				return s
-			}
-		}
-	}
-	return ""
-}
-
-// jsonArr достаёт массив из JSON вида [..] или {"services":[..]}; prefer — какое поле взять, если массивов несколько.
-func jsonArr(text, prefer string) []any {
-	var raw any
-	if json.Unmarshal([]byte(strings.TrimSpace(text)), &raw) != nil {
-		return nil
-	}
-	if a, ok := raw.([]any); ok {
-		return a
-	}
-	obj, _ := raw.(map[string]any)
-	if a, ok := obj[prefer].([]any); ok {
-		return a
-	}
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if a, ok := obj[k].([]any); ok {
-			return a
-		}
-	}
-	return nil
-}
-
-// pickList — список VPN или протоколов; у элементов берётся первое непустое из известных имён полей.
-func pickList(text, prefer string) []mdzItem {
-	var out []mdzItem
-	for _, x := range jsonArr(text, prefer) {
-		switch d := x.(type) {
-		case string:
-			out = append(out, mdzItem{ID: d, Name: d})
-		case map[string]any:
-			if av, ok := d["available"].(bool); ok && !av {
-				continue
-			}
-			id := pickStr(d, "id", "service_id", "slug", "key", "name", "protocol")
-			name := pickStr(d, "title", "display_name", "service_name", "name", "location", "country", "id")
-			var info []string
-			for _, k := range []string{"country", "location", "city", "description", "engine", "status"} {
-				if v := pickStr(d, k); v != "" && v != name && len(info) < 2 {
-					info = append(info, v)
-				}
-			}
-			out = append(out, mdzItem{ID: id, Name: name, Info: strings.Join(info, ", "), Host: pickStr(d, "endpoint", "server", "host", "address", "hostname", "ip", "ipv4", "ipv6")})
-		}
-	}
-	return out
-}
-
-// CLI 1.2.80 reports state instead of connected, and may omit interface.
-func meduzaConnected(st map[string]any) bool {
-	if connected, ok := st["connected"].(bool); ok {
-		return connected
-	}
-	return pickStr(st, "state") == "connected"
-}
-
 func meduzaIface(st map[string]any) string {
-	if name := pickStr(st, "interface"); name != "" {
+	if name := mdzcli.Field(st, "interface"); name != "" {
 		return name
 	}
 	if name := cfg("meduza.iface", ""); name != "" {
@@ -235,16 +159,16 @@ func (m *meduza) readStatus() bool {
 	b := func(k string) bool { v, _ := st[k].(bool); return v }
 	m.mu.Lock()
 	m.st = st
-	m.signed, m.conn = b("signed_in"), meduzaConnected(st)
-	m.curProto = pickStr(st, "protocol")
-	m.account = pickStr(st, "signed_in_as", "email")
+	m.signed, m.conn = b("signed_in"), mdzcli.Connected(st)
+	m.curProto = mdzcli.Field(st, "protocol")
+	m.account = mdzcli.Field(st, "signed_in_as", "email")
 	m.iface = meduzaIface(st)
 	m.mu.Unlock()
-	if rx, err := strconv.ParseFloat(pickStr(st, "rx_bytes"), 64); err == nil {
+	if rx, err := strconv.ParseFloat(mdzcli.Field(st, "rx_bytes"), 64); err == nil {
 		m.metric("rx", m.rx.bps(rx))
 	}
 	// адрес сервера подключённого VPN — бесплатный источник для пинга
-	if ep, svc := pickStr(st, "endpoint"), pickStr(st, "service"); ep != "" && svc != "" {
+	if ep, svc := mdzcli.Field(st, "endpoint"), mdzcli.Field(st, "service"); ep != "" && svc != "" {
 		m.pmu.Lock()
 		p := m.pings[svc]
 		if p.Host == "" {
@@ -273,7 +197,7 @@ func (m *meduza) catalog(force bool) {
 	var errs []string
 	sv, c1 := m.cli("list", "--services", "--json")
 	if c1 == 0 {
-		services := pickList(sv, "services")
+		services := mdzcli.List(sv, "services")
 		m.pmu.Lock()
 		if !slices.Equal(m.services, services) {
 			m.pingGeneration++
@@ -292,7 +216,7 @@ func (m *meduza) catalog(force bool) {
 	}
 	pr, c2 := m.cli("list", "--protocols", "--json")
 	if c2 == 0 {
-		m.protos = pickList(pr, "protocols")
+		m.protos = mdzcli.List(pr, "protocols")
 	} else {
 		errs = append(errs, fmt.Sprintf("list --protocols: код %d %s", c2, firstLine(pr)))
 	}
@@ -317,7 +241,7 @@ func (m *meduza) readDevices() {
 		return
 	}
 	var rows [][]string
-	for _, x := range jsonArr(out, "devices") {
+	for _, x := range mdzcli.Array(out, "devices") {
 		d, ok := x.(map[string]any)
 		if !ok {
 			continue
@@ -326,8 +250,8 @@ func (m *meduza) readDevices() {
 		if v, _ := d["current"].(bool); v {
 			cur = "это устройство (шлюз)"
 		}
-		rows = append(rows, []string{pickStr(d, "id", "sid"), pickStr(d, "device_name", "name", "label"), pickStr(d, "platform"), pickStr(d, "app_version"),
-			pickStr(d, "ip"), pickStr(d, "login_method"), pickStr(d, "last_seen_at", "created_at"), cur})
+		rows = append(rows, []string{mdzcli.Field(d, "id", "sid"), mdzcli.Field(d, "device_name", "name", "label"), mdzcli.Field(d, "platform"), mdzcli.Field(d, "app_version"),
+			mdzcli.Field(d, "ip"), mdzcli.Field(d, "login_method"), mdzcli.Field(d, "last_seen_at", "created_at"), cur})
 	}
 	m.mu.Lock()
 	m.devices = rows
@@ -348,15 +272,15 @@ var (
 func profileHost(text string) string {
 	var d map[string]any
 	if json.Unmarshal([]byte(strings.TrimSpace(text)), &d) == nil {
-		if t := pickStr(d, "config_text"); t != "" {
+		if t := mdzcli.Field(d, "config_text"); t != "" {
 			return profileHost(t)
 		}
-		if b := pickStr(d, "config_base64"); b != "" {
+		if b := mdzcli.Field(d, "config_base64"); b != "" {
 			if raw, err := base64.StdEncoding.DecodeString(b); err == nil {
 				return profileHost(string(raw))
 			}
 		}
-		if h := pickStr(d, "endpoint", "server", "address", "host"); h != "" {
+		if h := mdzcli.Field(d, "endpoint", "server", "address", "host"); h != "" {
 			return h
 		}
 	}
@@ -531,16 +455,16 @@ func (m *meduza) loginLine(line string) {
 	defer m.lmu.Unlock()
 	var d map[string]any
 	if json.Unmarshal([]byte(line), &d) == nil {
-		if u := pickStr(d, "verify_url", "verification_uri_complete", "url", "link"); u != "" {
+		if u := mdzcli.Field(d, "verify_url", "verification_uri_complete", "url", "link"); u != "" {
 			m.lg.URL = u
 		}
-		if c := pickStr(d, "user_code", "code"); c != "" {
+		if c := mdzcli.Field(d, "user_code", "code"); c != "" {
 			m.lg.Code = c
 		}
-		if e, err := strconv.Atoi(pickStr(d, "expires_in")); err == nil && e > 0 {
+		if e, err := strconv.Atoi(mdzcli.Field(d, "expires_in")); err == nil && e > 0 {
 			m.lg.Until = time.Now().Add(time.Duration(e) * time.Second)
 		}
-		if t := pickStr(d, "error", "message"); t != "" {
+		if t := mdzcli.Field(d, "error", "message"); t != "" {
 			m.lg.Result = t
 		}
 		return
@@ -901,7 +825,7 @@ func (m *meduza) publish(lvl int, up bool, state, why string) {
 	st := m.st
 	m.mu.Unlock()
 	svc := cfg("meduza.serviceId", "")
-	if n := pickStr(st, "service_name"); n != "" {
+	if n := mdzcli.Field(st, "service_name"); n != "" {
 		svc = n
 	} else if svc == "" {
 		svc = "по умолчанию"
@@ -911,16 +835,16 @@ func (m *meduza) publish(lvl int, up bool, state, why string) {
 		proto += " (запасной вместо " + cfg("meduza.protocol", "ultra") + ")"
 	}
 	kv := [][2]string{{"Аккаунт", orDash(m.account)}, {"VPN", svc}, {"Протокол", proto}, {"Интерфейс", m.iface}}
-	if ep := pickStr(st, "endpoint"); ep != "" {
+	if ep := mdzcli.Field(st, "endpoint"); ep != "" {
 		kv = append(kv, [2]string{"Сервер", ep})
 	}
-	if s, err := strconv.ParseInt(pickStr(st, "since_unix"), 10, 64); err == nil && s > 0 && m.conn {
+	if s, err := strconv.ParseInt(mdzcli.Field(st, "since_unix"), 10, 64); err == nil && s > 0 && m.conn {
 		kv = append(kv, [2]string{"Подключено", "с " + time.Unix(s, 0).Format("02.01 15:04")})
 	}
-	if r := pickStr(st, "date_renews", "renews", "renewal"); r != "" {
+	if r := mdzcli.Field(st, "date_renews", "renews", "renewal"); r != "" {
 		kv = append(kv, [2]string{"Подписка продлевается", r})
 	}
-	if e := pickStr(st, "last_error"); e != "" {
+	if e := mdzcli.Field(st, "last_error"); e != "" {
 		kv = append(kv, [2]string{"Последняя ошибка службы", e})
 	}
 	ver := orDash(m.ver)
@@ -959,7 +883,7 @@ func (m *meduza) checkVersion(force bool) {
 	}
 	m.remoteAt = time.Now()
 	if f := m.releaseFile(); f != nil {
-		m.remote = pickStr(f, "version")
+		m.remote = mdzcli.Field(f, "version")
 		if !routesStarting.Load() && !m.updating && cfgBool("meduza.autoUpdate", false) && m.remote != "" && m.ver != "" && verLess(m.ver, m.remote) {
 			workers.Go(func() {
 				m.tk.Lock()
@@ -980,8 +904,8 @@ func (m *meduza) releaseFile() map[string]any {
 	}
 	arch, _ := run("dpkg", "--print-architecture")
 	key := "meduzavpn_" + strings.TrimSpace(arch) + ".deb"
-	for _, x := range jsonArr(out, "files") {
-		if d, ok := x.(map[string]any); ok && pickStr(d, "key") == key {
+	for _, x := range mdzcli.Array(out, "files") {
+		if d, ok := x.(map[string]any); ok && mdzcli.Field(d, "key") == key {
 			return d
 		}
 	}
@@ -1011,11 +935,11 @@ func (m *meduza) update() (string, error) {
 	defer m.busy("")
 	deb := "/var/cache/vpnguard/meduzavpn.deb"
 	run("mkdir", "-p", "/var/cache/vpnguard")
-	if _, code := S.Run(15*time.Minute, "", "curl", "-sfL", "--max-time", "880", "-o", deb, pickStr(f, "versioned_url", "url")); code != 0 {
+	if _, code := runProbeCommand(workers.Context(), 15*time.Minute, "curl", "-sfL", "--max-time", "880", "-o", deb, mdzcli.Field(f, "versioned_url", "url")); code != 0 {
 		return "", errors.New("пакет не скачался")
 	}
 	sum, _ := run("sha256sum", deb)
-	if want := strings.ToLower(pickStr(f, "sha256")); want == "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(sum)), want) {
+	if want := strings.ToLower(mdzcli.Field(f, "sha256")); want == "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(sum)), want) {
 		_ = S.Remove(deb)
 		Decide("ERROR", "MeduzaVPN: sha256 скачанного пакета не совпал с release.json → обновление отменено")
 		return "", errors.New("контрольная сумма пакета не совпала — обновление отменено")

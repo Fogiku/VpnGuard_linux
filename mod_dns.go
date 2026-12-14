@@ -567,7 +567,7 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 	if err != nil {
 		return nil, err
 	}
-	packet, err := config.ListenPacket(context.Background(), "udp4", address)
+	packet, err := config.ListenPacket(workers.Context(), "udp4", address)
 	if err != nil {
 		return nil, err
 	}
@@ -576,7 +576,7 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 		packet.Close()
 		return nil, fmt.Errorf("DNS UDP: неподдерживаемый сокет")
 	}
-	tcp, err := config.Listen(context.Background(), "tcp4", address)
+	tcp, err := config.Listen(workers.Context(), "tcp4", address)
 	if err != nil {
 		udp.Close()
 		return nil, err
@@ -648,6 +648,8 @@ func startDNSListenerWithAccess(address, iface, kind string, policy *dnsAccessPo
 				workers.Go(func() {
 					defer c.Close()
 					defer tcpSlots.release(peer.IP)
+					stop := context.AfterFunc(workers.Context(), func() { c.Close() })
+					defer stop()
 					end := time.Now().Add(20 * time.Second)
 					deadline := func() time.Time {
 						d := time.Now().Add(3 * time.Second)

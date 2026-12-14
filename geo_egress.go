@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"vpnguard/internal/work"
 )
 
 const geoValidity = 45 * time.Second
@@ -41,8 +42,6 @@ var geoEvidence struct {
 	rows  map[string]geoProof
 }
 
-func (g *GlobalEgressPolicy) strictGeo() bool { return g != nil && g.Mode == "geo" }
-
 func configuredGeoEndpoint() (geoEndpoint, error) {
 	raw := os.Getenv("VPNGUARD_GEO_ENDPOINT")
 	ip, err := netip.ParseAddr(os.Getenv("VPNGUARD_GEO_IPV4"))
@@ -59,7 +58,7 @@ func configuredGeoEndpoint() (geoEndpoint, error) {
 }
 
 func geoApproved(g *GlobalEgressPolicy, now time.Time) map[string]geoProof {
-	if !g.strictGeo() {
+	if !g.StrictGeo() {
 		return nil
 	}
 	endpoint, err := configuredGeoEndpoint()
@@ -137,7 +136,7 @@ func collectGeoEvidence(ctx context.Context) {
 	rtMu.Unlock()
 	endpoint, err := configuredGeoEndpoint()
 	appGeo := applicationGeoEnabled(applications) || lanGeoEnabled(model)
-	if !policy.strictGeo() && !appGeo || err != nil || routesStarting.Load() || requireNoNetplanChange() != nil {
+	if !policy.StrictGeo() && !appGeo || err != nil || routesStarting.Load() || requireNoNetplanChange() != nil {
 		return
 	}
 	resources, err := currentRouteResources()
@@ -148,43 +147,38 @@ func collectGeoEvidence(ctx context.Context) {
 	epoch := geoEvidence.epoch
 	geoEvidence.Unlock()
 	found := make(map[string]geoProof)
-	queue := make(chan routeResource, len(resources))
+	queue := make([]routeResource, 0, len(resources))
 	for _, r := range resources {
 		if (appGeo || slices.Contains(policy.Order, r.Owner)) && !exitPolicy[r.Owner].Disabled {
-			queue <- r
+			queue = append(queue, r)
 		}
 	}
-	close(queue)
 	var mu sync.Mutex
-	var group sync.WaitGroup
-	for i := 0; i < min(4, len(queue)); i++ {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			for r := range queue {
-				p := findEgress(r.Owner)
-				if p == nil || !p.Ready() || ctx.Err() != nil {
-					continue
-				}
-				e := p.Exit()
-				if e == nil || e.Block || !extraIfaceName.MatchString(e.Iface) || e.Iface == "lo" {
-					continue
-				}
-				link, err := net.InterfaceByName(e.Iface)
-				if err != nil {
-					continue
-				}
-				observed := time.Now()
-				country, err := queryGeoCountry(ctx, endpoint, dnsEgressBinding{iface: e.Iface, mark: r.Mark})
-				if err == nil {
-					mu.Lock()
-					found[r.Owner] = geoProof{country, e.Iface, link.Index, endpoint, observed.Add(geoValidity)}
-					mu.Unlock()
-				}
-			}
-		}()
+	work.ForEach(ctx, len(queue), 4, func(i int) {
+		r := queue[i]
+		p := findEgress(r.Owner)
+		if p == nil || !p.Ready() || ctx.Err() != nil {
+			return
+		}
+		e := p.Exit()
+		if e == nil || e.Block || !extraIfaceName.MatchString(e.Iface) || e.Iface == "lo" {
+			return
+		}
+		link, err := net.InterfaceByName(e.Iface)
+		if err != nil {
+			return
+		}
+		observed := time.Now()
+		country, err := queryGeoCountry(ctx, endpoint, dnsEgressBinding{iface: e.Iface, mark: r.Mark})
+		if err == nil {
+			mu.Lock()
+			found[r.Owner] = geoProof{country, e.Iface, link.Index, endpoint, observed.Add(geoValidity)}
+			mu.Unlock()
+		}
+	})
+	if ctx.Err() != nil {
+		return
 	}
-	group.Wait()
 	geoEvidence.Lock()
 	if geoEvidence.epoch == epoch {
 		geoEvidence.rows = found

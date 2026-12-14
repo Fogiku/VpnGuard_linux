@@ -240,7 +240,7 @@ func validateLifecycleExclusion(model Routes, id string, controller adaptiveCont
 		if primary == globalEgressID && model.Global != nil {
 			used = slices.Contains(model.Global.Order, id)
 		}
-		used = used || slices.Contains(model.Policy[primary].reserves(), id)
+		used = used || slices.Contains(model.Policy[primary].ReserveIDs(), id)
 		if used {
 			if chosen, _, _ := controller.choose(primary, model.Policy[primary]); chosen == "block" {
 				return fmt.Errorf("у действующей политики для %s нет готового резерва", id)

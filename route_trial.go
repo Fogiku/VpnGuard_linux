@@ -49,7 +49,7 @@ func planRouteTrial(ip, exit string) (routeTrial, error) {
 	}
 	rtMu.Lock()
 	disabled := rt.Policy[exit].Disabled
-	strictGeo := rt.Global.strictGeo()
+	strictGeo := rt.Global.StrictGeo()
 	rtMu.Unlock()
 	if strictGeo {
 		return trial, errors.New("изолированная проба выхода недоступна при строгой географической политике")

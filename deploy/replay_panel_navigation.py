@@ -137,7 +137,8 @@ def replay(binary, executable):
                     expect(nav.get_by_role("link")).to_have_count(1)
                     mode.select_option("advanced")
                     expect(nav.get_by_role("link", name="Клиенты и сети")).to_be_visible()
-                    assert page.evaluate("""() => {
+                    assert page.evaluate("""async () => {
+                      const {removeRouteProfile} = await import('/routing-model.js');
                       const draft = {profiles:[{id:'p1'},{id:'p2'},{id:'p3'}],
                         clients:{wg:'p2',other:'p3'}, lan:{
                           device:{profile:'p2'}, network:{profile:'p2'}, child:{profile:''}}};
@@ -145,7 +146,7 @@ def replay(binary, executable):
                       return [draft.clients.wg, draft.lan.device.profile, draft.lan.network.profile,
                               draft.lan.child.profile, draft.clients.other];
                     }""") == ["p1", "p1", "p1", "", "p3"]
-                    assert page.evaluate("""() => earlierRouteMatches([
+                    assert page.evaluate("""async () => (await import('/routing-model.js')).earlierRouteMatches([
                         {sc:'o', r:{match:'198.51.100.0/24 tcp:440-445'}},
                         {sc:'p', r:{match:'198.51.100.9 tcp:443'}},
                         {sc:'p', r:{match:'198.51.100.9 udp:443'}},
@@ -344,8 +345,15 @@ def replay(binary, executable):
                     editor.get_by_role("button", name="Сохранить").click()
                     expect(editor).to_have_count(0)
                     visit("Правила маршрутизации")
+                    content.locator("#bnft").click()
+                    page.locator("#close-nft").click()
+                    expect(page.locator("#close-nft")).not_to_be_visible()
                     content.locator("#nrw").select_option(label="Example Voice")
                     content.locator("#nrx").select_option("direct")
+                    # Toggling exit details forces the same redraw as a status poll.
+                    content.locator("[data-xedit]").first.click()
+                    expect(content.locator("#nrw option:checked")).to_have_text("Example Voice")
+                    expect(content.locator("#nrx")).to_have_value("direct")
                     content.locator("#frule button[type=submit]").click()
                     rule = content.locator("[data-rule]").filter(has_text="Example Voice")
                     expect(rule).to_contain_text("udp:3000-3010")

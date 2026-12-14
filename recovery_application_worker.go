@@ -32,7 +32,7 @@ func runIsolatedApplicationProbe(input io.Reader, output io.Writer) error {
 	if err != nil || target.host != app.Host || target.addr != app.Address {
 		return errors.New("испытательная цель не прошла проверку")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(workers.Context(), 6*time.Second)
 	defer cancel()
 	return json.NewEncoder(output).Encode(measureApplicationQuality(ctx, target, dnsEgressBinding{}))
 }

@@ -30,7 +30,9 @@ func traceVideoClient(client string) (any, error) {
 		return nil, errors.New("на шлюзе уже идёт запись пути")
 	}
 	defer videoPathLock.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+	parent, release := gatewayCommands.Bind(workers.Context())
+	defer release()
+	ctx, cancel := context.WithTimeout(parent, 75*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", "-", ip.Unmap().String(), "--seconds", "60")
 	cmd.Stdin = strings.NewReader(videoPathScript)

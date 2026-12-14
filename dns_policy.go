@@ -27,6 +27,7 @@ type dnsQueryKey struct {
 
 func (e *dnsEngine) changeResolverLocked() {
 	e.entries = map[string]dnsEntry{}
+	e.coverage = nil
 	e.flowNames = nil
 	e.lastError = ""
 	e.private = nil
@@ -216,7 +217,7 @@ func snapshotServices(m Routes, zones []IngressZone, peers []WgClient) serviceSn
 	}
 	index := map[string][]string{}
 	includeExact := false
-	for id := range m.activeServiceIDs() {
+	for id := range m.ActiveServiceIDs() {
 		svc := m.Services[id]
 		for _, d := range svc.Domains {
 			includeExact = includeExact || strings.HasPrefix(d, "full:")

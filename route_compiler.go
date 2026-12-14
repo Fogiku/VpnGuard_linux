@@ -13,7 +13,7 @@ type ruleMatch struct {
 }
 
 func resolveRuleMatch(model Routes, r Rule, src string, services serviceSnapshot, matches map[string]ruleMatch) (string, ruleMatch) {
-	text := model.condition(r)
+	text := ruleCondition(model, r)
 	id, service := serviceID(r)
 	cacheKey := text
 	peer := ""
@@ -26,7 +26,7 @@ func resolveRuleMatch(model Routes, r Rule, src string, services serviceSnapshot
 	match, found := matches[cacheKey]
 	if !found {
 		if service {
-			match.addresses, match.ports, match.missing = model.Services[id].resolveIPs(services.addresses(peer, id))
+			match.addresses, match.ports, match.missing = resolveServiceIPs(model.Services[id], services.addresses(peer, id))
 			match.pendingDNS = len(match.addresses) == 0
 		} else {
 			match.addresses, match.ports, _ = resolveMatch(text, true, &match.missing)
@@ -172,7 +172,7 @@ func snapshotRouteExits(model Routes, byOwner map[string]routeResource, expected
 			if ex.up && r.Table != "" && config.Iface != "" {
 				expected[r.Mark] = config.Iface
 			}
-			if !config.TCPOnly || model.Global.strictGeo() {
+			if !config.TCPOnly || model.Global.StrictGeo() {
 				interfaces[r.Owner] = config.Iface
 			}
 			available[r.Owner] = egressStatus{name: m.Name(), up: ex.up}

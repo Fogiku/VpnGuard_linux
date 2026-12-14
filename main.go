@@ -16,8 +16,10 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+	"vpnguard/internal/work"
 )
 
 var (
@@ -262,8 +264,11 @@ func initializeGateway() {
 	loadEgressExperience()
 	loadApplicationEvidence()
 	loadRecoveryExperience()
+	if err := freezeModules(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	initTelemetry()
-	initDNS()
 	Log("INFO", "VpnGuard %s запущен (имитация: %v, данные: %s)", Version, Sim, DataDir)
 	if Sim && wgEnabled() {
 		seedSim()
@@ -278,25 +283,69 @@ func initializeGateway() {
 }
 
 func runGatewayServices(addr string, deferWGGuard bool) {
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	ctx, cancel := signal.NotifyContext(workers.Context(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()
-	routeAgentRunning = true
-	startRoutes()
-	startGeoEvidence(ctx)
-	recoverZapretApplicationProbe()
-	startRecoveryApplicationSearch(ctx)
-	startApplicationEvidence(ctx)
-	modulePollsDone := startModules(ctx)
-	startEgressStandby(ctx)
-	startEgressRecovery(ctx)
-	if deferWGGuard {
-		workers.Go(func() { finishDeferredWGBootGuard(ctx, wgMod.iface()) })
+	var modulePollsDone <-chan struct{}
+	// Requires refers to registration/start order, not probe success. The
+	// first full round of module polls still gates kernel policy publication.
+	plan := []work.Service{
+		{ID: "dns", Start: initDNS},
+		{ID: "routes", Requires: []string{"dns"}, Start: startRoutes},
+		{ID: "geo", Requires: []string{"routes"}, Start: func() { startGeoEvidence(ctx) }},
+		{ID: "applications", Requires: []string{"routes", "geo"}, Start: func() {
+			recoverZapretApplicationProbe()
+			startRecoveryApplicationSearch(ctx)
+			startApplicationEvidence(ctx)
+		}},
+		{ID: "modules", Requires: []string{"routes", "applications"}, Start: func() { modulePollsDone = startModules(ctx) }},
+		{ID: "egress", Requires: []string{"modules"}, Start: func() {
+			startEgressStandby(ctx)
+			startEgressRecovery(ctx)
+			if deferWGGuard {
+				workers.Go(func() { finishDeferredWGBootGuard(ctx, wgMod.iface()) })
+			}
+		}},
+		{ID: "diagnostics", Requires: []string{"modules"}, Start: startDiag},
 	}
-	startDiag()
+	routeAgentRunning = true
+	if err := work.Start(plan); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if Sim {
 		fmt.Printf("VpnGuard %s — режим имитации. Откройте в браузере: http://%s/\n", Version, addr)
 	}
-	serveGateway(ctx, addr, modulePollsDone)
+	closeWeb, serveErr := serveGateway(ctx, addr)
+	// A failed HTTP/TLS listener must drain the same workers as SIGTERM.
+	cancel()
+	workers.Stop()
+	deadline, stop := context.WithTimeout(context.Background(), 30*time.Second)
+	defer stop()
+	drain := func() {
+		for _, m := range Mods {
+			if owner, ok := m.(probeDrainer); ok {
+				owner.drainProbe()
+			}
+		}
+	}
+	flush := func() error {
+		for _, m := range Mods {
+			if owner, ok := m.(listenerOwner); ok {
+				owner.closeListeners()
+			}
+		}
+		workers.Wait()
+		return errors.Join(checkpointEgress(0), telemetry.flush(time.Now().Unix()))
+	}
+	err := shutdownGateway(deadline, closeWeb, drain, flush, modulePollsDone)
+	// Even if graceful draining timed out, cancel and reap local helpers.
+	// The independent systemd update and rollback units are not child jobs.
+	reap, finish := context.WithTimeout(context.Background(), 10*time.Second)
+	defer finish()
+	if err = errors.Join(serveErr, err, gatewayCommands.Close(reap)); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }
 
 // Called by the standalone preflight process before any listeners start.
@@ -350,57 +399,43 @@ func validateStartupNetwork() error {
 	return nil
 }
 
-func serveGateway(ctx context.Context, addr string, modulePollsDone <-chan struct{}) {
+func serveGateway(ctx context.Context, addr string) (func(context.Context) error, error) {
+	noop := func(context.Context) error { return nil }
 	httpsAddr, cert, key := os.Getenv("VPNGUARD_HTTPS_LISTEN"), os.Getenv("VPNGUARD_TLS_CERT"), os.Getenv("VPNGUARD_TLS_KEY")
 	if (httpsAddr != "" || cert != "" || key != "") && (httpsAddr == "" || cert == "" || key == "") {
-		fmt.Fprintln(os.Stderr, "для HTTPS укажите адрес, сертификат и ключ")
-		os.Exit(2)
+		return noop, errors.New("для HTTPS укажите адрес, сертификат и ключ")
 	}
 	if webToken() == "" {
-		fmt.Fprintln(os.Stderr, "не удалось инициализировать токен веб-панели")
-		os.Exit(1)
+		return noop, errors.New("не удалось инициализировать токен веб-панели")
 	}
 	handler := webHandler(addr)
 	serverContext := func(net.Listener) context.Context { return ctx }
 	srv := &http.Server{Addr: addr, Handler: handler, BaseContext: serverContext, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
+	var servers sync.WaitGroup
 	webDone := make(chan error, 2)
 	var secure *http.Server
 	if httpsAddr != "" {
 		host, _, err := net.SplitHostPort(addr)
 		if err != nil || !net.ParseIP(host).IsLoopback() {
-			fmt.Fprintln(os.Stderr, "при включении HTTPS задайте --listen на loopback для локальных инструментов")
-			os.Exit(2)
+			return noop, errors.New("при включении HTTPS задайте --listen на loopback для локальных инструментов")
 		}
 		secure = &http.Server{Addr: httpsAddr, Handler: handler, BaseContext: serverContext, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
-		go func() { webDone <- secure.ListenAndServeTLS(cert, key) }()
+		servers.Go(func() { webDone <- secure.ListenAndServeTLS(cert, key) })
 	}
-	go func() { webDone <- srv.ListenAndServe() }()
+	servers.Go(func() { webDone <- srv.ListenAndServe() })
 	closeWeb := func(ctx context.Context) error {
-		if secure == nil {
-			return srv.Shutdown(ctx)
+		err := srv.Shutdown(ctx)
+		if secure != nil {
+			err = errors.Join(err, secure.Shutdown(ctx))
 		}
-		return errors.Join(srv.Shutdown(ctx), secure.Shutdown(ctx))
+		servers.Wait()
+		return err
 	}
 	select {
 	case <-ctx.Done():
-		workers.Stop()
-		deadline, stop := context.WithTimeout(context.Background(), 30*time.Second)
-		defer stop()
-		flush := func() error {
-			dnsMod.closeListeners()
-			workers.Wait()
-			return errors.Join(checkpointEgress(0), telemetry.flush(time.Now().Unix()))
-		}
-		if err := shutdownGateway(deadline, closeWeb, mod("zapret").(*zapret2).drainProbe, flush, modulePollsDone); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
+		return closeWeb, nil
 	case err := <-webDone:
-		if err == nil {
-			return
-		}
-		fmt.Println("веб-сервер не запустился:", err)
-		os.Exit(1)
+		return closeWeb, fmt.Errorf("веб-сервер остановлен: %w", err)
 	}
 }
 

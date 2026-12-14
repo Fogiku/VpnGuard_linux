@@ -25,7 +25,7 @@ func measureRecoveryTunnelApplication(ctx context.Context, id string, target app
 		rtMu.Lock()
 		model := rt
 		rtMu.Unlock()
-		if model.Global.strictGeo() || requireNoNetplanChange() != nil {
+		if model.Global.StrictGeo() || requireNoNetplanChange() != nil {
 			return result, errors.New("политика шлюза изменилась во время испытания")
 		}
 		resources, err := currentRouteResources()

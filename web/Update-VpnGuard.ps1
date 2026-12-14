@@ -24,23 +24,7 @@ foreach ($tool in 'ssh', 'scp') {
     Get-Command $tool -CommandType Application -ErrorAction Stop | Out-Null
 }
 $common = @('-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=10', '-o', 'ControlPath=none')
-# Reuse access files if the script is next to an extracted previous distribution.
-$roots = @($PSScriptRoot, (Get-Location).Path, (Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop'))
-foreach ($root in $roots) {
-    foreach ($prefix in '.', '1', '1/1') {
-        $folder = Join-Path $root $prefix
-        if (-not $IdentityFile) {
-            foreach ($relative in 'SSH-PRIVATE-KEY', 'deploy/output/support/verified-install-access/SSH-PRIVATE-KEY', 'deploy/output/retry-access/SSH-PRIVATE-KEY') {
-                $file = Join-Path $folder $relative
-                if (Test-Path -LiteralPath $file -PathType Leaf) { $IdentityFile = $file; break }
-            }
-        }
-        if (-not $KnownHostsFile) {
-            $file = Join-Path $folder 'deploy/output/repair-access/TARGET-KNOWN-HOSTS'
-            if (Test-Path -LiteralPath $file -PathType Leaf) { $KnownHostsFile = $file }
-        }
-    }
-}
+# Rely on OpenSSH configuration unless the operator supplied explicit paths.
 if ($KnownHostsFile) {
     $known = (Resolve-Path -LiteralPath $KnownHostsFile).Path.Replace('\','/')
     $common += @('-o', ('UserKnownHostsFile="' + $known + '"'))

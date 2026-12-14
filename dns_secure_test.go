@@ -69,7 +69,7 @@ func TestSecureDNSDoHAndDoTVerifyCertificate(t *testing.T) {
 		t.Run(resolver.Transport, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			reply, err := resolver.query(ctx, packet, net.Dialer{Timeout: time.Second}, roots)
+			reply, err := resolver.Query(ctx, packet, net.Dialer{Timeout: time.Second}, roots)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,7 +77,7 @@ func TestSecureDNSDoHAndDoTVerifyCertificate(t *testing.T) {
 				t.Fatal(err)
 			}
 			resolver.ServerName = "wrong-cert.example"
-			if _, err := resolver.query(ctx, packet, net.Dialer{Timeout: time.Second}, roots); err == nil {
+			if _, err := resolver.Query(ctx, packet, net.Dialer{Timeout: time.Second}, roots); err == nil {
 				t.Fatal("accepted a certificate for a different identity")
 			}
 		})

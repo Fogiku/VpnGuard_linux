@@ -65,6 +65,14 @@ with (root / "sim.log").open("w") as log:
         code, result = request("/api/wg-client-config", {"row": client}, authorized=True)
         assert code == 200 and result.get("ok")
         assert "::/0" in json.dumps(result) and "fd76:706e:6775::" in json.dumps(result)
+        # A second simulator has its own data lease but the same listener.
+        # Startup failure must drain its workers and report the bind error.
+        other = subprocess.run(
+            [binary, "--sim", "--listen", f"127.0.0.1:{port}", "--data", str(root / "other")],
+            env=env, capture_output=True, timeout=15,
+        )
+        assert other.returncode == 1 and b"bind" in other.stderr, (other.returncode, other.stderr)
+        assert request("/api/state", authorized=True)[0] == 200
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=35) == 0
     finally:

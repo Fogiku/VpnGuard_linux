@@ -55,7 +55,9 @@ func ensureOlcInstalled() error {
 	if olcInstalled() {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(workers.Context(), 30*time.Minute)
+	parent, release := gatewayCommands.Bind(workers.Context())
+	defer release()
+	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
 	olcProgress.Lock()
 	olcProgress.start, olcProgress.end = time.Now(), time.Time{}

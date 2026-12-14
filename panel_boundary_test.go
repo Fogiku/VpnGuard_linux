@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	awgconf "vpnguard/internal/provider/amnezia"
 )
 
 func TestPanelRequiresTokenOnLoopback(t *testing.T) {
@@ -63,7 +64,7 @@ func TestManagedWireGuardRejectsShellHooks(t *testing.T) {
 		if _, err := wgMod.Do("editconf", map[string]string{"text": conf}); err == nil {
 			t.Fatalf("WG accepted %s", field)
 		}
-		if _, err := normalizeAwg("[Interface]" + line + "PrivateKey = key\n[Peer]\nPublicKey = key\nEndpoint = example.invalid:1"); err == nil {
+		if _, err := awgconf.Normalize("[Interface]" + line + "PrivateKey = key\n[Peer]\nPublicKey = key\nEndpoint = example.invalid:1"); err == nil {
 			t.Fatalf("AWG accepted %s", field)
 		}
 	}

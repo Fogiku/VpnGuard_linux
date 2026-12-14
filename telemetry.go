@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"vpnguard/internal/panelapi"
 )
 
 const historyStep = int64(5)
@@ -249,7 +250,7 @@ func (s *historyStore) flush(now int64) error {
 // Immutable, single-entry cache of the complete public JSON envelope.
 // Writers never wait for serialization. A concurrent sample invalidates the
 // revision, so the next reader rebuilds even within the same five-second step.
-type historyResponse []byte
+type historyResponse = panelapi.Encoded
 type historyCache struct {
 	revision uint64
 	step     int64

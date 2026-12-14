@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	mdzcli "vpnguard/internal/provider/meduza"
 )
 
 type mdzLocation struct {
@@ -24,8 +25,8 @@ func locationName(raw any) string {
 	for _, language := range []string{"ru", "en", ""} {
 		for _, item := range names {
 			n, _ := item.(map[string]any)
-			if strings.HasPrefix(strings.ToLower(pickStr(n, "lang")), language) {
-				if label := pickStr(n, "name"); label != "" {
+			if strings.HasPrefix(strings.ToLower(mdzcli.Field(n, "lang")), language) {
+				if label := mdzcli.Field(n, "name"); label != "" {
 					return label
 				}
 			}
@@ -42,13 +43,13 @@ func parseMeduzaLocations(data any) []mdzLocation {
 	seen := map[string]bool{}
 	for _, raw := range groups {
 		group, _ := raw.(map[string]any)
-		groupID := pickStr(group, "id")
+		groupID := mdzcli.Field(group, "id")
 		if groupID == "" {
 			continue
 		}
 		country := locationName(group["names"])
 		if country == "" {
-			country = pickStr(group, "flag")
+			country = mdzcli.Field(group, "flag")
 		}
 		packages, _ := group["packages"].([]any)
 		for _, rawPackage := range packages {
@@ -60,13 +61,13 @@ func parseMeduzaLocations(data any) []mdzLocation {
 			if location, ok := p["location"].(string); ok && location == "" {
 				continue
 			}
-			city := pickStr(p, "city_id")
+			city := mdzcli.Field(p, "city_id")
 			if city == "" {
 				names, _ := p["names"].([]any)
 				for _, n := range names {
 					d, _ := n.(map[string]any)
-					if strings.HasPrefix(strings.ToLower(pickStr(d, "lang")), "en") {
-						city = pickStr(d, "name")
+					if strings.HasPrefix(strings.ToLower(mdzcli.Field(d, "lang")), "en") {
+						city = mdzcli.Field(d, "name")
 						break
 					}
 				}
@@ -74,7 +75,7 @@ func parseMeduzaLocations(data any) []mdzLocation {
 					city = locationName(p["names"])
 				}
 				if city == "" {
-					city = pickStr(p, "location", "id")
+					city = mdzcli.Field(p, "location", "id")
 				}
 				city = strings.ToLower(strings.Join(strings.Fields(locationNumber.ReplaceAllString(strings.TrimSpace(city), "")), " "))
 			}
@@ -140,8 +141,8 @@ func meduzaAccountRequest(client *http.Client, token, method, endpoint string, p
 	defer res.Body.Close()
 	var answer map[string]any
 	err = json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&answer)
-	if res.StatusCode < 200 || res.StatusCode >= 300 || err != nil || pickStr(answer, "status") != "success" {
-		message := pickStr(answer, "message")
+	if res.StatusCode < 200 || res.StatusCode >= 300 || err != nil || mdzcli.Field(answer, "status") != "success" {
+		message := mdzcli.Field(answer, "message")
 		if message == "" {
 			message = "операция не выполнена"
 		}
@@ -156,10 +157,10 @@ func (m *meduza) accountAPI(method, path string, payload any) (map[string]any, e
 			return nil, errors.New("сессия MeduzaVPN не найдена, выполните вход")
 		}
 		var session map[string]any
-		if json.Unmarshal([]byte(raw), &session) != nil || pickStr(session, "access_token") == "" {
+		if json.Unmarshal([]byte(raw), &session) != nil || mdzcli.Field(session, "access_token") == "" {
 			return nil, errors.New("сессия MeduzaVPN недоступна, выполните вход")
 		}
-		result, status, err := meduzaAccountRequest(meduzaAccountClient, pickStr(session, "access_token"), method, "https://api.meduzavpn.com/api"+path, payload)
+		result, status, err := meduzaAccountRequest(meduzaAccountClient, mdzcli.Field(session, "access_token"), method, "https://api.meduzavpn.com/api"+path, payload)
 		// Reads can refresh an expired session through the supported CLI. Never replay a change request.
 		if status == 401 && method == http.MethodGet && attempt == 0 {
 			m.cli("list", "--services", "--json")

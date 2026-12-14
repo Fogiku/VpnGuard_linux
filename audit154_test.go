@@ -225,7 +225,7 @@ func TestActiveServiceIDsSparseCatalog(t *testing.T) {
 	}
 	r.Profiles[0].Rules = []Rule{{Match: "service:1"}, {Match: "service:2", Disabled: true}}
 	r.Overrides = map[string][]Rule{"10.1.1.2": {{Match: "service:1"}, {Match: "service:3"}}}
-	got := r.activeServices()
+	got := r.ActiveServices()
 	if len(got) != 2 || got["1"].Name != "1" || got["3"].Name != "3" {
 		t.Fatal(got)
 	}

@@ -10,7 +10,9 @@ import (
 
 // Optional Sys capability. Context cancellation kills and reaps the Python child.
 func (realSys) FlowEvents(ctx context.Context, program string, line func(string) error) error {
-	childCtx, cancel := context.WithCancel(ctx)
+	parent, release := gatewayCommands.Bind(ctx)
+	defer release()
+	childCtx, cancel := context.WithCancel(parent)
 	defer cancel()
 	cmd := exec.CommandContext(childCtx, "python3", "-")
 	cmd.Stdin = strings.NewReader(program)

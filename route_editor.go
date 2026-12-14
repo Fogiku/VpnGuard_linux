@@ -131,7 +131,7 @@ func previewRouteRules(model Routes) []previewRule {
 }
 
 func validateRouteEdits(model Routes) error {
-	if (model.Global.strictGeo() || applicationGeoEnabled(model.Applications)) && !Sim {
+	if (model.Global.StrictGeo() || applicationGeoEnabled(model.Applications)) && !Sim {
 		if _, err := configuredGeoEndpoint(); err != nil {
 			return err
 		}
@@ -175,7 +175,7 @@ func validateRouteStructure(model Routes) error {
 			if rule.Disabled {
 				continue
 			}
-			parts := matchTokens(strings.ToLower(model.condition(rule)))
+			parts := matchTokens(strings.ToLower(ruleCondition(model, rule)))
 			slices.Sort(parts)
 			key := strings.Join(slices.Compact(parts), ",")
 			if prior := seen[key]; prior != "" {
