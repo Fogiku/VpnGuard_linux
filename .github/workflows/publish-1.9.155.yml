@@ -1,0 +1,29 @@
+name: Publish checked VpnGuard Linux 1.9.155
+on:
+  push:
+    branches: ['publish/1.9.155']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'Fogiku/VpnGuard_linux' && github.event.created && github.actor == 'Fogiku'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d055dc444e3239fe66c91924eccefcc68695b097
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.6'
+          cache: false
+      - name: Publish the verified source and binaries atomically
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "d055dc444e3239fe66c91924eccefcc68695b097"
+          gh auth setup-git --hostname github.com
+          python3 deploy/publish_release.py release/1.9.155 --publish
