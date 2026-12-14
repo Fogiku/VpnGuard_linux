@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 	"vpnguard/internal/command"
+	"vpnguard/internal/storage"
 )
 
 //go:embed deploy/vpnguard-olcrtc-peer@.service
@@ -259,23 +260,11 @@ func createOlcPeer(name, provider, room, token string, automatic bool) error {
 	}
 	c.Net.DNS = "1.1.1.1:53"
 	c.Crypto.Key = hex.EncodeToString(key[:])
-	f, err := os.CreateTemp(olcDir(), ".new-*")
+	data, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(c)
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err = os.Link(f.Name(), filepath.Join(olcDir(), name+".yaml")); os.IsExist(err) {
+	if err = storage.CreateExclusive(filepath.Join(olcDir(), name+".yaml"), append(data, '\n'), 0600); os.IsExist(err) {
 		return errors.New("имя клиента уже используется")
 	}
 	return err

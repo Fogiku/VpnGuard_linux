@@ -97,21 +97,12 @@ func manageIngressService(iface, action, requester, candidate string) error {
 	}
 	applyMu.Lock()
 	defer applyMu.Unlock()
-	unlock, err := lockRouteFiles()
+	unlock, err := beginNetworkChange()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if err = requireNoRelease(); err != nil {
-		return err
-	}
-	if err = requireNoNetplanChange(); err != nil {
-		return err
-	}
-	if err = requireNoWGJournal(); err != nil {
-		return err
-	}
-	if hasRoutePending() || routesStarting.Load() {
+	if routesStarting.Load() {
 		return errRoutePending
 	}
 	zones, err := configuredIngress()

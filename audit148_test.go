@@ -43,7 +43,8 @@ func TestPanelRejectsMalformedRequestsBeforeAction(t *testing.T) {
 func TestDNSIndependentAdmission(t *testing.T) {
 	b := dnsBudget{capacity: 4, perIP: 2}
 	a, c := net.ParseIP("192.168.1.1"), net.ParseIP("192.168.1.2")
-	if !b.acquire(a) || !b.acquire(a) || b.acquire(a) || !b.acquire(c) {
+	first, second := b.acquire(a), b.acquire(a)
+	if !first || !second || b.acquire(a) || !b.acquire(c) {
 		t.Fatal("unfair admission")
 	}
 	b.release(a)

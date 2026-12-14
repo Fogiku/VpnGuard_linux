@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"vpnguard/internal/command"
 )
 
 //go:embed deploy/trace_video_path.py
@@ -35,7 +36,7 @@ func traceVideoClient(client string) (any, error) {
 	cmd.Stdin = strings.NewReader(videoPathScript)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 3 * time.Second
-	out, err := cmd.Output()
+	out, err := command.Output(cmd, 16<<20, cancel, false)
 	if err != nil || ctx.Err() != nil {
 		Log("WARN", "Не удалось завершить трассировку HTTPS: %v", err)
 		return nil, errors.New("запись не завершена. Проверьте доступность Python 3 и nft monitor trace на шлюзе")

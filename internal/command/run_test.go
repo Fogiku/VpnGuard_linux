@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -39,5 +40,14 @@ func TestCaptureBudget(t *testing.T) {
 	out, _, code := Run(t.Context(), 5*time.Second, "", "head", []string{"-c", "16777217", "/dev/zero"}, false, nil)
 	if code == 0 || !strings.Contains(out, errLimit.Error()) {
 		t.Fatal(code, len(out))
+	}
+}
+
+func TestBoundedHelperOutput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", "printf ab; printf cd >&2")
+	if data, err := Output(cmd, 3, cancel, true); err != errLimit || data != nil {
+		t.Fatal(data, err)
 	}
 }

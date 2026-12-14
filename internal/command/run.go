@@ -118,3 +118,18 @@ func Run(parent context.Context, timeout time.Duration, stdin, name string, args
 	}
 	return out.String() + err.Error(), "", -1
 }
+
+// Output runs a preconfigured helper without losing its custom stop signal,
+// WaitDelay or stdin. Reject partial JSON even when the child exits normally.
+func Output(cmd *exec.Cmd, limit int, cancel context.CancelFunc, combined bool) ([]byte, error) {
+	out := capture{limit: limit, cancel: cancel}
+	cmd.Stdout = writer{&out}
+	if combined {
+		cmd.Stderr = cmd.Stdout
+	}
+	err := cmd.Run()
+	if out.exceeded {
+		return nil, errLimit
+	}
+	return out.Bytes(), err
+}

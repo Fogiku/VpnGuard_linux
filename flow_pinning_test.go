@@ -181,7 +181,7 @@ n=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);n.bind(('10.253.0.2',41002));n
 	}
 	c := readCounters()
 	if c["old_direct"] != 2 || c["old_moved"] != 0 || c["new_vpn"] != 1 || c["foreign_bits_lost"] != 0 {
-		t.Fatal(fmt.Sprintf("flow pinning failed: %v", c))
+		t.Fatalf("flow pinning failed: %v", c)
 	}
 	mod("meduza").(*flowTestExit).setSt(2, false, "down", "")
 	apply()

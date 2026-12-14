@@ -41,8 +41,8 @@ var (
 	egressIDPattern  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 )
 
-// RegisterEgressProvider is called during startup before serving requests or
-// starting background loops. Provider IDs are stable configuration keys.
+// RegisterEgressProvider is an optional extension point for non-Module adapters.
+// Register only before serving requests or starting background loops.
 func RegisterEgressProvider(p EgressProvider) error {
 	id := p.ID()
 	if !egressIDPattern.MatchString(id) || id == "zapret.raw" || findEgress(id) != nil {

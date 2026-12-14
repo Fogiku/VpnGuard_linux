@@ -46,27 +46,31 @@ type call[T any] struct {
 	done   chan struct{}
 	result T
 }
-type Flight[T any] struct {
-	mu      sync.Mutex
-	current *call[T]
+
+// KeyedFlight coalesces overlapping calls only. No result survives completion.
+type KeyedFlight[K comparable, T any] struct {
+	mu     sync.Mutex
+	active map[K]*call[T]
 }
 
-func (f *Flight[T]) Do(fn func() T) T {
+func (f *KeyedFlight[K, T]) Do(key K, fn func() T) T {
 	f.mu.Lock()
-	if c := f.current; c != nil {
+	if c := f.active[key]; c != nil {
 		f.mu.Unlock()
 		<-c.done
 		return c.result
 	}
+	if f.active == nil {
+		f.active = make(map[K]*call[T])
+	}
 	c := &call[T]{done: make(chan struct{})}
-	f.current = c
+	f.active[key] = c
 	f.mu.Unlock()
-	defer func() {
-		f.mu.Lock()
-		f.current = nil
-		close(c.done)
-		f.mu.Unlock()
-	}()
+	defer func() { f.mu.Lock(); delete(f.active, key); close(c.done); f.mu.Unlock() }()
 	c.result = fn()
 	return c.result
 }
+
+type Flight[T any] struct{ one KeyedFlight[struct{}, T] }
+
+func (f *Flight[T]) Do(fn func() T) T { return f.one.Do(struct{}{}, fn) }

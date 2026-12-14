@@ -337,20 +337,11 @@ func applyModuleLifecycle(id string, enabled bool) error {
 			return err
 		}
 	}
-	unlock, err := lockRouteFiles()
+	unlock, err := beginNetworkChange()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if err = requireNoRelease(); err != nil {
-		return err
-	}
-	if err = requireNoNetplanChange(); err != nil {
-		return err
-	}
-	if err = requireNoWGJournal(); err != nil {
-		return err
-	}
 	if id == "ai" {
 		if !managedUnitLoaded(control.unit) {
 			return fmt.Errorf("локальная служба ИИ VpnGuard не установлена")

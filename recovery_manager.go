@@ -30,3 +30,19 @@ func (m *recoveryManager) begin(ctx context.Context, id string) (func(), error) 
 	}
 	return sync.OnceFunc(func() { finish(); m.busy.Delete(id) }), nil
 }
+
+// Long observations must not hold the network lease. Discard stale
+// measurements instead of delaying emergency changes or recording them
+// against the new policy. Maintenance adapters own their live transitions.
+func checkObservation(ctx context.Context, revision uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := requireNetworkIdle(); err != nil {
+		return err
+	}
+	if routeCounterRevision.Load() != revision {
+		return errors.New("маршруты изменились во время проверки, измерение устарело")
+	}
+	return nil
+}

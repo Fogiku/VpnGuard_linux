@@ -93,19 +93,11 @@ func probeUDPApplication(ctx context.Context, target applicationTarget, binding 
 	if err != nil {
 		return "request"
 	}
-	dialer, err := dnsUpstreamDialer(binding)
-	if err != nil {
-		return "binding"
-	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	socket, err := dialer.DialContext(ctx, "udp4", target.addr.String())
-	if err != nil {
-		return applicationNetworkOutcome(err)
+	socket, outcome := openProbeUDP(ctx, target, binding)
+	if socket == nil {
+		return outcome
 	}
 	defer socket.Close()
-	deadline, _ := ctx.Deadline()
-	_ = socket.SetDeadline(deadline)
 	if _, err := socket.Write(packet); err != nil {
 		return applicationNetworkOutcome(err)
 	}
@@ -123,4 +115,23 @@ func probeUDPApplication(ctx context.Context, target applicationTarget, binding 
 		return "dns-error"
 	}
 	return "responding"
+}
+
+func openProbeUDP(ctx context.Context, target applicationTarget, binding dnsEgressBinding) (net.Conn, string) {
+	dialer, err := dnsUpstreamDialer(binding)
+	if err != nil {
+		return nil, "binding"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	socket, err := dialer.DialContext(ctx, "udp4", target.addr.String())
+	if err != nil {
+		return nil, applicationNetworkOutcome(err)
+	}
+	deadline, _ := ctx.Deadline()
+	if err := socket.SetDeadline(deadline); err != nil {
+		socket.Close()
+		return nil, applicationNetworkOutcome(err)
+	}
+	return socket, ""
 }

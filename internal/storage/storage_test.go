@@ -69,3 +69,20 @@ func TestHistoryRetryAndSnapshot(t *testing.T) {
 		t.Fatal(saved)
 	}
 }
+
+func TestPublishAfterRenameAndExclusiveCreate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profile")
+	injected := errors.New("directory sync")
+	err := publish(path, []byte("original"), 0600, os.Rename, func(string) error { return injected })
+	var committed *DurabilityError
+	if !errors.As(err, &committed) || !errors.Is(err, injected) {
+		t.Fatal(err)
+	}
+	if err := CreateExclusive(path, []byte("other"), 0600); !os.IsExist(err) {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || string(raw) != "original" {
+		t.Fatal(err)
+	}
+}

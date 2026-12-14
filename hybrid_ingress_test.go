@@ -50,7 +50,7 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 	kernelCommand(t, "nsenter", "-t", upstream, "-n", "ip", "addr", "add", "198.18.92.2/32", "dev", "lo")
 	kernelCommand(t, "sysctl", "-w", "net.ipv4.ip_forward=1")
 
-	load := func(script string, command ...string) {
+	load := func(t *testing.T, script string, command ...string) {
 		t.Helper()
 		if out, code := S.Run(5*time.Second, script, command[0], command[1:]...); code != 0 {
 			t.Fatalf("nft exit %d: %s\n%s", code, out, script)
@@ -73,8 +73,8 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	load(ingressGuardRules(zones, wgMod.iface()), "nft", "-f", "-")
-	load(`table inet upstream {
+	load(t, ingressGuardRules(zones, wgMod.iface()), "nft", "-f", "-")
+	load(t, `table inet upstream {
  chain check {
   type filter hook input priority filter; policy accept;
   ip daddr 198.18.92.2 ip protocol icmp ip saddr 192.168.90.2 counter accept
@@ -86,7 +86,7 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 	model := Routes{Profiles: []Profile{{ID: "p1", Rules: []Rule{{ID: "default", Exit: "direct", Last: true}}}}}
 	reg := routeRegistry{active: legacyRouteResources(), reserved: legacyRouteResources()}
 	ping("192.168.90.50", false)
-	load(compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
+	load(t, compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
 	ping("192.168.90.50", false)
 	if err := markIngressGuardReady(); err != nil {
 		t.Fatal(err)
@@ -115,7 +115,7 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 		t.Fatalf("shared counters: %v %v %v", err, totals, clients)
 	}
 	model.Profiles[0].Rules[0].Exit = "meduza"
-	load(compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
+	load(t, compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
 	ping("192.168.90.50", false)
 	upstreamRules, code := run("nsenter", "-t", upstream, "-n", "nft", "list", "chain", "inet", "upstream", "check")
 	if code != 0 || !strings.Contains(upstreamRules, "counter packets 1 bytes") || !strings.Contains(upstreamRules, "counter packets 0 bytes 0 drop") {
@@ -177,18 +177,18 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		load(ingressGuardRules(zones, wgMod.iface()), "nft", "-f", "-")
+		load(t, ingressGuardRules(zones, wgMod.iface()), "nft", "-f", "-")
 		model.Profiles[0].Rules[0].Exit = "direct"
 		model.Profiles = append(model.Profiles, Profile{ID: "blocked", Rules: []Rule{{ID: "default", Exit: "block", Last: true}}})
 		model.LAN = map[string]lanObject{
 			"192.168.100.0/24": {Type: "network", Interface: "shared0", Via: "192.168.90.1", Profile: "blocked"},
 			"192.168.100.199":  {Type: "device", Interface: "shared0", Via: "192.168.90.1", Profile: "p1", Access: "allow"},
 		}
-		load(compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
+		load(t, compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
 		if err := markIngressGuardReady(); err != nil {
 			t.Fatal(err)
 		}
-		load(`table inet routed_target {
+		load(t, `table inet routed_target {
  chain check {
   type filter hook input priority filter; policy accept;
   ip protocol icmp ip saddr != 192.168.90.2 counter drop
@@ -236,7 +236,7 @@ func TestSharedWANLANIsolatedKernel(t *testing.T) {
 
 		kernelCommand(t, "ip", "route", "del", "192.168.100.0/24", "via", "192.168.90.1", "dev", "shared0")
 		model.LAN["192.168.90.50"] = lanObject{Type: "device", Interface: "shared0", MAC: "02:1a:2b:3c:4d:5e"}
-		load(compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
+		load(t, compileRouteModel(reg, model, nil).nft, "nft", "-f", "-")
 		remotePing("192.168.100.199", false)
 		ping("192.168.90.50", false)
 		t.Log("Same-port CIDR policy, device override, explicit return-route withdrawal and MAC pin verified")

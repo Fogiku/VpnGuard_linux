@@ -8,19 +8,7 @@ import (
 )
 
 func orderedLANPolicies(model Routes, zones []IngressZone) []lanNetwork {
-	var list []lanNetwork
-	for id, object := range model.LAN {
-		if p := lanPrefix(id); (object.Type == "device" || object.Type == "network") && lanZoneCovers(zones, object.Interface, p) {
-			list = append(list, lanNetwork{id, p, object})
-		}
-	}
-	slices.SortFunc(list, func(a, b lanNetwork) int {
-		if a.Prefix.Bits() == b.Prefix.Bits() {
-			return strings.Compare(a.ID, b.ID)
-		}
-		return b.Prefix.Bits() - a.Prefix.Bits()
-	})
-	return list
+	return collectLANPolicies(model, zones, true)
 }
 
 func (n lanNetwork) match() string {

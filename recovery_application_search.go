@@ -388,7 +388,8 @@ func scheduleRecoveryApplicationSearch(ctx context.Context) {
 	}
 }
 
-func executeApplicationSearch(ctx context.Context, job applicationSearchJob) RecoveryApplicationSearchResult {
+func executeApplicationSearch(ctx context.Context, job applicationSearchJob) (result RecoveryApplicationSearchResult) {
+	revision := routeCounterRevision.Load()
 	if ctx.Err() != nil || job.automatic && !currentOptimizerGeneration(job.generation) || requireNoNetplanChange() != nil || requireNoRelease() != nil {
 		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: "Сетевые изменения или остановка агента"}
 	}
@@ -406,6 +407,14 @@ func executeApplicationSearch(ctx context.Context, job applicationSearchJob) Rec
 		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: admissionErr.Error()}
 	}
 	defer finish()
+	defer func() {
+		if result.Outcome == "applied" || result.Outcome == "topology-changed" {
+			return
+		}
+		if err := checkObservation(ctx, revision); err != nil {
+			result = RecoveryApplicationSearchResult{Outcome: "deferred", Detail: err.Error()}
+		}
+	}()
 	if observation.Diagnosis == "ip-path-suspected" && job.provider == plan.primary {
 		return verifyRecoveryIPHypothesis(ctx, plan, observation)
 	}
@@ -414,7 +423,6 @@ func executeApplicationSearch(ctx context.Context, job applicationSearchJob) Rec
 		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: "Выход сменился или остановлен"}
 	}
 	adapter, ok := recoveryImplementation(p).(RecoveryApplicationSearchAdapter)
-	var result RecoveryApplicationSearchResult
 	var err error
 	if ok {
 		result, err = adapter.SearchRecoveryApplication(ctx, job.req)

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"vpnguard/internal/command"
 )
 
 const repositoryFeed = "https://raw.githubusercontent.com/Fogiku/VpnGuard_linux/releases/"
@@ -167,7 +168,18 @@ func startRepositoryUpdate(version, requester string) error {
 		}
 	}
 	// The transient service survives replacement/restart of the web agent and cleans its staging files.
-	out, err := exec.Command("systemd-run", "--collect", "--unit=vpnguard-repository-update", "/usr/bin/python3", "-I", filepath.Join(dir, "repository_install.py"), strings.TrimSuffix(repositoryFeed, "releases/")+"bin-v"+version+"/", version, runtime.GOARCH, r.SHA256[runtime.GOARCH], requester).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "systemd-run", "--collect", "--unit=vpnguard-repository-update", "/usr/bin/python3", "-I", filepath.Join(dir, "repository_install.py"), strings.TrimSuffix(repositoryFeed, "releases/")+"bin-v"+version+"/", version, runtime.GOARCH, r.SHA256[runtime.GOARCH], requester)
+	cmd.WaitDelay = 2 * time.Second
+	out, err := command.Output(cmd, 64<<10, cancel, true)
+	if ctx.Err() != nil {
+		// systemd may already own the staging directory at timeout.
+		if _, code := run("systemctl", "is-active", "--quiet", "vpnguard-repository-update.service"); code == 0 {
+			return nil
+		}
+		return fmt.Errorf("запуск обновления не подтверждён, проверьте журнал службы: %w", ctx.Err())
+	}
 	if err != nil {
 		os.RemoveAll(dir)
 		return fmt.Errorf("запуск обновления: %w: %s", err, strings.TrimSpace(string(out)))
@@ -189,7 +201,9 @@ func confirmRepositoryUpdate(jobID, requester string) error {
 	job := filepath.Join("/var/backups/vpnguard/updates", jobID)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/bin/python3", "-I", filepath.Join(job, "guard.py"), "confirm", job).CombinedOutput()
+	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-I", filepath.Join(job, "guard.py"), "confirm", job)
+	cmd.WaitDelay = 2 * time.Second
+	out, err := command.Output(cmd, 64<<10, cancel, true)
 	if err != nil {
 		return fmt.Errorf("проверка шлюза: %w: %s", err, strings.TrimSpace(string(out)))
 	}

@@ -1,10 +1,11 @@
 // Модули. Каждый компонент (MeduzaVPN, AmneziaWG, zapret2, WG-Server …) — отдельный файл mod_*.go,
 // который реализует Module и регистрируется в init(). Модуль сам описывает свою веб-страницу:
-// поля настроек, действия, таблицы и проверки, — поэтому новый модуль не требует правок интерфейса.
+// стандартные поля, действия, таблицы и проверки. Специализированные страницы регистрируются в web/app.js.
 package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sort"
 	"sync"
@@ -73,22 +74,31 @@ type Check struct {
 	Run      func() Finding
 	Fix      func() (string, error)
 }
-type Module interface {
+type moduleSettings interface {
+	Fields() []Field
+	Set(key, val string) error
+}
+type moduleActions interface {
+	Actions() []Action
+	Do(id string, args map[string]string) (string, error)
+}
+type moduleMonitor interface {
 	ID() string
-	Name() string
-	Color() string
-	Order() int
 	Period() time.Duration
 	Tick()
 	Status() Status
-	Fields() []Field
-	Set(key, val string) error
-	Actions() []Action
-	Do(id string, args map[string]string) (string, error)
+	Metrics() map[string]float64
+}
+type Module interface {
+	moduleSettings
+	moduleActions
+	moduleMonitor
+	Name() string
+	Color() string
+	Order() int
 	Tables() []Table
 	Checks() []Check
 	Exit() *Exit
-	Metrics() map[string]float64
 }
 
 // base — общая часть модулей: состояние под блокировкой и ответы по умолчанию.
@@ -129,15 +139,17 @@ func (b *base) Metrics() map[string]float64 {
 	}
 	return out
 }
-func (b *base) Order() int                                   { return 50 }
-func (b *base) Period() time.Duration                        { return 15 * time.Second }
-func (b *base) Fields() []Field                              { return nil }
-func (b *base) Set(k, v string) error                        { return setCfg(k, v) }
-func (b *base) Actions() []Action                            { return nil }
-func (b *base) Tables() []Table                              { return nil }
-func (b *base) Checks() []Check                              { return nil }
-func (b *base) Exit() *Exit                                  { return nil }
-func (b *base) Do(string, map[string]string) (string, error) { return "", nil }
+func (b *base) Order() int            { return 50 }
+func (b *base) Period() time.Duration { return 15 * time.Second }
+func (b *base) Fields() []Field       { return nil }
+func (b *base) Set(k, v string) error { return setCfg(k, v) }
+func (b *base) Actions() []Action     { return nil }
+func (b *base) Tables() []Table       { return nil }
+func (b *base) Checks() []Check       { return nil }
+func (b *base) Exit() *Exit           { return nil }
+func (b *base) Do(string, map[string]string) (string, error) {
+	return "", errors.New("такого действия у модуля нет")
+}
 
 // Необязательные свойства модуля.
 type noPager interface{ NoPage() bool }            // своей вкладки нет (состояние показано на главной и в диагностике)

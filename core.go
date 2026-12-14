@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -117,6 +118,10 @@ func setConfigValues(values map[string]string) error {
 	next := maps.Clone(cfgMap)
 	maps.Copy(next, values)
 	if err := saveJSON("config.json", next); err != nil {
+		var committed *storage.DurabilityError
+		if errors.As(err, &committed) {
+			cfgMap = next
+		}
 		return err
 	}
 	cfgMap = next

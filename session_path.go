@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
+	"vpnguard/internal/command"
 )
 
 //go:embed deploy/session_path.py
@@ -60,7 +61,7 @@ func measureSession(flow flowRow, scenario string) (any, error) {
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	cmd.Stdin = bytes.NewReader(data)
-	out, err := cmd.Output()
+	out, err := command.Output(cmd, 16<<20, cancel, false)
 	if err != nil || !json.Valid(out) {
 		return nil, errors.New("не удалось завершить измерение nftables")
 	}

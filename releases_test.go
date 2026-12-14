@@ -7,8 +7,11 @@ import (
 )
 
 func TestPublishedReleaseNotes(t *testing.T) {
-	if len(releases) == 0 || releases[0].Version != Version {
-		t.Fatal("current release must head the Updates page")
+	if len(releases) == 0 {
+		t.Fatal("empty release list")
+	}
+	if releases[0].Version != Version {
+		t.Fatalf("Updates starts at %q, want %q", releases[0].Version, Version)
 	}
 	for i, r := range releases {
 		if r.Date == "" || len(r.Changes) == 0 || (i > 0 && !newerRelease(releases[i-1].Version, r.Version)) {

@@ -5,25 +5,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"time"
 )
 
 var sourceInfoQuery = append([]byte{0xff, 0xff, 0xff, 0xff, 0x54}, []byte("Source Engine Query\x00")...)
 
 func probeGameUDP(ctx context.Context, target applicationTarget, binding dnsEgressBinding) string {
-	dialer, err := dnsUpstreamDialer(binding)
-	if err != nil {
-		return "binding"
-	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	socket, err := dialer.DialContext(ctx, "udp4", target.addr.String())
-	if err != nil {
-		return applicationNetworkOutcome(err)
+	socket, outcome := openProbeUDP(ctx, target, binding)
+	if socket == nil {
+		return outcome
 	}
 	defer socket.Close()
-	deadline, _ := ctx.Deadline()
-	_ = socket.SetDeadline(deadline)
 	var reply [1400]byte
 	request := make([]byte, 16)
 	switch target.policy.Transport {

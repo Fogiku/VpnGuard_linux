@@ -152,6 +152,7 @@ func runRecoveryTrial(ctx context.Context, id string, req RecoveryTrialRequest) 
 		if strategy.ID != req.Strategy {
 			continue
 		}
+		revision := routeCounterRevision.Load()
 		start := time.Now()
 		var result RecoveryTrialResult
 		var err error
@@ -166,6 +167,11 @@ func runRecoveryTrial(ctx context.Context, id string, req RecoveryTrialRequest) 
 		}
 		if err != nil {
 			return result, err
+		}
+		if strategy.Scope != "maintenance" {
+			if err := checkObservation(ctx, revision); err != nil {
+				return RecoveryTrialResult{}, err
+			}
 		}
 		if Sim {
 			result.Outcome = "simulator"

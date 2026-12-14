@@ -104,9 +104,13 @@ type lanNetwork struct {
 }
 
 func registeredLANNetworks(model Routes, zones []IngressZone) []lanNetwork {
+	return collectLANPolicies(model, zones, false)
+}
+
+func collectLANPolicies(model Routes, zones []IngressZone, includeDevices bool) []lanNetwork {
 	var list []lanNetwork
 	for id, object := range model.LAN {
-		if p := lanPrefix(id); object.Type == "network" && lanZoneCovers(zones, object.Interface, p) {
+		if p := lanPrefix(id); (object.Type == "network" || includeDevices && object.Type == "device") && lanZoneCovers(zones, object.Interface, p) {
 			list = append(list, lanNetwork{id, p, object})
 		}
 	}
