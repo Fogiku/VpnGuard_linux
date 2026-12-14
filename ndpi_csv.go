@@ -33,12 +33,12 @@ func parseDPITime(s string) (time.Time, error) {
 	if !dpiTimestamp.MatchString(s) {
 		return time.Time{}, fmt.Errorf("invalid DPI timestamp")
 	}
-	parts := strings.Split(s, ".")
-	sec, err := strconv.ParseInt(parts[0], 10, 64)
+	seconds, millis, _ := strings.Cut(s, ".")
+	sec, err := strconv.ParseInt(seconds, 10, 64)
 	if err != nil {
 		return time.Time{}, err
 	}
-	ms, _ := strconv.ParseInt(parts[1], 10, 64)
+	ms, _ := strconv.ParseInt(millis, 10, 64)
 	return time.Unix(sec, ms*1e6), nil
 }
 
@@ -68,14 +68,14 @@ func parseNDPI42CSV(input string, capture dpiCapture) ([]dpiObservation, error) 
 		}
 	}
 	var result []dpiObservation
-	seen := map[string]bool{}
+	seen := map[dpiTuple]bool{}
 	ids := map[string]bool{}
 	for {
 		row, e := r.Read()
 		if e == io.EOF {
 			break
 		}
-		if e != nil || len(result) >= 512 {
+		if e != nil || len(result) >= maxFlowRows {
 			return nil, fmt.Errorf("malformed or oversized DPI batch")
 		}
 		get := func(k string) string { return row[columns[k]] }
@@ -108,16 +108,17 @@ func parseNDPI42CSV(input string, capture dpiCapture) ([]dpiObservation, error) 
 		if e != nil || !dpiLabel.MatchString(label) || (num == 0) != (label == "Unknown") {
 			return nil, fmt.Errorf("invalid DPI protocol label")
 		}
-		key := fmt.Sprintf("%s/%s/%d/%s/%d", proto, src, sp, dst, dp)
-		if seen[key] {
-			return nil, fmt.Errorf("ambiguous reused DPI tuple")
-		}
-		seen[key] = true
 		transport := "tcp"
 		if proto == "17" {
 			transport = "udp"
 		}
-		result = append(result, dpiObservation{Flow: flowRow{Protocol: transport, Source: src.String(), Destination: dst.String(), SourcePort: int(sp), DestinationPort: int(dp), Application: label}, First: first, Last: last, Source: capture.Source, Confidence: "unavailable"})
+		flow := flowRow{Protocol: transport, Source: src.String(), Destination: dst.String(), SourcePort: int(sp), DestinationPort: int(dp), Application: label}
+		key := originalTuple(flow)
+		if seen[key] {
+			return nil, fmt.Errorf("ambiguous reused DPI tuple")
+		}
+		seen[key] = true
+		result = append(result, dpiObservation{Flow: flow, First: first, Last: last, Source: capture.Source, Confidence: "unavailable"})
 	}
 	return result, nil
 }

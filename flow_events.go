@@ -65,12 +65,13 @@ func startFlowEvents(r flowEventRunner) *flowEventSession {
 		defer func() { s.mu.Lock(); s.frame = flowEventFrame{}; s.failed = true; s.mu.Unlock() }()
 		_ = r.FlowEvents(ctx, flowEventProgram(), func(line string) error {
 			var f flowEventFrame
-			if len(line) > 1<<20 || json.Unmarshal([]byte(line), &f) != nil || len(f.Epoch) != 32 || f.Rows == nil || len(f.Rows) > 512 {
+			if len(line) > 1<<20 || json.Unmarshal([]byte(line), &f) != nil || len(f.Epoch) != 32 || f.Rows == nil || len(f.Rows) > maxFlowRows {
 				return fmt.Errorf("invalid event heartbeat")
 			}
-			seen := map[string]bool{}
+			seen := make(map[string]bool, len(f.Rows))
+			prefix := f.Epoch + ":"
 			for _, row := range f.Rows {
-				if row.Row.ConntrackID == nil || !strings.HasPrefix(row.Generation, f.Epoch+":") || row.ObservedNewAt <= 0 || seen[row.Generation] {
+				if row.Row.ConntrackID == nil || !strings.HasPrefix(row.Generation, prefix) || row.ObservedNewAt <= 0 || seen[row.Generation] {
 					return fmt.Errorf("invalid event lifetime")
 				}
 				seen[row.Generation] = true

@@ -18,8 +18,8 @@ func TestDPIBindingRejectsReusedAndAmbiguousLifetime(t *testing.T) {
 	r.Row.ConntrackID = &id
 	a := dpiBoundary{Frame: flowEventFrame{Epoch: "epoch", Rows: []flowLifetime{r}}, At: c.Start.Add(-time.Second)}
 	b := dpiBoundary{Frame: flowEventFrame{Epoch: "epoch", Rows: []flowLifetime{r}}, At: c.End.Add(time.Second)}
-	if _, err := bindDPIObservation(d, c, a, b); err != nil {
-		t.Fatal(err)
+	if len(bindDPIBatch([]dpiObservation{d}, c, a, b)) != 1 {
+		t.Fatal("missing DPI binding")
 	}
 	for _, change := range []func(*dpiBoundary){
 		func(b *dpiBoundary) { b.Frame.Epoch = "restart" },
@@ -32,7 +32,7 @@ func TestDPIBindingRejectsReusedAndAmbiguousLifetime(t *testing.T) {
 		bad := b
 		bad.Frame.Rows = append([]flowLifetime(nil), b.Frame.Rows...)
 		change(&bad)
-		if _, err := bindDPIObservation(d, c, a, bad); err == nil {
+		if len(bindDPIBatch([]dpiObservation{d}, c, a, bad)) != 0 {
 			t.Fatal("unrelated/ambiguous lifetime accepted")
 		}
 	}

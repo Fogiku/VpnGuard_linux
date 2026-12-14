@@ -11,11 +11,11 @@ import struct
 import time
 import uuid
 
-from flow_snapshot import flow
+from flow_snapshot import FLOW_LIMIT, flow
 
 
 class Registry:
-    def __init__(self, limit=512):
+    def __init__(self, limit=FLOW_LIMIT):
         self.limit = limit
         self.reset()
 
@@ -144,7 +144,7 @@ def stream_events():
                             drained_at = before_read
                             break
                         registry.datagram(data, sender, flags, time.time())
-                    print(json.dumps(dict(registry.frame(), drainedAtNs=drained_at)), flush=True)
+                    print(json.dumps(dict(registry.frame(), drainedAtNs=drained_at), separators=(',', ':')), flush=True)
                     next_heartbeat = now + 1
                 sock.settimeout(max(0.001, next_heartbeat - time.monotonic()))
                 try:

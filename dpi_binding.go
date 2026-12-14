@@ -5,7 +5,8 @@ import (
 	"time"
 )
 
-// Immutable copy for a bounded capture. Never use a snapshot as lifetime proof.
+// A heartbeat is decoded into a fresh frame, then published once. Readers
+// retain the immutable slice even after the session replaces its current frame.
 type dpiBoundary struct {
 	Frame flowEventFrame
 	At    time.Time
@@ -21,9 +22,7 @@ func (s *flowEventSession) dpiBoundary() (dpiBoundary, error) {
 	if s.failed || s.frame.Epoch == "" || cutoff.After(s.last) || time.Since(cutoff) > 4*time.Second {
 		return dpiBoundary{}, fmt.Errorf("event continuity unavailable")
 	}
-	f := s.frame
-	f.Rows = append([]flowLifetime(nil), s.frame.Rows...)
-	return dpiBoundary{Frame: f, At: cutoff}, nil
+	return dpiBoundary{Frame: s.frame, At: cutoff}, nil
 }
 
 type dpiBinding struct {
@@ -31,36 +30,55 @@ type dpiBinding struct {
 	Observation       dpiObservation
 }
 
-// Candidate binding only: event delivery can lag. Caller must also obtain a
-// drained event barrier after capture before publishing any live classification.
-func bindDPIObservation(d dpiObservation, c dpiCapture, before, after dpiBoundary) (dpiBinding, error) {
-	fail := func() (dpiBinding, error) { return dpiBinding{}, fmt.Errorf("DPI lifetime cannot be established") }
-	if before.Frame.Epoch == "" || before.Frame.Epoch != after.Frame.Epoch || before.At.After(c.Start) || after.At.Before(c.End) || c.End.Before(c.Start) || c.End.Sub(c.Start) > 3*time.Second || c.Start.Sub(before.At) > 4*time.Second || after.At.Sub(c.End) > 4*time.Second || d.Source != c.Source || !c.GuessDisabled || c.Version != "4.2.0" || d.First.Before(c.Start) || d.Last.After(c.End) || d.Last.Before(d.First) {
-		return fail()
+// Each observed tuple must be unique in both event frames. Index the small
+// capture once instead of scanning two complete frames per observation.
+func bindDPIBatch(observed []dpiObservation, c dpiCapture, before, after dpiBoundary) map[string]dpiBinding {
+	if len(observed) == 0 || before.Frame.Epoch == "" || before.Frame.Epoch != after.Frame.Epoch || before.At.After(c.Start) || after.At.Before(c.End) || c.End.Before(c.Start) || c.End.Sub(c.Start) > 3*time.Second || c.Start.Sub(before.At) > 4*time.Second || after.At.Sub(c.End) > 4*time.Second || !c.GuessDisabled || c.Version != "4.2.0" {
+		return nil
 	}
-	find := func(b dpiBoundary) (flowLifetime, bool) {
-		var found flowLifetime
-		count := 0
-		for _, r := range b.Frame.Rows {
-			if d.matches(r.Row, c.Start, c.End) {
-				found = r
-				count++
-			}
+	type pair struct{ first, last *flowLifetime }
+	matches := make([]pair, len(observed))
+	candidates := make(map[dpiTuple]*pair, len(observed))
+	for i, d := range observed {
+		key := originalTuple(d.Flow)
+		if _, duplicate := candidates[key]; duplicate {
+			return nil
 		}
-		return found, count == 1
+		candidates[key] = &matches[i]
 	}
-	a, ok := find(before)
-	if !ok {
-		return fail()
+	for side, frame := range []flowEventFrame{before.Frame, after.Frame} {
+		for j := range frame.Rows {
+			life := &frame.Rows[j]
+			key := originalTuple(life.Row)
+			m := candidates[key]
+			if m == nil {
+				continue
+			}
+			target := &m.first
+			if side == 1 {
+				target = &m.last
+			}
+			if *target != nil {
+				// A CSV row has no zone. Never select one of several matches.
+				delete(candidates, key)
+				*m = pair{}
+				continue
+			}
+			*target = life
+		}
 	}
-	b, ok := find(after)
-	if !ok {
-		return fail()
+	bindings := make(map[string]dpiBinding, len(observed))
+	for i, d := range observed {
+		a, b := matches[i].first, matches[i].last
+		if a == nil || b == nil || d.Source != c.Source || d.First.Before(c.Start) || d.Last.After(c.End) || d.Last.Before(d.First) || !d.matches(a.Row, c.Start, c.End) {
+			continue
+		}
+		if a.Generation == "" || a.Generation != b.Generation || a.Row.ConntrackID == nil || b.Row.ConntrackID == nil || *a.Row.ConntrackID != *b.Row.ConntrackID || a.Row.Zone != b.Row.Zone || a.ObservedNewAt != b.ObservedNewAt || a.ObservedNewAt > float64(c.Start.UnixNano())/1e9 {
+			continue
+		}
+		bindings[a.Generation] = dpiBinding{Epoch: before.Frame.Epoch, Generation: a.Generation, Observation: d}
 	}
-	if a.Generation == "" || a.Generation != b.Generation || a.Row.ConntrackID == nil || b.Row.ConntrackID == nil || *a.Row.ConntrackID != *b.Row.ConntrackID || a.Row.Zone != b.Row.Zone || a.ObservedNewAt != b.ObservedNewAt || a.ObservedNewAt > float64(c.Start.UnixNano())/1e9 {
-		return fail()
-	}
-	return dpiBinding{Epoch: before.Frame.Epoch, Generation: a.Generation, Observation: d}, nil
+	return bindings
 }
 
 // Labels apply to the generation observed on both sides of the sample.
@@ -93,14 +111,22 @@ func (m *flowModule) snapshotLabels() map[dpiRowKey]dpiObservation {
 		return nil
 	}
 	// The DPI export has no zone. Suppress tuples duplicated in the full snapshot.
-	counts := map[dpiTuple]int{}
-	for _, r := range m.rows {
-		counts[originalTuple(r)]++
+	counts := make(map[dpiTuple]int, len(m.bindings))
+	for _, b := range m.bindings {
+		counts[originalTuple(b.Observation.Flow)] = 0
 	}
-	labels := map[dpiRowKey]dpiObservation{}
-	for _, life := range current.Frame.Rows {
+	for _, r := range m.rows {
+		key := originalTuple(r)
+		if _, candidate := counts[key]; candidate {
+			counts[key]++
+		}
+	}
+	wgIface := wgMod.iface()
+	labels := make(map[dpiRowKey]dpiObservation, len(m.bindings))
+	for i := range current.Frame.Rows {
+		life := &current.Frame.Rows[i]
 		b, ok := m.bindings[life.Generation]
-		if ok && b.Epoch == current.Frame.Epoch && life.Row.ConntrackID != nil && counts[originalTuple(life.Row)] == 1 && (b.Observation.Source == wgMod.iface() || m.sampleInterface != "" && b.Observation.Source == m.sampleInterface) {
+		if ok && b.Epoch == current.Frame.Epoch && life.Row.ConntrackID != nil && originalTuple(b.Observation.Flow) == originalTuple(life.Row) && counts[originalTuple(life.Row)] == 1 && (b.Observation.Source == wgIface || m.sampleInterface != "" && b.Observation.Source == m.sampleInterface) {
 			labels[dpiKey(life.Row)] = b.Observation
 		}
 	}

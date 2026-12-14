@@ -19,13 +19,13 @@ func TestNDPIBatchLimitsAndAmbiguity(t *testing.T) {
 	}
 	var b strings.Builder
 	b.WriteString(dpiCSVHeader)
-	for i := 0; i < 512; i++ {
+	for i := 0; i < maxFlowRows; i++ {
 		fmt.Fprintf(&b, "%d,17,1700000000.000,1700000000.010,192.0.2.10,%d,198.51.100.20,443,0,Unknown\n", i, 10000+i)
 	}
-	if rows, err := parseNDPI42CSV(b.String(), c); err != nil || len(rows) != 512 {
+	if rows, err := parseNDPI42CSV(b.String(), c); err != nil || len(rows) != maxFlowRows {
 		t.Fatal("valid boundary rejected", err)
 	}
-	b.WriteString("512,17,1700000000.000,1700000000.010,192.0.2.10,10512,198.51.100.20,443,0,Unknown\n")
+	b.WriteString("1024,17,1700000000.000,1700000000.010,192.0.2.10,11024,198.51.100.20,443,0,Unknown\n")
 	if _, err := parseNDPI42CSV(b.String(), c); err == nil {
 		t.Fatal("row limit ignored")
 	}

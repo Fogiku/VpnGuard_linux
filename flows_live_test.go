@@ -22,11 +22,11 @@ func TestFlowLiveSnapshot(t *testing.T) {
 	if m.at.IsZero() || m.Status().State != "Снимок соединений" {
 		t.Fatal("real collector failed", m.Status())
 	}
-	if len(m.rows) > 512 {
+	if len(m.rows) > maxFlowRows {
 		t.Fatal("unbounded snapshot")
 	}
 	for _, row := range m.Tables()[0].Rows {
-		if row[5] != "Unknown" {
+		if row[5] != "Нет привязки" {
 			t.Fatal("unsupported classification")
 		}
 	}

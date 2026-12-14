@@ -38,6 +38,16 @@ class EventTests(unittest.TestCase):
         r.apply(0x100, 0x600, row, 6)
         self.assertEqual(next(iter(r.rows.values()))['observedNewAt'], 6)
 
+    def test_default_capacity(self):
+        registry = Registry()
+        for i in range(1024):
+            registry.apply(0x100, 0x600, self.row(i), 1)
+        self.assertEqual(len(registry.rows), 1024)
+        registry.apply(0x100, 0, self.row(0), 2)
+        with self.assertRaises(RuntimeError):
+            registry.apply(0x100, 0x600, self.row(1024), 3)
+        self.assertFalse(registry.rows)
+
     def test_failure_restart_and_limit_invalidate_all(self):
         r = Registry(limit=1)
         r.apply(0x100, 0x600, self.row(), 1)

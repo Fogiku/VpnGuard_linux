@@ -117,12 +117,7 @@ func sampleDPITable(iface string, events *flowEventSession, lan ...string) (Tabl
 			return t, result, nil
 		}
 		if !after.At.Before(c.End) {
-			bindings := map[string]dpiBinding{}
-			for _, d := range observed {
-				if b, err := bindDPIObservation(d, c, before, after); err == nil {
-					bindings[b.Generation] = b
-				}
-			}
+			bindings := bindDPIBatch(observed, c, before, after)
 			result.Counts.Bound = len(bindings)
 			return t, result, bindings
 		}

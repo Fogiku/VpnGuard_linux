@@ -112,8 +112,12 @@ def netlink_replies(sock, deadline, sequence):
             pos += (size + 3) & ~3
 
 
-def snapshot(limit=512, seconds=2):
-    if not 1 <= limit <= 4096 or not 0 < seconds <= 10:
+FLOW_LIMIT = 1024
+MAX_SCANNED = 4096
+
+
+def snapshot(limit=FLOW_LIMIT, seconds=2):
+    if not 1 <= limit <= MAX_SCANNED or not 0 < seconds <= 10:
         raise ValueError('invalid snapshot budget')
     rows = []
     seen = 0
@@ -121,12 +125,17 @@ def snapshot(limit=512, seconds=2):
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12) as sock:
         sock.bind((0, 0))
         for body in conntrack_dump(sock, deadline):
+            # Count only eligible flows. Look ahead to distinguish an exact
+            # fit from overflow, but bound work on tables dominated by ICMP.
+            if seen >= MAX_SCANNED:
+                return {'rows': rows, 'seen': seen, 'truncated': True, 'scanLimited': True}
             seen += 1
             row = flow(body)
-            if row is not None:
-                rows.append(row)
-            if seen >= limit:
+            if row is None:
+                continue
+            if len(rows) == limit:
                 return {'rows': rows, 'seen': seen, 'truncated': True}
+            rows.append(row)
     return {'rows': rows, 'seen': seen, 'truncated': False}
 
 
@@ -719,4 +728,4 @@ if __name__ == '__main__':
             label_gateway_sockets(view['rows'], sockets.stdout.decode(errors='replace'))
         except (OSError, subprocess.SubprocessError):
             pass
-        print(json.dumps(view))
+        print(json.dumps(view, separators=(',', ':')))

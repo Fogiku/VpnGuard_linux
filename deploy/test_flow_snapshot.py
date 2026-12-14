@@ -1,6 +1,7 @@
 import socket
 import struct
 import unittest
+from unittest.mock import patch
 
 from flow_snapshot import attributes, flow, snapshot
 
@@ -31,6 +32,23 @@ class FlowSnapshotTests(unittest.TestCase):
         for data in (b'\0', struct.pack('=HH', 3, 1), struct.pack('=HH', 20, 1), attr(1, b'a') * 2):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 attributes(data)
+
+    def test_tcp_udp_budget_and_lookahead(self):
+        ip = attr(1, socket.inet_aton('192.0.2.1')) + attr(2, socket.inet_aton('198.51.100.1'))
+        proto = attr(1, bytes([17])) + attr(2, struct.pack('!H', 12345)) + attr(3, struct.pack('!H', 443))
+        header = bytes([socket.AF_INET, 0, 0, 0])
+        udp = header + attr(1, attr(1, ip) + attr(2, proto))
+        icmp = header + attr(1, attr(1, ip) + attr(2, attr(1, bytes([1]))))
+        for count in (512, 513, 1023, 1024, 1025):
+            with self.subTest(count=count), patch("flow_snapshot.socket.socket"), patch(
+                    "flow_snapshot.conntrack_dump", return_value=[icmp] + [udp]*count + [icmp]):
+                view = snapshot()
+                self.assertEqual(len(view["rows"]), min(count, 1024))
+                self.assertEqual(view["truncated"], count > 1024)
+        with patch("flow_snapshot.socket.socket"), patch("flow_snapshot.conntrack_dump", return_value=[icmp]*4097):
+            view = snapshot()
+            self.assertTrue(view["scanLimited"] and view["truncated"])
+            self.assertEqual(view["seen"], 4096)
 
     def test_budget_validation(self):
         for limit, seconds in ((0, 2), (4097, 2), (512, 0), (512, 11)):

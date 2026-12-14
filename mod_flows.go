@@ -15,6 +15,10 @@ import (
 //go:embed deploy/flow_snapshot.py
 var flowSnapshotScript string
 
+// Shared by the snapshot reader, event observer and CSV validator.
+// The embedded Python collector uses FLOW_LIMIT (checked in tests).
+const maxFlowRows = 1024
+
 type flowRow struct {
 	GatewayProcess  string  `json:"gatewayProcess,omitempty"`
 	GatewayRole     string  `json:"gatewayRole,omitempty"`
@@ -57,7 +61,7 @@ func (m *flowModule) Color() string         { return "#49b8e8" }
 func (m *flowModule) Aux() bool             { return true }
 func (m *flowModule) Period() time.Duration { return 15 * time.Second }
 func (m *flowModule) Fields() []Field {
-	return []Field{{Key: "flows.catalog", Title: "Свой справочник приложений", Type: "textarea", Value: cfg("flows.catalog", ""), Help: "Одна запись на строку: Название | domain:example.org (включая поддомены) или Название | full:host.example.org (точное имя). Свои правила имеют приоритет над встроенным DNS-справочником."}, {Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: "Чтение conntrack IPv4 раз в 15 секунд, до 512 записей. Адреса хранятся только в памяти. Распознавание nDPI включается отдельно."}, {Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: "Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до 512 поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям."}, {Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP для внешних соединений клиентов LAN и активного входящего туннеля независимо от выбранного выхода. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."}}
+	return []Field{{Key: "flows.catalog", Title: "Свой справочник приложений", Type: "textarea", Value: cfg("flows.catalog", ""), Help: "Одна запись на строку: Название | domain:example.org (включая поддомены) или Название | full:host.example.org (точное имя). Свои правила имеют приоритет над встроенным DNS-справочником."}, {Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: fmt.Sprintf("Чтение conntrack IPv4 раз в 15 секунд, до %d потоков TCP/UDP. Адреса хранятся только в памяти. Распознавание nDPI включается отдельно.", maxFlowRows)}, {Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: fmt.Sprintf("Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до %d поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям.", maxFlowRows)}, {Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP для внешних соединений клиентов LAN и активного входящего туннеля независимо от выбранного выхода. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."}}
 }
 func (m *flowModule) Set(k, v string) error {
 	if k == "flows.catalog" {
@@ -133,8 +137,9 @@ func (m *flowModule) Tick() {
 		}
 	}
 	var view struct {
-		Rows      []flowRow `json:"rows"`
-		Truncated bool      `json:"truncated"`
+		Rows        []flowRow `json:"rows"`
+		Truncated   bool      `json:"truncated"`
+		ScanLimited bool      `json:"scanLimited"`
 	}
 	var at time.Time
 	profileArgs := ""
@@ -147,7 +152,7 @@ func (m *flowModule) Tick() {
 				profileArgs, _ = S.ReadFile(zArgs)
 			}
 			output, _, code := runJSONCommand(4*time.Second, flowSnapshotScript, "python3", "-")
-			if code != 0 || json.Unmarshal([]byte(output), &view) != nil || len(view.Rows) > 512 {
+			if code != 0 || json.Unmarshal([]byte(output), &view) != nil || view.Rows == nil || len(view.Rows) > maxFlowRows {
 				level, status, why = 1, "Нет снимка", "Не удалось прочитать conntrack; нужны Python 3 и CAP_NET_ADMIN."
 				view.Rows, view.Truncated = nil, false
 			} else {
@@ -157,7 +162,11 @@ func (m *flowModule) Tick() {
 				level, status, why = 0, "Снимок соединений", "IPv4 TCP/UDP. Метка nDPI появляется при подтверждённой привязке к поколению соединения."
 				if view.Truncated {
 					level = 1
-					why += " Достигнут лимит 512 записей; снимок неполный."
+					if view.ScanLimited {
+						why += " Достигнут предел просмотра conntrack. Снимок неполный."
+					} else {
+						why += fmt.Sprintf(" Более %d потоков TCP/UDP. Показаны первые %d, снимок неполный.", maxFlowRows, len(view.Rows))
+					}
 				}
 			}
 		}
@@ -283,7 +292,7 @@ func (m *flowModule) pageTables(offset, limit int, client string) []Table {
 	sockets := recentSocketSnapshot(time.Now(), m.at)
 	labels := m.snapshotLabels()
 	hints := flowDNSHints(routingDNS, time.Now())
-	rows := [][]string{}
+	wgIface := wgMod.iface()
 	resources := m.resources
 	indices := make([]int, 0, len(m.rows))
 	var clients []string
@@ -305,6 +314,7 @@ func (m *flowModule) pageTables(offset, limit int, client string) []Table {
 	} else {
 		offset = 0
 	}
+	rows := make([][]string, 0, end-offset)
 	for _, i := range indices[offset:end] {
 		r := m.rows[i]
 		id := "нет ID"
@@ -313,7 +323,7 @@ func (m *flowModule) pageTables(offset, limit int, client string) []Table {
 		if r.ConntrackID != nil {
 			if observation, ok := labels[dpiKey(r)]; ok {
 				source = "LAN · " + observation.Source
-				if observation.Source == wgMod.iface() {
+				if observation.Source == wgIface {
 					source = "WG · " + observation.Source
 				}
 				app = observation.Flow.Application
@@ -350,7 +360,10 @@ func (m *flowModule) pageTables(offset, limit int, client string) []Table {
 	}
 	note := "DNS-подсказка использует активные записи кэша шлюза. Общий IP может обслуживать разные сервисы. nDPI 4.2 не сообщает вероятность в процентах. Метка nDPI относится к последней выборке и подтверждённому поколению conntrack. Unknown означает, что nDPI обработал поток и вернул Unknown. Для привязки включите наблюдение жизненного цикла и сбор nDPI. Для новых соединений подтверждённая метка учитывается в правилах nDPI при включённом закреплении потоков."
 	if !m.at.IsZero() {
-		note += " Снимок: " + m.at.Format(time.RFC3339)
+		note += fmt.Sprintf(" Снимок %s. Потоков TCP/UDP в снимке %d из %d возможных.", m.at.Format(time.RFC3339), len(m.rows), maxFlowRows)
+		if m.truncated {
+			note += " Снимок неполный."
+		}
 	}
 	if m.events != nil {
 		if summary := m.events.summary(); summary != nil {
