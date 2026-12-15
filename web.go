@@ -367,6 +367,10 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			}
 			catalog := currentCatalog()
 			routePage["serviceTemplates"] = catalog.templates
+			if page == "route-services" {
+				routePage["dpiServices"] = dpiServiceNames
+				routePage["dpiRouting"] = dpiRoutingEnabled()
+			}
 			routePage["catalogVersion"] = catalog.version
 			routePage["serviceDNS"] = routingDNS != nil && cfgBool("dns.enabled", true)
 		}

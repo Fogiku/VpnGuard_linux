@@ -78,6 +78,7 @@ type LANObject struct {
 }
 
 type Service struct {
+	LearnDPI        string   `json:"learnDpi,omitempty"`
 	TemplateVersion string   `json:"templateVersion,omitempty"`
 	Name            string   `json:"name"`
 	Domains         []string `json:"domains,omitempty"`

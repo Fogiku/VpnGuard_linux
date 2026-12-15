@@ -12,7 +12,7 @@ import (
 )
 
 // Metadata must come from the controlled runner, never from the CSV itself.
-// CSV 4.2 has no per-flow confidence. A label is an observation, not a policy input.
+// CSV 4.2 has no per-flow confidence. A raw observation alone cannot change policy.
 type dpiCapture struct {
 	Source        string
 	Version       string
@@ -20,6 +20,7 @@ type dpiCapture struct {
 	Start, End    time.Time
 }
 type dpiObservation struct {
+	generation  string
 	Flow        flowRow
 	First, Last time.Time
 	Source      string

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -87,13 +86,9 @@ func sampleDPITable(iface string, events *flowEventSession, lan ...string) (Tabl
 	for _, o := range observed {
 		label := o.Flow.Application
 		counts[label]++
-		// nDPI 4.2 emits either a standalone label or master.service.
-		_, service, compound := strings.Cut(label, ".")
-		if !compound {
-			service = label
-		}
-		switch strings.ToLower(service) {
-		case "youtube", "youtubeupload", "discord", "telegram", "netflix", "steam":
+		// Keep the five-service diagnostic metric stable across catalog changes.
+		switch dpiServiceName(label) {
+		case "YouTube", "Discord", "Telegram", "Netflix", "Steam":
 			targets++
 		}
 	}

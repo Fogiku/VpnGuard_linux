@@ -84,6 +84,9 @@ func validateServices(services map[string]routeService) error {
 			return fmt.Errorf("приложение %q: проверьте ID и уникальность названия", s.Name)
 		}
 		names[name] = true
+		if s.LearnDPI != "" && !slices.Contains(dpiServiceNames, s.LearnDPI) {
+			return fmt.Errorf("%s: неизвестная метка приложения nDPI", s.Name)
+		}
 		if len(s.Domains)+len(s.Addresses) == 0 {
 			return fmt.Errorf("%s: добавьте домен, IPv4 или сеть", s.Name)
 		}
@@ -153,8 +156,10 @@ func (d serviceDomains) matches(host string) bool {
 
 func (e *dnsEngine) watchServices(model Routes) {
 	names := serviceDomains{}
+	learn := false
 	for id := range model.ActiveServiceIDs() {
 		s := model.Services[id]
+		learn = learn || s.LearnDPI != ""
 		for _, d := range s.Domains {
 			names[d] = true
 		}
@@ -166,11 +171,19 @@ func (e *dnsEngine) watchServices(model Routes) {
 	if e.policyRevision != "" && e.policyRevision != revision {
 		e.generation++
 	}
+	changed := e.policyRevision != revision
 	e.policyRevision = revision
 	e.rawScopes = raw
 	e.serviceModel = model
 	e.serviceZones = zones
 	e.serviceNames = names
+	if e.learnServices != learn || learn && changed {
+		for _, peer := range e.peers {
+			peer.learnDNS = nil
+			peer.learnChecked = false
+		}
+	}
+	e.learnServices = learn
 	e.mu.Unlock()
 }
 

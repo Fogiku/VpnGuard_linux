@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { esc, rate } from '../web/common.js';
-import { routeGroups, earlierRouteMatches, removeRouteProfile, setTraffic, serviceUsage, serviceDifferences } from '../web/routing-model.js';
+import { routeGroups, earlierRouteMatches, removeRouteProfile, setTraffic, serviceUsage, serviceDifferences, promoteObservation } from '../web/routing-model.js';
 import { createRequests } from '../web/requests.js';
 
 test('moving an explicit profile keeps inheritance and other devices', () => {
@@ -50,4 +50,10 @@ test('unauthorized panel read invokes login without accepting a body', async t =
   const { get }=createRequests({login:()=>logins++});
   await assert.rejects(get('state'),/пароль/);
   assert.equal(logins,1);
+});
+
+test('learned DNS names promote as exact names and do not duplicate static records', () => {
+  assert.equal(promoteObservation('example.org', 'CDN.A.TEST','domains'), 'example.org\nfull:cdn.a.test');
+  assert.equal(promoteObservation('full:cdn.a.test', 'cdn.a.test','domains'), 'full:cdn.a.test');
+  assert.equal(promoteObservation('192.0.2.1, 192.0.2.2', '192.0.2.2','addresses'), '192.0.2.1\n192.0.2.2');
 });

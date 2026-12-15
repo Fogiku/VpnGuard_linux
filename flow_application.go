@@ -113,14 +113,41 @@ func flowDNSHints(e *dnsEngine, now time.Time) map[string]string {
 	return hints
 }
 
+// Keep the classification used by the panel, sample counters and routing identical.
+// Generic transport labels and DNS guesses never count as a service identity.
+// Exact intersection of bundled application templates and ndpiReader 4.2.0 -h.
+var dpiServiceNames = []string{
+	"Discord", "Dropbox", "GitHub", "Netflix", "Reddit", "Signal", "Slack",
+	"Spotify", "Steam", "Telegram", "Twitch", "WhatsApp", "YouTube", "Zoom",
+}
+
+func dpiServiceName(label string) string {
+	if _, suffix, compound := strings.Cut(label, "."); compound {
+		label = suffix
+	}
+	switch strings.ToLower(label) {
+	case "youtubeupload":
+		return "YouTube"
+	case "signalvoip":
+		return "Signal"
+	case "whatsappcall", "whatsappfiles":
+		return "WhatsApp"
+	}
+	for _, name := range dpiServiceNames {
+		if strings.EqualFold(label, name) {
+			return name
+		}
+	}
+	return ""
+}
+
 func flowApplication(label, hint string) (string, string) {
+	if name := dpiServiceName(label); name != "" {
+		return name, "nDPI · метка сервиса"
+	}
 	parts := strings.Split(strings.ToLower(label), ".")
 	service := parts[len(parts)-1]
 	switch service {
-	case "youtube", "youtubeupload":
-		return "YouTube", "nDPI · метка сервиса"
-	case "discord":
-		return "Discord", "nDPI · метка сервиса"
 	case "", "нет привязки", "unknown", "tls", "quic", "http", "https", "google":
 		if hint != "" {
 			return hint, "Предположительно · DNS шлюза"

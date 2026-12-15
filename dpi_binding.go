@@ -130,6 +130,7 @@ func (m *flowModule) snapshotLabels() map[dpiRowKey]dpiObservation {
 		life := &current.Frame.Rows[i]
 		b, ok := m.bindings[life.Generation]
 		if ok && b.Epoch == current.Frame.Epoch && life.Row.ConntrackID != nil && originalTuple(b.Observation.Flow) == originalTuple(life.Row) && counts[originalTuple(life.Row)] == 1 && (b.Observation.Source == wgIface || m.sampleInterface != "" && b.Observation.Source == m.sampleInterface) {
+			b.Observation.generation = b.Epoch + "/" + b.Generation
 			labels[dpiKey(life.Row)] = b.Observation
 		}
 	}

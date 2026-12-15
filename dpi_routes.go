@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -48,9 +49,16 @@ func dpiRoutingEnabled() bool {
 		cfgBool("flows.eventsEnabled", false) && cfgBool("flows.dpiEnabled", false)
 }
 
-func configuredDPIRules() bool {
-	rtMu.Lock()
-	defer rtMu.Unlock()
+func hasServiceLearning(m Routes) bool {
+	for id := range m.ActiveServiceIDs() {
+		if m.Services[id].LearnDPI != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func configuredDPIRules(rt Routes) bool {
 	for _, app := range rt.Applications {
 		if app.DPI != "" {
 			return true
@@ -122,7 +130,7 @@ func dpiSourceGuard(owner string) string {
 
 // Only confirmed, active original client flows can inform subsequent connections.
 // A conflicting label for the same endpoint suppresses the hint until expiry.
-func updateDPIRouteHints(rows []flowRow, labels map[dpiRowKey]dpiObservation, owners map[string]string, usable bool, now time.Time) bool {
+func updateVerifiedHints(samples []dpiSample, usable bool, now time.Time) bool {
 	dpiRoutes.Lock()
 	defer dpiRoutes.Unlock()
 	if !usable {
@@ -140,6 +148,79 @@ func updateDPIRouteHints(rows []flowRow, labels map[dpiRowKey]dpiObservation, ow
 			changed = changed || !hint.ambiguous
 		}
 	}
+	for _, sample := range samples {
+		key, hint := sample.key, sample.hint
+		owner, expires, label := hint.owner, hint.expires, hint.label
+		old, exists := dpiRoutes.hints[key]
+		if !exists && len(dpiRoutes.hints) >= 128 {
+			continue
+		}
+		if exists && old.owner == owner {
+			hint.ambiguous = old.ambiguous || old.label != label
+			if old.expires.After(expires) {
+				hint.expires = old.expires
+			}
+		}
+		if old != hint {
+			dpiRoutes.hints[key] = hint
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (m *flowModule) publishDPIRouteHints() {
+	rtMu.Lock()
+	model := rt
+	rtMu.Unlock()
+	zones, _ := configuredIngress()
+	now := time.Now()
+	owners := dpiSourceOwners(model, zones, wgMod.Clients(), now)
+	view := m.pageSnapshot()
+	_, continuity := view.events.dpiBoundary()
+	usable := dpiRoutingEnabled() && continuity == nil && !view.truncated && !view.at.IsZero()
+	labels := view.snapshotLabels()
+	samples := verifiedDPISamples(view.rows, labels, owners, now)
+	changed := updateVerifiedHints(samples, usable, now) && configuredDPIRules(model)
+	if hasServiceLearning(model) {
+		dpiRoutes.Lock()
+		hints := maps.Clone(dpiRoutes.hints)
+		dpiRoutes.Unlock()
+		changed = learnedServices.update(model, zones, samples, hints, now) || changed
+	}
+	if changed {
+		applySoonWithHistory("обновилась классификация nDPI", false)
+	}
+}
+
+type dpiRouteMatch struct {
+	protocol, expression string
+}
+
+func dpiMatches(label string, owners map[string]string, now time.Time) []dpiRouteMatch {
+	dpiRoutes.Lock()
+	defer dpiRoutes.Unlock()
+	var conditions []dpiRouteMatch
+	for key, hint := range dpiRoutes.hints {
+		if !hint.ambiguous && hint.expires.After(now) && hint.label == label && hint.owner == owners[key.source] && hint.owner != "" {
+			conditions = append(conditions, key.match(hint.owner, hint.expires))
+		}
+	}
+	slices.SortFunc(conditions, func(a, b dpiRouteMatch) int { return strings.Compare(a.expression, b.expression) })
+	return conditions
+}
+
+type dpiSample struct {
+	key         dpiRouteKey
+	hint        dpiRouteHint
+	observation dpiObservation
+}
+
+func verifiedDPISamples(rows []flowRow, labels map[dpiRowKey]dpiObservation, owners map[string]string, now time.Time) []dpiSample {
+	if len(labels) == 0 {
+		return nil
+	}
+	samples := make([]dpiSample, 0, len(labels))
 	for _, row := range rows {
 		if row.ConntrackID == nil || row.Zone != 0 || row.SeenReply == nil || !*row.SeenReply ||
 			(row.Protocol != "tcp" && row.Protocol != "udp") || row.DestinationPort < 1 || row.DestinationPort > 65535 {
@@ -171,57 +252,14 @@ func updateDPIRouteHints(rows []flowRow, labels map[dpiRowKey]dpiObservation, ow
 		if !expires.After(now) {
 			continue
 		}
-		old, exists := dpiRoutes.hints[key]
-		if !exists && len(dpiRoutes.hints) >= 128 {
-			continue
-		}
 		hint := dpiRouteHint{label: label, owner: owner, expires: expires, ambiguous: label == "unknown"}
-		if exists && old.owner == owner && (old.ambiguous || old.label != label) {
-			hint.ambiguous = true
-			if old.expires.After(expires) {
-				hint.expires = old.expires
-			}
-		}
-		if old != hint {
-			dpiRoutes.hints[key] = hint
-			changed = true
-		}
+		samples = append(samples, dpiSample{key, hint, observation})
 	}
-	return changed
+	return samples
 }
 
-func (m *flowModule) publishDPIRouteHints() {
-	rtMu.Lock()
-	model := rt
-	rtMu.Unlock()
-	zones, _ := configuredIngress()
-	now := time.Now()
-	owners := dpiSourceOwners(model, zones, wgMod.Clients(), now)
-	view := m.pageSnapshot()
-	_, continuity := view.events.dpiBoundary()
-	usable := dpiRoutingEnabled() && continuity == nil && !view.truncated && !view.at.IsZero()
-	labels := view.snapshotLabels()
-	changed := updateDPIRouteHints(view.rows, labels, owners, usable, now)
-	if changed {
-		applySoonWithHistory("обновилась классификация nDPI", false)
-	}
-}
-
-type dpiRouteMatch struct {
-	protocol, expression string
-}
-
-func dpiMatches(label string, owners map[string]string, now time.Time) []dpiRouteMatch {
-	dpiRoutes.Lock()
-	defer dpiRoutes.Unlock()
-	var conditions []dpiRouteMatch
-	for key, hint := range dpiRoutes.hints {
-		if !hint.ambiguous && hint.expires.After(now) && hint.label == label && hint.owner == owners[key.source] && hint.owner != "" {
-			// Absolute expiry also applies to a saved ruleset after rollback.
-			conditions = append(conditions, dpiRouteMatch{key.protocol, fmt.Sprintf("ip saddr %s ip daddr %s %s dport %d meta time < %q%s",
-				key.source, key.destination, key.protocol, key.port, hint.expires.Local().Format(time.DateTime), dpiSourceGuard(hint.owner))})
-		}
-	}
-	slices.SortFunc(conditions, func(a, b dpiRouteMatch) int { return strings.Compare(a.expression, b.expression) })
-	return conditions
+// Absolute expiry also applies to a saved ruleset after rollback.
+func (key dpiRouteKey) match(owner string, expires time.Time) dpiRouteMatch {
+	return dpiRouteMatch{key.protocol, fmt.Sprintf("ip saddr %s ip daddr %s %s dport %d meta time < %q%s",
+		key.source, key.destination, key.protocol, key.port, expires.Local().Format(time.DateTime), dpiSourceGuard(owner))}
 }

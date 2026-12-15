@@ -42,6 +42,7 @@ type dnsEngine struct {
 	mu                     sync.Mutex
 	entries                map[string]dnsEntry
 	serviceNames           serviceDomains
+	learnServices          bool
 	applicationNames       map[string]bool
 	autoApplications       bool
 	tracked                map[string]time.Time

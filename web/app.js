@@ -1732,7 +1732,7 @@ window.addEventListener('hashchange',refreshWatch);
 const { get, post } = createRequests({ login, toast, refresh });
 const { pSSHConsole, closeWebTerminal } = createTerminalPage({ ui, setHtml });
 const { pClients, lanProfileOptions, selectClientTab } = createClientsPage({ ui, profileNote, lanStatus, setHtml, M, blockHtml, profileOrigin, moduleLink, bindManagedFlowReset, render, modal, post, closeModal });
-const { pRouteServices, trafficOptions } = createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, closeModal, get, toast });
+const { pRouteServices, trafficOptions } = createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, closeModal, get, post, toast });
 const { pRoutes, editGlobalEgress } = createRoutesPage({ ui, ruleList, featureVisible, profileOrigin, lanStatusText, exitLabel, xopts, M, setHtml, hero, trafficOptions, decisions, toast, modal, post, get, render, RT, saveRT, ask, closeModal, globalModes });
 const { pAIJournal } = createJournalPage({ get, ui, M, moduleActionsHtml, aiAction, fieldsHtml, selectModuleTables, aiTable, blockHtml, setHtml, bindModule });
 const { pUpdates } = createUpdatesPage({ exitLabel, ui, setHtml, developmentHtml, get, post, toast, ask });

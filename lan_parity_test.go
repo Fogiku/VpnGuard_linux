@@ -249,11 +249,11 @@ func TestLANWGParityIsolatedKernel(t *testing.T) {
 	direct := &flowTestExit{id: "direct", iface: "out0", mark: 0x14}
 	direct.setSt(0, true, "up", "")
 	Mods = []Module{direct, &flowTestExit{id: "block", mark: 0x1f}}
-	const lan, wg, dest = "192.168.111.2", "10.253.0.2", "198.18.92.2"
+	const lan, wg, dest = "192.168.111.2", "10.253.0.2", "203.0.113.2"
 	wgMod.d = wgData{Priv: "loaded", Clients: []*WgClient{{IP: wg, Pub: "peer"}}}
 	lanPID := connectLANFixture(t, "lan0", "192.168.111.1", lan)
 	wgPID := connectLANFixture(t, wgMod.iface(), "10.253.0.1", wg)
-	server := connectLANFixture(t, "out0", "198.18.92.1", dest)
+	server := connectLANFixture(t, "out0", "203.0.113.1", dest)
 	kernelCommand(t, "sysctl", "-w", "net.ipv4.ip_forward=1")
 	rt = serviceTestModel(routeService{Name: "Test", Addresses: []string{dest}, Ports: []string{"tcp:30902"}})
 	rt.Clients[lan] = "p1"
@@ -268,10 +268,10 @@ func TestLANWGParityIsolatedKernel(t *testing.T) {
 	load()
 	_, next := kernelPython(t, server, `import socket,select
 s=socket.socket()
-s.bind(('198.18.92.2',30902))
+s.bind(('203.0.113.2',30902))
 s.listen()
 u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
-u.bind(('198.18.92.2',30901))
+u.bind(('203.0.113.2',30901))
 print('ready')
 while True:
  for sock in select.select([s,u],[],[],10)[0]:
@@ -286,8 +286,8 @@ while True:
 	}
 	tcp := func(pid string) {
 		kernelCommand(t, "nsenter", "-t", pid, "-n", "python3", "-c", `import socket
-with socket.create_connection(('198.18.92.2',30902),2) as s:
- assert s.recv(64)==b'198.18.92.1'`)
+with socket.create_connection(('203.0.113.2',30902),2) as s:
+ assert s.recv(64)==b'203.0.113.1'`)
 	}
 	tcp(lanPID)
 	tcp(wgPID)
@@ -311,8 +311,8 @@ with socket.create_connection(('198.18.92.2',30902),2) as s:
 		kernelCommand(t, "nsenter", "-t", pid, "-n", "python3", "-c", `import socket
 with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
  s.settimeout(2)
- s.sendto(b'x',('198.18.92.2',30901))
- assert s.recv(64)==b'198.18.92.1'`)
+ s.sendto(b'x',('203.0.113.2',30901))
+ assert s.recv(64)==b'203.0.113.1'`)
 	}
 	out, code = run("nft", "-j", "list", "table", "inet", "vpnguard")
 	if code != 0 {
@@ -342,7 +342,7 @@ with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
 	denied := func(pid string) {
 		kernelCommand(t, "nsenter", "-t", pid, "-n", "python3", "-c", `import socket
 try:
- socket.create_connection(('198.18.92.2',30902),0.4)
+ socket.create_connection(('203.0.113.2',30902),0.4)
 except TimeoutError:
  pass
 else:
@@ -361,6 +361,22 @@ else:
 		tcp(blockPID)
 		denied(allowPID)
 	}
+
+	// Remove static coverage. Only the client with two verified service
+	// observations may use the learned endpoint, even in a shared profile.
+	rt = serviceTestModel(routeService{Name: "Voice", LearnDPI: "Discord", Domains: []string{"voice.invalid"}, Ports: []string{"tcp:30902"}})
+	rt.Clients[lan] = "p1"
+	for _, pair := range [][3]string{{lan, lanPID, wgPID}, {wg, wgPID, lanPID}} {
+		client, allow, deny := pair[0], pair[1], pair[2]
+		key := dpiRouteKey{client, dest, "tcp", 30902}
+		observed := time.Now().Truncate(time.Second)
+		hint := dpiRouteHint{"tls.discord", owners[client], observed.Add(dpiRouteTTL), false}
+		learnedServices.update(rt, zones, serviceTestSamples(key, hint, observed), map[dpiRouteKey]dpiRouteHint{key: hint}, observed)
+		load()
+		tcp(allow)
+		denied(deny)
+	}
+
 }
 
 func TestLANConflictExpiresPerMAC(t *testing.T) {

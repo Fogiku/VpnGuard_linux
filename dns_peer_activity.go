@@ -18,6 +18,8 @@ type dnsSentAnswer struct {
 	addresses map[string]time.Time
 }
 type dnsPeerStats struct {
+	learnChecked, learnEnabled             bool
+	learnDNS                               map[string]serviceDNSName
 	last                                   time.Time
 	udp, tcp, refused, servfail, truncated uint64
 	answers                                []dnsSentAnswer // newest first, one full A response per tracked name
@@ -33,6 +35,12 @@ func (e *dnsEngine) sentDNS(kind, ip string, tcp bool, reply []byte) {
 	if err != nil {
 		return
 	}
+	var shared []string
+	defer func() {
+		if len(shared) > 0 {
+			learnedServices.revokeShared(ip, shared)
+		}
+	}()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.now()
@@ -78,12 +86,27 @@ func (e *dnsEngine) sentDNS(kind, ip string, tcp bool, reply []byte) {
 	q := msg.Questions[0]
 	name := dnsName(q.Name.String())
 	applications := len(e.applicationNames) != 0 || e.autoApplications
-	if q.Type != dnsmessage.TypeA || !(applications || e.watchedLocked(name)) {
+	if q.Type != dnsmessage.TypeA {
+		return
+	}
+	if e.learnServices && !peer.learnChecked {
+		peer.learnEnabled = len(learningRules(e.serviceModel, lanProfile(e.serviceModel, e.serviceZones, ip), ip)) > 0
+		peer.learnChecked = true
+	}
+	learn := e.learnServices && peer.learnEnabled && dpiRoutingEnabled()
+	watched := applications || e.watchedLocked(name)
+	if !learn && !watched {
 		return
 	}
 	ips, _ := dnsAddresses(msg, now)
 	if msg.RCode != dnsmessage.RCodeSuccess {
 		ips = nil
+	}
+	if learn {
+		shared = peer.observeServiceDNS(name, ips, now)
+		if !watched {
+			return
+		}
 	}
 	answers := []dnsSentAnswer{{name, now, ips}}
 	appName := e.applicationNameLocked(name)

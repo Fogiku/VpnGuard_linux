@@ -117,3 +117,11 @@ export function removeRouteProfile(rt, id) {
     if (row.profile === id) row.profile = target;
   }
 }
+
+// A promotion only edits the open draft. An observed hostname must never
+// implicitly authorize all of its subdomains.
+export function promoteObservation(text, value, field) {
+  const values = new Set(text.toLowerCase().split(/[\s,]+/).filter(Boolean));
+  if (value) values.add((field === 'domains' ? 'full:' : '') + value.toLowerCase());
+  return [...values].join('\n');
+}

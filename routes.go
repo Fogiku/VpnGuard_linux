@@ -720,6 +720,15 @@ func (table *routeTable) compileSources(plan *compiledRoutes, clients []WgClient
 			}
 			return
 		}
+		emitDPI := func(conditions []dpiRouteMatch) {
+			for _, condition := range conditions {
+				matchedMark := mk
+				if condition.protocol == "udp" {
+					matchedMark = markRule(decisions.mark(r.Exit, true))
+				}
+				lines = append(lines, fmt.Sprintf("    %s ct state new %s %s", src, condition.expression, matchedMark))
+			}
+		}
 		if label, dpi, err := dpiRuleLabel(r); dpi {
 			if err != nil || !dpiEnabled {
 				return
@@ -729,14 +738,17 @@ func (table *routeTable) compileSources(plan *compiledRoutes, clients []WgClient
 				conditions = dpiMatches(label, dpiOwners, table.controller.now)
 				dpiConditions[label] = conditions
 			}
-			for _, condition := range conditions {
-				matchedMark := mk
-				if condition.protocol == "udp" {
-					matchedMark = markRule(decisions.mark(r.Exit, true))
-				}
-				lines = append(lines, fmt.Sprintf("    %s ct state new %s %s", src, condition.expression, matchedMark))
-			}
+			emitDPI(conditions)
 			return
+		}
+		if id, ok := serviceID(r); ok && dpiEnabled && table.model.Services[id].LearnDPI != "" {
+			cacheKey := "service:" + id
+			conditions, exists := dpiConditions[cacheKey]
+			if !exists {
+				conditions = learnedServices.matches(id, table.model, table.zones, dpiOwners, table.controller.now)
+				dpiConditions[cacheKey] = conditions
+			}
+			emitDPI(conditions)
 		}
 		text, match := resolveRuleMatch(table.model, r, src, services, matches)
 		if len(match.missing) > 0 {

@@ -109,6 +109,9 @@ func previewRouteRules(model Routes) []previewRule {
 			kind, condition := "manual", matchText(r)
 			if id, ok := serviceID(r); ok {
 				kind, condition = "service", model.Services[id].Name
+				if label := model.Services[id].LearnDPI; label != "" {
+					condition += " · автодополнение nDPI · " + label
+				}
 			} else if r.Last {
 				kind, condition = "default", ""
 			} else if r.Preset != "" {

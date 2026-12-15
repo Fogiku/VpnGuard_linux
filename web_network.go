@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 type apiRegistrar func(string, bool, func(map[string]json.RawMessage) (any, error))
@@ -11,6 +12,34 @@ type apiProtocol func(map[string]json.RawMessage) error
 
 // The common HTTP registrar owns authentication and request limits.
 func registerNetworkAPI(api apiRegistrar, str apiText, routeProtocol apiProtocol) {
+	api("routes/service-learning", false, func(body map[string]json.RawMessage) (any, error) {
+		id := str(body, "_service")
+		rtMu.Lock()
+		s, ok := rt.Services[id]
+		rtMu.Unlock()
+		if !ok {
+			return nil, errors.New("приложение не сохранено")
+		}
+		return learnedServices.report(id, s, time.Now()), nil
+	})
+	api("routes/service-forget", true, func(body map[string]json.RawMessage) (any, error) {
+		if err := routeProtocol(body); err != nil {
+			return nil, err
+		}
+		id := str(body, "service")
+		rtMu.Lock()
+		_, ok := rt.Services[id]
+		rtMu.Unlock()
+		if !ok {
+			return nil, errors.New("приложение не сохранено")
+		}
+		err := learnedServices.forget(id)
+		applySoonWithHistory("очищены наблюдения приложения nDPI", false)
+		if err != nil {
+			return nil, errors.New("не удалось очистить файл наблюдений nDPI")
+		}
+		return "Наблюдения удалены", nil
+	})
 	api("routes/service-dns", false, func(body map[string]json.RawMessage) (any, error) {
 		id := str(body, "_service")
 		rtMu.Lock()

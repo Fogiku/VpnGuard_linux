@@ -63,7 +63,7 @@ func (m *flowModule) Color() string         { return "#49b8e8" }
 func (m *flowModule) Aux() bool             { return true }
 func (m *flowModule) Period() time.Duration { return 15 * time.Second }
 func (m *flowModule) Fields() []Field {
-	return []Field{{Key: "flows.catalog", Title: "Свой справочник приложений", Type: "textarea", Value: cfg("flows.catalog", ""), Help: "Одна запись на строку: Название | domain:example.org (включая поддомены) или Название | full:host.example.org (точное имя). Свои правила имеют приоритет над встроенным DNS-справочником."}, {Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: fmt.Sprintf("Чтение conntrack IPv4 раз в 15 секунд, до %d потоков TCP/UDP. Адреса хранятся только в памяти. Распознавание nDPI включается отдельно.", maxFlowRows)}, {Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: fmt.Sprintf("Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до %d поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям.", maxFlowRows)}, {Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP для внешних соединений клиентов LAN и активного входящего туннеля независимо от выбранного выхода. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."}}
+	return []Field{{Key: "flows.catalog", Title: "Свой справочник приложений", Type: "textarea", Value: cfg("flows.catalog", ""), Help: "Одна запись на строку: Название | domain:example.org (включая поддомены) или Название | full:host.example.org (точное имя). Свои правила имеют приоритет над встроенным DNS-справочником."}, {Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: fmt.Sprintf("Чтение conntrack IPv4 раз в 15 секунд, до %d потоков TCP/UDP. Снимки хранятся в памяти. Наблюдения для приложений с включённым обучением сохраняются на диске до семи дней. Распознавание nDPI включается отдельно.", maxFlowRows)}, {Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: fmt.Sprintf("Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до %d поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям.", maxFlowRows)}, {Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP для внешних соединений клиентов LAN и активного входящего туннеля независимо от выбранного выхода. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."}}
 }
 func (m *flowModule) Set(k, v string) error {
 	if k == "flows.catalog" {
@@ -227,9 +227,15 @@ func (m *flowModule) Tick() {
 		}
 	}
 	// Binding a live nDPI observation requires the event reader to drain past the snapshot.
-	dpiRoutesConfigured := configuredDPIRules()
+	rtMu.Lock()
+	learning := hasServiceLearning(rt)
+	dpiRoutesConfigured := configuredDPIRules(rt) || learning
+	rtMu.Unlock()
 	if len(bindings) > 0 && (dpiRoutesConfigured && dpiRoutingEnabled() || stableProfile && len(m.unanswered) > 0) {
 		m.events.waitBoundary(workers.Context(), at, "")
+	}
+	if !learning {
+		learnedServices.idle(time.Now())
 	}
 	if dpiRoutesConfigured {
 		m.publishDPIRouteHints()
@@ -328,6 +334,10 @@ func (m *flowModule) renderPage(offset, limit int, client string) []Table {
 	} else {
 		offset = 0
 	}
+	var guesses map[dpiRouteKey]string
+	if !m.truncated {
+		guesses = learnedServices.flowGuesses(m.rows, indices[offset:end], m.at, time.Now())
+	}
 	rows := make([][]string, 0, end-offset)
 	for _, i := range indices[offset:end] {
 		r := m.rows[i]
@@ -350,6 +360,11 @@ func (m *flowModule) renderPage(offset, limit int, client string) []Table {
 			signal = "Нет ответа в двух снимках"
 		}
 		service, basis := flowApplication(app, hints[r.Destination])
+		if service == "Unknown" {
+			if guess := guesses[dpiRouteKey{r.Source, r.Destination, r.Protocol, r.DestinationPort}]; guess != "" {
+				service, basis = guess, "Предположительно · история nDPI и точное имя из DNS клиента"
+			}
+		}
 		if r.GatewayProcess != "" {
 			service = r.GatewayProcess
 			basis = "Шлюз · исходящий сокет"
@@ -372,7 +387,7 @@ func (m *flowModule) renderPage(offset, limit int, client string) []Table {
 		}
 		rows = append(rows, []string{strconv.Itoa(i), r.Protocol, fmt.Sprintf("%s:%d", r.Source, r.SourcePort), fmt.Sprintf("%s:%d", r.Destination, r.DestinationPort), fmt.Sprintf("0x%08x", r.Mark), app, id, strconv.Itoa(int(r.Zone)), observedAt, flowPinLabel(r.Mark, resources), signal, service, basis, source})
 	}
-	note := "DNS-подсказка использует активные записи кэша шлюза. Общий IP может обслуживать разные сервисы. nDPI 4.2 не сообщает вероятность в процентах. Метка nDPI относится к последней выборке и подтверждённому поколению conntrack. Unknown означает, что nDPI обработал поток и вернул Unknown. Для привязки включите наблюдение жизненного цикла и сбор nDPI. Для новых соединений подтверждённая метка учитывается в правилах nDPI при включённом закреплении потоков."
+	note := "DNS-подсказка использует активные записи кэша шлюза. Общий IP может обслуживать разные сервисы. Оценка по истории требует совпадения имени из DNS клиента, транспорта и порта. Она не меняет маршрут. nDPI 4.2 не сообщает вероятность в процентах. Метка nDPI относится к последней выборке и подтверждённому поколению conntrack. Unknown означает, что nDPI обработал поток и вернул Unknown. Для привязки включите наблюдение жизненного цикла и сбор nDPI. Для новых соединений подтверждённая метка учитывается в правилах nDPI при включённом закреплении потоков."
 	if !m.at.IsZero() {
 		note += fmt.Sprintf(" Снимок %s. Потоков TCP/UDP в снимке %d из %d возможных.", m.at.Format(time.RFC3339), len(m.rows), maxFlowRows)
 		if m.truncated {
