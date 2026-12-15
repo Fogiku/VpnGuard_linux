@@ -50,7 +50,8 @@ func main() {
 	screen := flag.Bool("reserve-network-screen", false, "предварительная проверка сети в изолированном окружении")
 	flag.Parse()
 	if *screen {
-		if runtime.GOOS != "linux" || json.NewEncoder(os.Stdout).Encode(probeStrategy()) != nil {
+		var plan screenPlan
+		if runtime.GOOS != "linux" || json.NewDecoder(os.Stdin).Decode(&plan) != nil || json.NewEncoder(os.Stdout).Encode(probeStrategy(plan)) != nil {
 			os.Exit(2)
 		}
 		return

@@ -3,11 +3,36 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from reserve_pool_probe import endurance_probe, qualify, qualify_application, qualify_matrix, sample_ok
+from reserve_pool_probe import network_check, endurance_probe, qualify, qualify_application, qualify_matrix, sample_ok
 
 
 
 class ApplicationQualificationTests(unittest.TestCase):
+    def test_combined_site_and_network_results(self):
+        calls = []
+
+        def client(cmd, data, timeout):
+            calls.append((cmd, data))
+            return SimpleNamespace(returncode=0, stdout=json.dumps({
+                'Measured': True, 'Passed': False, 'Screen': {'Plan': int(data), 'Replies': 5},
+                'Detail': 'loss'}))
+
+        proc = SimpleNamespace(pid=123, poll=lambda: None)
+        sites = dict(Passed=True, Measured=True, Outcomes=[True], Rows=[['example']])
+        job = {'exe': 'gateway', 'networkPlan': '2'}
+        before = (0, 0, 12)
+        with patch('reserve_pool_probe.queue', return_value=before):
+            combined = network_check(job, client, proc, before, sites)
+            self.assertTrue(combined['Passed'])
+            self.assertEqual(combined['Outcomes'], [True])
+            self.assertEqual(combined['Screen']['Replies'], 5)
+            self.assertEqual(calls, [(['gateway', '--reserve-network-screen'], '2')])
+            with self.assertRaises(ValueError):
+                network_check(dict(job, networkPlan='1'), client, proc, before)
+        with patch('reserve_pool_probe.queue', return_value=(1, 0, 13)):
+            with self.assertRaises(ValueError):
+                network_check(job, client, proc, before)
+
     def test_network_screen_is_single_independent_job(self):
         seen = []
 

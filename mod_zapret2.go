@@ -62,6 +62,7 @@ type zapret2 struct {
 	poolSearchMetrics     string
 	poolSetupBusy         bool
 	poolSetupStatus       string
+	screenWaiting         bool
 	poolBusy              bool
 	poolAdaptive          bool
 	poolStatus            string
@@ -383,15 +384,18 @@ func (m *zapret2) requestComparison() (string, error) {
 	if !cfgBool("zapret.enabled", true) || cfg("zapret.strategy", "") != "" {
 		return "", errors.New("для подбора включите zapret2 и выберите режим «авто»")
 	}
-	if m.compareBusy || m.poolBusy {
-		return "", errors.New("испытание уже выполняется")
+	if m.compareBusy {
+		return "Сравнение уже выполняется · " + m.compareStatus, nil
 	}
 	m.load()
-	request := time.Now().UTC().Format(time.RFC3339Nano)
+	request := "manual/" + time.Now().UTC().Format(time.RFC3339Nano)
 	if err := setCfg("zapret.compareRequest", request); err != nil {
 		return "", err
 	}
 	m.compareNext, m.retryAt = time.Time{}, time.Time{}
+	if m.poolBusy || m.poolSetupBusy || m.screenWaiting {
+		return "Подбор добавлен в очередь после текущего испытания", nil
+	}
 	m.startComparison(request, nil)
 	if !m.compareBusy && (m.compareStatus == discordMissing || m.compareStatus == discordNoReserve) {
 		return m.compareStatus, nil
@@ -443,11 +447,11 @@ func (m *zapret2) Tick() {
 		}
 	}
 	if i < 0 {
-		if mode == "observe" || cfg("zapret.strategy", "") != "" {
+		if (mode == "observe" && !(strategyEnabled() && strings.HasPrefix(cfg("zapret.compareRequest", ""), "manual/"))) || cfg("zapret.strategy", "") != "" {
 			m.setSt(1, false, "Требуется выбор стратегии", "Выберите стратегию или запустите подбор вручную")
 			return
 		}
-		if time.Now().Before(m.compareNext) {
+		if m.poolBusy || m.screenWaiting || m.poolSetupBusy || time.Now().Before(m.compareNext) {
 			return
 		}
 		request := cfg("zapret.compareRequest", "")
@@ -525,7 +529,7 @@ func (m *zapret2) Tick() {
 		m.recordHealth(check, m.recoveryWait(mode))
 		return
 	}
-	if m.poolBusy || cfg("zapret.compareRequest", "") != "" || time.Now().Before(m.compareNext) {
+	if m.poolBusy || m.screenWaiting || m.poolSetupBusy || cfg("zapret.compareRequest", "") != "" || time.Now().Before(m.compareNext) {
 		m.recordHealth(check, "Ожидание следующего изолированного сравнения")
 		return
 	}
@@ -795,7 +799,7 @@ func (m *zapret2) Actions() []Action {
 			{Key: "mode", Title: "Что проверить", Type: "select", Value: "http",
 				Options: []Opt{{"http", "Запуск и локальный HTTP-обмен"}, {"startup", "Только запуск"}}},
 		}},
-		{ID: "pick", Title: "Подобрать стратегию", Confirm: "В режиме авто действующая стратегия сохранится до подтверждения победителя в испытательной сети. Начать?"},
+		{ID: "pick", Title: "Подобрать стратегию", Confirm: "В режиме авто проверим сайты и выбранные сетевые этапы. При отсутствии первого профиля с допуском запустится общая проверка без переключения. Начать?"},
 		{ID: "check", Title: "Проверить сайты сейчас"},
 		{ID: "add", Title: "Добавить стратегию", Args: []Field{{Key: "name", Title: "Название", Type: "text"}, {Key: "args", Title: "Параметры nfqws2", Type: "textarea"}}},
 		{ID: "restart", Title: "Перезапустить nfqws2"}}

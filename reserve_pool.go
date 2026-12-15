@@ -41,6 +41,9 @@ type reserveProof struct {
 func (m *zapret2) poolKey(args string) string {
 	data, _ := json.Marshal([]any{args, m.targets(), cfg("zapret.reserveVideo", "jNQXAC9IVRw"), cfg("net.wan", ""), cfg("zapret.reserveDNS", "")})
 	if args != "" {
+		if plan := scheduledNetwork(); plan != 0 {
+			data = append(data, byte(plan))
+		}
 		if _, assembled := readRecipe(args); assembled {
 			return draftHash("assembled:" + m.armFile() + string(data))
 		}
@@ -107,7 +110,7 @@ func eligiblePoolArgs(args string) bool {
 }
 
 func (m *zapret2) maintainPool(current int) {
-	if Sim || !strategyEnabled() || !optimizerAllowsAutomatic() || !cfgBool("zapret.reservePool", false) || current < 0 || m.poolBusy || m.poolSetupBusy || m.stopping.Load() || m.compareBusy || !cfgBool("zapret.enabled", true) {
+	if Sim || !strategyEnabled() || !optimizerAllowsAutomatic() || !cfgBool("zapret.reservePool", false) || current < 0 || m.screenWaiting || cfg("zapret.compareRequest", "") != "" || m.poolBusy || m.poolSetupBusy || m.stopping.Load() || m.compareBusy || !cfgBool("zapret.enabled", true) {
 		return
 	}
 	now := time.Now()
@@ -177,6 +180,7 @@ func (m *zapret2) maintainPool(current int) {
 	key := m.poolKey(candidate.Args)
 	video := cfg("zapret.reserveVideo", "jNQXAC9IVRw")
 	targets := m.targets()
+	plan, network := scheduledNetwork(), m.mediaNetwork()
 	m.poolBusy = true
 	m.poolStatus = "Проверяется " + candidate.Name
 	m.setProgress("reserve", "Испытание резерва · "+candidate.Name, 0, 0)
@@ -186,9 +190,9 @@ func (m *zapret2) maintainPool(current int) {
 		if candidate.failureWindow() == time.Hour {
 			event = beginAI("", candidate.Name, "Испытание резерва")
 		}
-		trial := isolatedProbe(candidate.Args, targets, video, false, activeArgs)
+		trial := candidateProbe(workers.Context(), candidate.Args, targets, video, activeArgs, plan)
 
-		job := reserveTrialJob{candidate: candidate, activeName: activeName, armFile: armFile, key: key, draftID: draftID, stored: stored, state: state}
+		job := reserveTrialJob{plan: plan, network: network, candidate: candidate, activeName: activeName, armFile: armFile, key: key, draftID: draftID, stored: stored, state: state}
 		m.completeReserveTrial(job, trial, event)
 	})
 }
@@ -252,6 +256,8 @@ func (m *zapret2) requestPoolAdvice(now time.Time, model string, queue []searchC
 }
 
 type reserveTrialJob struct {
+	plan                              screenPlan
+	network                           string
 	candidate                         zStrategy
 	activeName, armFile, key, draftID string
 	stored                            bool
@@ -264,6 +270,16 @@ func (m *zapret2) completeReserveTrial(job reserveTrialJob, trial isolatedResult
 	m.tk.Lock()
 	defer m.tk.Unlock()
 	m.poolBusy = false
+	if job.plan != 0 && passed && measured {
+		if job.network != m.mediaNetwork() || job.plan != scheduledNetwork() || trial.Screen == nil || trial.Screen.Plan != job.plan || trial.Screen.Windows != job.plan.windows() {
+			passed, measured = false, false
+			status = "Сетевое измерение не подтверждено · " + status
+		} else if !trial.Screen.good() {
+			// A shared control service failure cannot be attributed to this profile.
+			passed, measured = false, false
+			status = "Сетевой этап не пройден · " + trial.Screen.description()
+		}
+	}
 	m.poolStatus = status
 	m.poolLastTrial = time.Now().UTC().Format("15:04:05 UTC") + " · " + candidate.Name + " · " + status
 	if draftID != "" {
@@ -278,6 +294,18 @@ func (m *zapret2) completeReserveTrial(job reserveTrialJob, trial isolatedResult
 	}
 	if m.stopping.Load() || workers.Context().Err() != nil || !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) || m.running != "" && m.running != activeName {
 		return
+	}
+	if job.plan != 0 && job.network == m.mediaNetwork() && job.plan == scheduledNetwork() && trial.Passed && trial.Measured && !measured {
+		if i := m.index(candidate.Name); i >= 0 && m.strat[i].Args == candidate.Args {
+			next := slices.Clone(m.strat)
+			next[i].Screen = newScreenReport(next[i], job.network, job.plan, trial, nil)
+			next[i].Proof = nil
+			if err := saveJSON("zapret2.json", next); err == nil {
+				m.strat = next
+			} else {
+				m.poolStatus = "Ошибка сохранения проверки"
+			}
+		}
 	}
 	state.record(reserveFamily(candidate.Args), passed, measured, time.Now(), trial.RetryEndurance)
 	m.poolSearchMetrics = state.summary()
@@ -330,6 +358,9 @@ func (m *zapret2) completeReserveTrial(job reserveTrialJob, trial isolatedResult
 		next = append(next, candidate)
 		i = len(next) - 1
 	}
+	if job.plan != 0 && trial.Screen != nil {
+		next[i].Screen = newScreenReport(next[i], job.network, job.plan, trial, nil)
+	}
 	next[i].Proof = &reserveProof{Key: key, Checked: time.Now().UTC(), Passed: passed}
 	next[i].Last = status
 	if passed && !next[i].mediaAllowed(m.mediaNetwork(), time.Now()) {
@@ -362,24 +393,28 @@ type isolatedResult struct {
 	ElapsedMS                       int64
 }
 
-func isolatedProbe(args string, targets []string, video string, compare bool, baseline ...string) isolatedResult {
-	base := ""
-	if len(baseline) == 1 {
-		base = baseline[0]
-	}
-	return isolatedJob(args, targets, video, compare, base, "", false, "")
+// Reserve qualification has a live baseline and includes browser playback.
+// Standalone checks and comparisons use the same site worker without playback.
+func candidateProbe(ctx context.Context, args string, targets []string, video, baseline string, plan screenPlan) isolatedResult {
+	return isolatedWithPlan(ctx, args, targets, video, baseline == "", baseline, "", "", false, plan)
 }
+
 func isolatedJob(args string, targets []string, video string, compare bool, base, component string, reverse bool, activeArgs string) isolatedResult {
 	return isolatedJobContext(workers.Context(), args, targets, video, compare, base, component, reverse, activeArgs)
 }
 
 func isolatedJobContext(ctx context.Context, args string, targets []string, video string, compare bool, base, component string, reverse bool, activeArgs string) isolatedResult {
+	return isolatedWithPlan(ctx, args, targets, video, compare, base, component, activeArgs, reverse, 0)
+}
+
+func isolatedWithPlan(ctx context.Context, args string, targets []string, video string, compare bool, base, component, activeArgs string, reverse bool, plan screenPlan) isolatedResult {
 	parent, err := os.Readlink("/proc/self/ns/net")
 	exe, exeErr := os.Executable()
 	if err != nil || exeErr != nil {
 		return isolatedResult{Detail: "Не удалось определить окружение агента"}
 	}
 	job := map[string]any{"args": strings.Fields(args), "targets": targets, "video": video, "browserProbe": reservePlaybackProbe, "nativeProbe": reserveNativePlayback, "exe": exe, "parent": parent, "compare": compare}
+	plan.bind(job)
 	if !compare {
 		if dir, err := os.MkdirTemp("/run", "vpnguard-probe-"); err == nil {
 			defer os.RemoveAll(dir)
@@ -518,7 +553,7 @@ func (m *zapret2) installReserveBrowser() (string, error) {
 	if Sim {
 		return "Установка доступна на Linux-шлюзе", nil
 	}
-	if m.poolSetupBusy || m.poolBusy {
+	if m.poolSetupBusy || m.poolBusy || m.screenWaiting || m.compareBusy {
 		return "", fmt.Errorf("дождитесь окончания текущей операции с резервами")
 	}
 	m.poolSetupBusy = true

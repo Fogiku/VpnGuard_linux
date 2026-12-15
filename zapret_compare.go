@@ -11,6 +11,8 @@ import (
 // All selection paths share one comparison. No worker may mutate the live
 // service during scoring. Index zero is always the incumbent (empty on boot).
 type strategyComparison struct {
+	plan                                          screenPlan
+	mediaNet                                      string
 	profiles                                      []zStrategy
 	targets                                       []string
 	video, request, key, mode, installed, network string
@@ -20,7 +22,7 @@ type strategyComparison struct {
 }
 
 func (m *zapret2) startComparison(request string, failure *siteCheck) {
-	if !strategyEnabled() || m.compareBusy || m.poolBusy || m.stopping.Load() || time.Now().Before(m.compareNext) {
+	if !strategyEnabled() || m.compareBusy || m.screenWaiting || m.poolSetupBusy || m.poolBusy || m.stopping.Load() || time.Now().Before(m.compareNext) {
 		return
 	}
 	running := active(zUnit)
@@ -52,6 +54,8 @@ func (m *zapret2) startComparison(request string, failure *siteCheck) {
 		request: request, key: m.poolKey(""), mode: cfg("zapret.recoveryMode", "any"), installed: m.installedArgs,
 		network: cfg("zapret.componentNetwork", ""), pool: cfgBool("zapret.reservePool", false),
 	}
+	c.plan = comparisonPlan(request)
+	c.mediaNet = m.mediaNetwork()
 	if current >= 0 {
 		c.profiles[0] = m.strat[current]
 		if failure != nil {
@@ -84,6 +88,14 @@ func (m *zapret2) startComparison(request string, failure *siteCheck) {
 		if request != "" {
 			if err := setCfg("zapret.compareRequest", ""); err != nil {
 				m.compareStatus = err.Error()
+			} else if !Sim && current < 0 && strings.HasPrefix(request, "manual/") {
+				lab := mod("strategies").(*strategyLab)
+				msg, err := lab.enqueueLocked(m, "", false)
+				if err != nil {
+					m.compareStatus = err.Error()
+				} else {
+					m.compareStatus = msg + " · допуск требует проверки голоса и стрима"
+				}
 			}
 		}
 		if current < 0 {
@@ -114,6 +126,9 @@ func (m *zapret2) startComparison(request string, failure *siteCheck) {
 
 // Caller holds tk. Recheck all inputs after every long-running isolated trial.
 func (c *strategyComparison) valid(m *zapret2) bool {
+	if c.plan != comparisonPlan(c.request) || c.plan != 0 && c.mediaNet != m.mediaNetwork() {
+		return false
+	}
 	if !strategyEnabled() || m.stopping.Load() || workers.Context().Err() != nil || !cfgBool("zapret.enabled", true) ||
 		cfg("zapret.strategy", "") != "" || cfg("zapret.compareRequest", "") != c.request ||
 		cfg("zapret.recoveryMode", "any") != c.mode || c.pool != cfgBool("zapret.reservePool", false) ||
@@ -179,9 +194,13 @@ func (c *strategyComparison) run(m *zapret2) {
 			}
 		} else {
 			r := isolatedResult{Detail: "Профиль не поддерживается изолированной проверкой"}
+			plan := c.plan
+			if idx == 0 || plan != 0 && m.strat[m.index(p.Name)].recentNetwork(c.mediaNet, plan, time.Now()) {
+				plan = 0
+			}
 			if eligiblePoolArgs(p.Args) {
 				m.tk.Unlock()
-				r = isolatedProbe(p.Args, c.targets, c.video, true)
+				r = candidateProbe(workers.Context(), p.Args, c.targets, c.video, "", plan)
 				m.tk.Lock()
 			}
 			if !c.valid(m) {
@@ -225,6 +244,9 @@ func (c *strategyComparison) run(m *zapret2) {
 				}
 				continue
 			}
+			if plan != 0 {
+				m.strat[i].Screen = newScreenReport(m.strat[i], c.mediaNet, plan|screenSites, r, c.targets)
+			}
 			m.storeReport(i, r.Rows, check)
 			m.strat[i].Last = check.summary()
 			if m.strat[i].failureExpired(m.poolKey(p.Args), check.passed == check.total, time.Now()) {
@@ -237,6 +259,14 @@ func (c *strategyComparison) run(m *zapret2) {
 				m.comparisonError(err.Error(), boot)
 				return
 			}
+		}
+		if idx > 0 && c.plan != 0 && !m.strat[m.index(p.Name)].recentNetwork(c.mediaNet, c.plan, time.Now()) {
+			scores[idx] = 0
+			skipped++
+			if c.recovery != nil {
+				c.recovery.Attempts = append(c.recovery.Attempts, reserveAttempt{draftHash(p.Args), "Сетевые этапы не подтверждены"})
+			}
+			continue
 		}
 		if idx == 0 {
 			c.base = check
@@ -351,6 +381,9 @@ func (c *strategyComparison) commit(m *zapret2, i int) error {
 	defer release()
 	if !c.valid(m) {
 		return errors.New("условия применения изменились")
+	}
+	if i >= 0 && i < len(m.strat) && c.plan != 0 && !m.strat[i].recentNetwork(c.mediaNet, c.plan, time.Now()) {
+		return errors.New("повторите сетевую проверку кандидата")
 	}
 	if i < 0 || i >= len(m.strat) || !m.strat[i].mediaAllowed(m.mediaNetwork(), time.Now()) {
 		return errors.New(discordMissing)

@@ -14,7 +14,7 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 		return RecoveryApplicationSearchResult{}, errors.New("zapret2 недоступен или занят")
 	}
 	current := m.index(m.running)
-	if !strategyEnabled() || current < 0 || m.poolBusy || m.poolSetupBusy || m.compareBusy || m.stopping.Load() || m.nfqDiagnosticPressure(time.Now()) {
+	if !strategyEnabled() || current < 0 || m.screenWaiting || m.poolBusy || m.poolSetupBusy || m.compareBusy || m.stopping.Load() || m.nfqDiagnosticPressure(time.Now()) {
 		m.tk.Unlock()
 		return RecoveryApplicationSearchResult{}, errors.New("испытательный ресурс zapret2 занят")
 	}

@@ -480,7 +480,24 @@ def replay(binary, executable):
 
                     visit("Поиск стратегий")
                     expect(content.get_by_text("Допуск Discord · две проверки", exact=True)).to_be_visible()
-                    content.get_by_role("button", name="Проверить кандидатов без входа в Discord").click()
+                    video = content.get_by_label("HTTP/3 · видеонагрузка", exact=True)
+                    video.select_option("false")
+                    expect(content.get_by_text("замер 30 с", exact=False).first).to_be_visible()
+                    for field in ("lab-3", "lab-2", "lab-1"):
+                        with page.expect_response("**/api/set"):
+                            content.locator("#"+field).select_option("false")
+                        expect(content.locator("#"+field)).to_have_value("false")
+                    sites = content.get_by_label("Сайты из настроек zapret2", exact=True)
+                    with page.expect_response("**/api/set"):
+                        sites.select_option("false")
+                    expect(sites).to_have_value("true")
+                    for field in ("lab-1", "lab-2", "lab-3"):
+                        with page.expect_response("**/api/set"):
+                            content.locator("#"+field).select_option("true")
+                        expect(content.locator("#"+field)).to_have_value("true")
+                    video.select_option("true")
+                    expect(content.get_by_text("замер 60 с", exact=False).first).to_be_visible()
+                    content.get_by_role("button", name="Общая проверка кандидатов").click()
                     expect(page.locator("#mbody").get_by_label("Кандидат", exact=True)).to_be_visible()
                     page.keyboard.press("Escape")
                     expect(content.get_by_text("Сбросить проверки Discord", exact=True).first).to_be_visible()

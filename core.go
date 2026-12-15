@@ -14,7 +14,7 @@ import (
 	"vpnguard/internal/storage"
 )
 
-const Version = "1.9.163"
+const Version = "1.9.164"
 
 var (
 	DataDir       string

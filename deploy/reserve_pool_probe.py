@@ -118,6 +118,25 @@ def endurance_probe(job, python, client, proc, initial):
     return dict(result(discord, True, detail), Focus='' if discord else 'discord')
 
 
+def network_check(job, client, proc, previous, score=None):
+    """Reuse the candidate namespace. Site measurements retain their own outcome."""
+    plan = int(job['networkPlan'])
+    if not 1 <= plan <= 15:
+        raise ValueError('Не выбраны сетевые тесты')
+    progress(job, 'Проверка выбранных сетевых этапов')
+    run = client([job['exe'], '--reserve-network-screen'], str(plan), 95)
+    final = queue(proc.pid)
+    # STUN alone uses UDP 3478, outside the queue for web traffic.
+    if (run.returncode or not final or final[:2] != previous[:2]
+            or (plan != 2 and final[2] == previous[2]) or proc.poll() is not None):
+        raise ValueError('Не подтверждена работа испытательной очереди')
+    network = json.loads(run.stdout)
+    if score is None:
+        return network
+    return dict(score, Screen=network.get('Screen'), Detail=' · '.join(
+        text for text in (score.get('Detail'), network.get('Detail')) if text))
+
+
 def verify(job):
     if os.getpid() != 1 or os.readlink('/proc/self/ns/net') == job['parent']:
         raise ValueError('требуется отдельная сеть и PID namespace')
@@ -128,7 +147,7 @@ def verify(job):
     endpoints = matrix or ([app] if app else [])
     if len(endpoints) > 32:
         raise ValueError('слишком много прикладных целей')
-    for host in (() if endpoints or job.get('networkScreen') else ('www.youtube.com', 'gateway.discord.gg', 'example.com')):
+    for host in (() if endpoints or job.get('networkScreen') or job.get('compare') else ('www.youtube.com', 'gateway.discord.gg', 'example.com')):
         try:
             socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
         except socket.gaierror:
@@ -198,12 +217,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
                     if job.get('networkScreen'):
-                        screen = client([job['exe'], '--reserve-network-screen'], '', 95)
-                        final = queue(proc.pid)
-                        if (screen.returncode or not final or final[:2] != initial[:2]
-                                or final[2] == initial[2] or proc.poll() is not None):
-                            raise ValueError('Не подтверждена работа испытательной очереди')
-                        return json.loads(screen.stdout)
+                        return network_check(job, client, proc, initial)
                     if endpoints:
                         def sample(target):
                             before = queue(proc.pid) if proc else None
@@ -303,6 +317,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                             or before_browser[2] == initial[2]):
                         raise ValueError('Нет подтверждённых результатов проверки целей в испытательной сети')
                     score = json.loads(sites.stdout)
+                    if job.get('compare') and job.get('networkPlan') and not job.get('phase'):
+                        return network_check(job, client, proc, before_browser, score)
                     if job.get('compare') or not score['Passed']:
                         return score
                     progress(job, 'Короткие пробы · HTTPS, Discord и воспроизведение YouTube', 1, 3)
@@ -326,7 +342,13 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                       and bool(s.get('media_network', {}).get('peers')) for s in samples)))
                     if ok:
                         progress(job, 'Длительная проба · 90 секунд просмотра видео, CDN и Discord', 2, 3)
-                        return endurance_probe(job, python, client, proc, final)
+                        outcome = endurance_probe(job, python, client, proc, final)
+                        if outcome['Passed'] and job.get('networkPlan') and not job.get('phase'):
+                            before = queue(proc.pid)
+                            if not before or before[:2] != initial[:2]:
+                                raise ValueError('Испытательная очередь изменилась')
+                            return network_check(job, client, proc, before, outcome)
+                        return outcome
                     required = 5
                     video_ok = all(s.get('playback') == 'playing' and s.get('continuous_seconds', 0) >= required
                                    and s.get('media_network', {}).get('peers') for s in samples)

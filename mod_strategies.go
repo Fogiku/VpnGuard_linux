@@ -35,12 +35,15 @@ func (l *strategyLab) lifecycleControls() []lifecycleControl {
 }
 
 func (l *strategyLab) Set(key, value string) error {
-	if key != strategyModuleKey || value != "true" && value != "false" {
+	if value != "true" && value != "false" {
 		return errNoField
 	}
 	z := mod("zapret").(*zapret2)
 	z.tk.Lock()
 	defer z.tk.Unlock()
+	if key != strategyModuleKey {
+		return l.setScreenField(z, key, value)
+	}
 	if (value == "true") == strategyEnabled() {
 		return nil
 	}
@@ -85,10 +88,12 @@ func (l *strategyLab) Tick() {
 }
 
 type strategyScreen struct {
-	Revision string
-	At       time.Time
-	Sample   *strategySample
-	Detail   string
+	Plan              screenPlan
+	SiteOK, SiteTotal int
+	Revision          string
+	At                time.Time
+	Sample            *strategySample
+	Detail            string
 }
 
 func (p zStrategy) screenResult(network string, now time.Time) *strategyScreen {
@@ -124,9 +129,9 @@ func (l *strategyLab) Actions() []Action {
 	for _, p := range screenCandidates(z.strat, "") {
 		options = append(options, Opt{p.Name, p.Name})
 	}
-	return []Action{{ID: "screen", Title: "Проверить кандидатов без входа в Discord",
-		Confirm: "По одной минуте на профиль и около 4 МБ данных Cloudflare плюс служебный трафик. Рабочий маршрут не изменится.",
-		Args:    []Field{{Key: "candidate", Title: "Кандидат", Type: "select", Options: options}}}}
+	return []Action{{ID: "screen", Title: "Общая проверка кандидатов",
+		Confirm: currentScreenPlan().estimate() + " Рабочий маршрут не изменится.",
+		Args:    []Field{{Key: "candidate", Title: "Кандидат", Type: "select", Options: options}, {Key: "force", Title: "Повторить успешные замеры за последние 10 минут", Type: "bool", Value: "false"}}}}
 }
 
 func (l *strategyLab) Do(id string, args map[string]string) (string, error) {
@@ -149,8 +154,20 @@ func (l *strategyLab) Do(id string, args map[string]string) (string, error) {
 	if !cfgBool("zapret.enabled", true) {
 		return "", errors.New("сначала включите zapret2")
 	}
+	return l.enqueueLocked(z, args["candidate"], args["force"] == "true")
+}
+
+// Admission and reservation are separate. A waiting request has priority
+// over new pool jobs but never owns or releases another worker's slot.
+func (l *strategyLab) enqueueLocked(z *zapret2, name string, force bool) (string, error) {
 	if Sim {
 		return "", errors.New("сетевая проверка доступна на шлюзе Linux")
+	}
+	if l.cancel != nil {
+		return "Уже запрошена общая проверка · " + l.Status().State, nil
+	}
+	if z.stopping.Load() {
+		return "", errors.New("агент останавливается")
 	}
 	if err := requireNoNetplanChange(); err != nil {
 		return "", err
@@ -159,84 +176,143 @@ func (l *strategyLab) Do(id string, args map[string]string) (string, error) {
 		return "", err
 	}
 	z.load()
-	profiles := screenCandidates(z.strat, args["candidate"])
+	plan := currentScreenPlan()
+	if plan == 0 {
+		return "", errors.New("выберите этапы общей проверки")
+	}
+	if plan&screenSites != 0 && len(z.targets()) == 0 {
+		return "", errors.New("укажите сайты в настройках zapret2")
+	}
+	profiles := screenCandidates(z.strat, name)
 	if len(profiles) == 0 {
 		return "", errors.New("нет совместимых кандидатов для изолированной проверки")
 	}
-	if l.cancel != nil || z.poolBusy || z.compareBusy || z.poolSetupBusy || z.stopping.Load() || !zapretTrialMu.TryLock() {
-		return "", errZapretTrialBusy
-	}
 	ctx, cancel := context.WithCancel(workers.Context())
 	l.cancel = cancel
-	z.poolBusy = true
+	z.screenWaiting = true
 	network := z.mediaNetwork()
-	l.setSt(0, false, "Подготовка испытательной сети", "")
-	if !workers.Go(func() { defer cancel(); l.screen(ctx, z, profiles, network, runStrategyScreen) }) {
+	l.setSt(0, false, "Запрос в очереди", "Профилей · "+fmt.Sprint(len(profiles)))
+	if !workers.Go(func() {
+		defer cancel()
+		if !l.awaitSlot(ctx, z, network, plan) {
+			return
+		}
+		l.screen(ctx, z, profiles, network, plan, force, runStrategyScreen)
+	}) {
 		cancel()
-		z.poolBusy = false
 		l.cancel = nil
-		zapretTrialMu.Unlock()
+		z.screenWaiting = false
 		l.setSt(1, false, "Проверка отменена", "Агент останавливается")
 		return "", errors.New("агент останавливается")
 	}
-	return fmt.Sprintf("Начата проверка профилей · %d", len(profiles)), nil
+	return fmt.Sprintf("Общая проверка добавлена в очередь · профилей %d", len(profiles)), nil
 }
 
-func runStrategyScreen(ctx context.Context, p zStrategy) isolatedResult {
+func (l *strategyLab) awaitSlot(ctx context.Context, z *zapret2, network string, plan screenPlan) bool {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		z.tk.Lock()
+		if ctx.Err() != nil || z.stopping.Load() || !strategyEnabled() || !cfgBool("zapret.enabled", true) || network != z.mediaNetwork() || plan != currentScreenPlan() || requireNoNetplanChange() != nil || requireNoRelease() != nil {
+			l.cancel = nil
+			z.screenWaiting = false
+			l.setSt(1, false, "Запрос снят с очереди", "Отмена или изменение условий проверки")
+			z.tk.Unlock()
+			return false
+		}
+		var why string
+		switch {
+		case z.compareBusy:
+			why = "Идёт сравнение стратегий"
+		case z.poolSetupBusy:
+			why = "Подготавливается браузер"
+		case z.poolBusy:
+			why = "Идёт проверка резерва или приложения"
+		case !zapretTrialMu.TryLock():
+			why = "Идёт испытание профиля"
+		default:
+			z.screenWaiting = false
+			z.poolBusy = true
+			z.tk.Unlock()
+			return true
+		}
+		l.setSt(0, false, "Общая проверка в очереди", why+". Запуск после её завершения.")
+		z.tk.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+}
+
+func runStrategyScreen(ctx context.Context, p zStrategy, plan screenPlan) isolatedResult {
+	if plan&screenSites != 0 {
+		return candidateProbe(ctx, p.Args, (&zapret2{}).targets(), cfg("zapret.reserveVideo", "jNQXAC9IVRw"), "", plan)
+	}
 	parent, err := os.Readlink("/proc/self/ns/net")
 	exe, exeErr := os.Executable()
 	if err != nil || exeErr != nil {
 		return isolatedResult{Detail: "Не удалось определить окружение агента"}
 	}
 	job := map[string]any{"parent": parent, "exe": exe, "args": strings.Fields(p.Args), "networkScreen": true, "compare": true, "video": "jNQXAC9IVRw"}
+	plan.bind(job)
 	return runIsolatedReserveJobContext(ctx, job, 150*time.Second)
 }
 
-func (l *strategyLab) screen(ctx context.Context, z *zapret2, profiles []zStrategy, network string, probe func(context.Context, zStrategy) isolatedResult) {
+func (l *strategyLab) screen(ctx context.Context, z *zapret2, profiles []zStrategy, network string, plan screenPlan, force bool, probe func(context.Context, zStrategy, screenPlan) isolatedResult) {
 	defer func() {
 		z.tk.Lock()
 		defer z.tk.Unlock()
 		z.poolBusy = false
 		l.cancel = nil
 		zapretTrialMu.Unlock()
+		if cfg("zapret.compareRequest", "") != "" {
+			requestRefresh(z)
+		}
 	}()
-	passed := 0
+	passed, cached := 0, 0
 	for n, p := range profiles {
 		z.tk.Lock()
-		if ctx.Err() != nil || !strategyEnabled() || !cfgBool("zapret.enabled", true) || z.stopping.Load() || !slices.ContainsFunc(z.strat, func(s zStrategy) bool { return s.Name == p.Name && s.Args == p.Args }) || network != z.mediaNetwork() || requireNoNetplanChange() != nil || requireNoRelease() != nil {
+		i := z.index(p.Name)
+		if ctx.Err() != nil || !strategyEnabled() || !cfgBool("zapret.enabled", true) || z.stopping.Load() || i < 0 || z.strat[i].Args != p.Args || network != z.mediaNetwork() || requireNoNetplanChange() != nil || requireNoRelease() != nil {
 			z.tk.Unlock()
 			l.setSt(1, false, "Проверка остановлена", "Изменились условия или запрошена остановка")
 			return
 		}
+		if !force && z.strat[i].cachedScreen(network, plan, time.Now()) {
+			passed++
+			cached++
+			z.tk.Unlock()
+			continue
+		}
 		l.setSt(0, false, fmt.Sprintf("Проверка %d из %d", n+1, len(profiles)), p.Name)
 		z.tk.Unlock()
-		result := probe(ctx, p)
+		result := probe(ctx, p, plan)
 		z.tk.Lock()
-		err := z.storeScreen(ctx, p, network, result)
+		err := z.storeScreen(ctx, p, network, plan, result)
+		if err == nil && z.strat[z.index(p.Name)].Screen.good() {
+			passed++
+		}
 		z.tk.Unlock()
 		if err != nil {
+			if ctx.Err() != nil {
+				l.setSt(0, false, "Проверка отменена", "Завершённые замеры сохранены")
+				return
+			}
 			l.setSt(1, false, "Проверка остановлена", err.Error())
 			return
 		}
-		if result.Measured && result.Passed && result.Screen != nil && result.Screen.good() {
-			passed++
-		}
+
 	}
-	l.setSt(0, false, "Сетевая проверка завершена", fmt.Sprintf("Предварительно прошли %d из %d. Подтвердите голос и стрим отдельно.", passed, len(profiles)))
+	l.setSt(0, false, "Общая проверка завершена", fmt.Sprintf("Выбранные этапы прошли %d из %d. Повторно использовано замеров · %d. Голос и стрим подтверждаются отдельно.", passed, len(profiles), cached))
 }
 
-func (z *zapret2) storeScreen(ctx context.Context, p zStrategy, network string, result isolatedResult) error {
+func (z *zapret2) storeScreen(ctx context.Context, p zStrategy, network string, plan screenPlan, result isolatedResult) error {
 	i := z.index(p.Name)
-	if ctx.Err() != nil || !strategyEnabled() || !cfgBool("zapret.enabled", true) || z.stopping.Load() || i < 0 || z.strat[i].Args != p.Args || network != z.mediaNetwork() || requireNoNetplanChange() != nil || requireNoRelease() != nil {
+	if ctx.Err() != nil || !strategyEnabled() || !cfgBool("zapret.enabled", true) || z.stopping.Load() || plan != currentScreenPlan() || i < 0 || z.strat[i].Args != p.Args || network != z.mediaNetwork() || requireNoNetplanChange() != nil || requireNoRelease() != nil {
 		return errors.New("результат отменён или изменились условия проверки")
 	}
-	report := &strategyScreen{Revision: p.mediaRevision(network), At: time.Now().UTC(), Detail: result.Detail}
-	if result.Measured && result.Screen != nil && result.Screen.Windows == labWindows && result.Passed == result.Screen.good() {
-		report.Sample = result.Screen
-		report.Detail = result.Screen.description()
-	} else if report.Detail == "" {
-		report.Detail = "Нет полного измерения"
-	}
+	report := newScreenReport(p, network, plan, result, z.targets())
 	next := slices.Clone(z.strat)
 	next[i].Screen = report
 	if err := saveJSON("zapret2.json", next); err != nil {
@@ -289,17 +365,21 @@ func (l *strategyLab) Tables() []Table {
 	z.load()
 	network, now := z.mediaNetwork(), time.Now()
 	table := Table{Title: "Предварительные результаты", Note: note, Cols: []string{"Стратегия", "Итог", "Замер UTC", "Сеть"}, Empty: "Проверки ещё не запускались или результаты старше 24 часов."}
+	selected := currentScreenPlan()
 	for _, p := range z.strat {
 		r := p.screenResult(network, now)
-		if r == nil {
+		if r == nil || r.Plan == 0 {
 			continue
 		}
 		state := "Нет замера"
-		if r.Sample != nil {
+		if (r.Plan&screenNetwork == 0 || r.Sample != nil) && (r.Plan&screenSites == 0 || r.SiteTotal > 0) {
 			state = "Не пройдена"
-			if r.Sample.good() {
+			if r.good() {
 				state = "Готова к ручной проверке"
 			}
+		}
+		if r.Plan != selected {
+			state += " · другой состав"
 		}
 		table.Rows = append(table.Rows, []string{p.Name, state, r.At.Format("02.01 15:04"), r.Detail})
 	}

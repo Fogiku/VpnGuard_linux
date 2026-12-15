@@ -736,7 +736,12 @@ function bindModule(m, root, pre) {
   root.querySelectorAll('[data-ta]').forEach(b => { b.onclick = () => { const [ti, ai] = b.dataset.ta.split(':'); runAction(m.id, m.tables[+ti].actions[+ai], b.dataset.row); }; });
   root.querySelectorAll('[data-copy]').forEach(b => { b.onclick = () => navigator.clipboard.writeText(m.tables[+b.dataset.copy].text).then(() => toast('Скопировано'), () => toast('Браузер не дал скопировать — выделите текст вручную', true)); });
   root.querySelectorAll('[data-dl]').forEach(b => { b.onclick = () => { const t = m.tables[+b.dataset.dl], a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([t.text], { type: 'text/plain' })); a.download = t.file; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }; });
-  (m.fields || []).forEach((f, i) => { const el = $(pre + i); if (el) el.onchange = ev => { ev.target.blur(); post('set', { module: m.id, key: f.key, value: ev.target.value }); }; });
+  (m.fields || []).forEach((f, i) => { const el = $(pre + i); if (el) el.onchange = async ev => {
+    ev.target.blur();
+    const value = ev.target.value;
+    const saved = await post('set', { module: m.id, key: f.key, value });
+    if (m.id === 'strategies' && saved === null && el.isConnected && el.value === value) el.value = f.value;
+  }; });
 }
 // модуль без своей вкладки — блоком на другой странице: состояние, кнопки, блоки, настройки
 function moduleBlock(m) {
@@ -830,9 +835,11 @@ function pStrategies() {
     <p>Выберите стратегию вручную. В разделе <a href="#flows">«Потоки и приложения»</a> включите «Собирать снимки соединений» и «Наблюдать жизненный цикл соединений». Заново подключитесь к голосовому каналу и проверьте голос и стрим по 30 секунд на одном устройстве. После подтверждения верните выбор в <a href="#zapret">режим авто</a>.</p>
     <p class="sub">Без обеих проверок за 24 часа автоматического переключения на этот профиль не будет. Если RTC не подключается или стрим не запускается, сбросьте прежние проверки в карточке стратегии.</p></section>` : '';
   const lab = M('strategies');
-  const screen = lab ? `<section id="strategy-lab"><div class="card"><h3>Сетевая проверка без входа в Discord</h3>
-    <p>Рабочая стратегия не требуется. Каждый профиль проверяется отдельно через Discord Gateway, STUN и HTTP/3. За 60 секунд проверяем два уровня нагрузки, задержку, джиттер и потери ответов.</p>
-    <p class="sub">Синтетический трафик Cloudflare не подтверждает качество звонка или стрима. Результат виден сутки. Выберите прошедший профиль вручную в списке ниже.</p>
+  const screen = lab ? `<section id="strategy-lab"><div class="card"><h3>Общая проверка без входа в Discord</h3>
+    <p>Выберите этапы для одного профиля или всего списка. Действующий маршрут сохранится. Если испытательная сеть занята, запрос встанет в очередь.</p>
+    <fieldset style="border:0;padding:0;margin:0" ${lab.actions?.some(a=>a.id==='cancel')?'disabled':''}><div class="form">${(lab.fields || []).map((f,i)=>fieldHtml(f,'lab-'+i)).join('')}</div></fieldset>
+    <p class="sub">При выборе «Подобрать стратегию» проверяем сайты и включённые сетевые этапы у кандидатов. Для общей проверки без переключения сайты можно отключить.</p>
+    <p class="sub">${esc(lab.actions?.find(a=>a.id==='screen')?.confirm||'')} STUN и HTTP/3 используют контрольные серверы Cloudflare. Результат виден сутки, успешные замеры можно использовать повторно 10 минут.</p>
     <p role="status"><b>${esc(lab.status.state)}</b> · ${esc(lab.status.why)}</p>${moduleActionsHtml(lab)}</div>
     ${selectModuleTables(lab, () => true)}</section>` : '';
   const content = screen + mediaHelp + optimizerControls(ui.data.optimizer) + `<section class="card"><div class="sec">Ход испытаний</div><div id="zapret-progress">Получение статуса…</div>
