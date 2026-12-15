@@ -1,18 +1,29 @@
 {
-  "version": "1.9.160",
-  "source": "291a2fc7c6ea1bee898ee186fafdbea39b53b8bc",
+  "version": "1.9.161",
+  "source": "d4e25563e0dc9ff85f0eb936f810e93c382093fe",
   "sha256": {
-    "amd64": "b8106c7f58aa92a791eacc1fb20fc932ffd08ad5132b83b5673e0ec10a0fe1cc",
-    "arm64": "faba3dc65c8de48457da5f21cf9c5d4be6cde6d11ff7f632ec3c888d7a718b63"
+    "amd64": "0f9d9beef98a1a9d4437a21b2e5b5765afafb658f6a7917f0e17cd42d49da107",
+    "arm64": "b57ac77df1d8cf5e991a3a2678211797e321dafc41b255d374ee4f6f5bd44798"
   },
   "helpers": {
     "guarded_update.py": "da1b25dbdd94c47b9e300c34fdb612c6a6aae1d470b8afc17338b133157990ef",
     "route_guard.py": "d0e7a67b4b5b8f4fc9ac8a334c5383bc15da0b73becde8c65a09c495dca7340e"
   },
   "changes": [
-    "В «Потоки и приложения» добавлено непрерывное наблюдение nDPI короткими выборками до 512 пакетов. Оно выключено по умолчанию. При нехватке ресурсов агент откладывает сбор.",
-    "Поведенческая модель сравнивает от 8 до 32 пакетов и хранит до 10 000 примеров за 30 дней. Агент читает примеры предыдущей версии.",
-    "Распознавание учитывает имя сервера TLS и QUIC, признак HTTP/3, DNS устройства и связанные соединения. Конфликт показаний запрещает маршрут по прогнозу ML.",
-    "В таблице соединений кнопка «Разбор» показывает признаки, закреплённый выход, правило для нового подключения и правило приложения. Для свежих примеров можно подтвердить или исправить метку, отметить ошибку и исключить пример из обучения."
-  ]
+    "Для чистой Ubuntu Server доступен небольшой HTTPS-мастер. Команда из README выводит адрес, отпечаток сертификата и временный код входа в консоли.",
+    "В браузере можно выбрать модули, WAN, доступ к панели, закрепление маршрутов, внешний адрес и UDP-порт WireGuard. После подтверждения мастер скачивает проверенную сборку под архитектуру сервера, устанавливает зависимости и включает выбранные компоненты.",
+    "Сохранена установка из командной строки. Перед включением модулей установщик ожидает завершения начального применения сетевой политики."
+  ],
+  "installer": {
+    "core.go": "b75958f34a603b095cb8492d902b287d62ffe0707abe00a74ff7a25668a3756c",
+    "deploy/install_ubuntu.py": "4d82ec81f64e6fc46cc26286d7bb25f00fc7af74b1d48c7960f49477e03a4665",
+    "deploy/install-olcrtc.sh": "99a1399755db35cd801c85b85b5861f588c462d6e578b4684b500f933cdcdd85",
+    "deploy/install_whitelist_bypass.py": "c85c5bac67984bea6ccf6190ddf3cf6e2a728e67d334faa010a45cf610bb26aa",
+    "deploy/vpnguard-whitelist-bypass.service": "cb06aa1d146d6bae2f398b7b9388850c917e2b7afb2a872446db82fc071d576b",
+    "deploy/vpnguard.service": "64380ccd9c393731e0744a48a9eeb81a24807038cc04f80db136f18556e51e22",
+    "deploy/vpnguard-nfqws2.service": "56bd0da101cf982f04b39902af946662cc8fe55d10f14ad520b32e0cf0d11c9a",
+    "deploy/vpnguard-ingress-guard.service": "4db9ff11839e1a612821e0dc993e81e6cb246275e0516189558008a32ea38668",
+    "deploy/vpnguard-olcrtc-peer@.service": "96b220fd7b81b95604ef0376aea8304643996c2abd737f399ed777e0fe031547",
+    "deploy/vpnguard-olcrtc-adapter.service": "3b0734f3aeda696aad2f997d7aa96fa144c1db853014b32fee9659d8729dbb63"
+  }
 }
