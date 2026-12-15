@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"time"
 	"vpnguard/internal/flowml"
 )
@@ -32,6 +33,7 @@ func (l *behaviorLearner) processBatch(batch []behaviorInput, now time.Time, res
 		}
 	}
 
+	result.manual = map[string]manualDecision{}
 	var stats behaviorStats
 	type candidate struct {
 		example flowml.Example
@@ -44,6 +46,18 @@ func (l *behaviorLearner) processBatch(batch []behaviorInput, now time.Time, res
 	for _, b := range batch {
 		e := b.example
 		id := e.Generation
+		if d, ok := l.manual[id]; ok {
+			if d.Scope == e.Scope {
+				result.manual[b.generation] = d
+			}
+			continue
+		}
+		if e.Label != "" && b.handshakeApp != "" && !strings.EqualFold(b.handshakeApp, e.Label) {
+			failed[mlClass{e.Scope, e.Label}] = true
+			delete(l.recent, id)
+			stats.conflicts++
+			continue
+		}
 		prev, ok := l.recent[id]
 		if ok && (prev.scope != e.Scope || prev.key != b.key || b.at.Before(prev.at)) {
 			delete(l.recent, id)

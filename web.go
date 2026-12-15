@@ -884,6 +884,16 @@ func registerExperimentsAPI(api apiRegistrar, str apiText) {
 		}
 		return mod("zapret").(*zapret2).admitReserve(r)
 	})
+	api("flows/inspect", true, func(b map[string]json.RawMessage) (any, error) {
+		var r flowRow
+		if err := json.Unmarshal(b["flow"], &r); err != nil {
+			return nil, err
+		}
+		return flowsMod.inspect(r)
+	})
+	api("flows/feedback", true, func(b map[string]json.RawMessage) (any, error) {
+		return flowsMod.feedback(str(b, "token"), str(b, "kind"), str(b, "label"))
+	})
 	api("flows/reset", true, func(b map[string]json.RawMessage) (any, error) {
 		if str(b, "confirm") != "managed-ipv4" {
 			return nil, errors.New("подтвердите сброс потоков клиентов")

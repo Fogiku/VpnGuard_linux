@@ -40,10 +40,11 @@ type Action struct {
 	Args    []Field `json:"args,omitempty"`
 }
 type tablePage struct {
-	Clients []string `json:"clients,omitempty"`
-	Offset  int      `json:"offset"`
-	Limit   int      `json:"limit"`
-	Total   int      `json:"total"`
+	Applications []string `json:"applications,omitempty"`
+	Clients      []string `json:"clients,omitempty"`
+	Offset       int      `json:"offset"`
+	Limit        int      `json:"limit"`
+	Total        int      `json:"total"`
 }
 type Table struct {
 	Page            *tablePage                 `json:"page,omitempty"`

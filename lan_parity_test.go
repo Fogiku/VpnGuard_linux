@@ -334,6 +334,18 @@ with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
 		}
 	}
 
+	// Check read-only policy replay against the installed classifier on
+	// both inputs. Use the same destination as the live service above.
+	for _, src := range []string{lan, wg} {
+		id := uint32(100)
+		row := flowRow{Source: src, Destination: dest, Protocol: "tcp", SourcePort: 30001, DestinationPort: 30902, ConntrackID: &id}
+		view := &flowModule{rows: []flowRow{row}, at: time.Now()}
+		result, err := view.inspect(row)
+		if err != nil || !strings.Contains(result.Current, "Phone") {
+			t.Fatalf("inspect %s: %+v %v", src, result, err)
+		}
+	}
+
 	// Swap opposite decisions for the same service, then exercise personal
 	// exceptions on each input without changing the other client's profile.
 	rt.Profiles = append(rt.Profiles, Profile{ID: "p2", Name: "Restricted", Rules: []Rule{

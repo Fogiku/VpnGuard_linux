@@ -34,10 +34,45 @@ class CaptureValidationTests(unittest.TestCase):
         row = dict(protocol='6', src_ip='192.0.2.10', dst_ip='198.51.100.20',
                    src_port='41004', dst_port='443')
         projected = passive_dpi.row_trace(traces, row)
-        self.assertEqual(projected, {'sizes': [54, -55, 56, -57, 58, -59, 60, -61],
-                                     'gaps': [1200] * 7})
+        self.assertEqual(projected, {'sizes': [54, -55, 56, -57, 58, -59, 60, -61, 62, -63],
+                                     'gaps': [1200] * 9})
         row['src_port'] = '41005'
         self.assertIsNone(passive_dpi.row_trace(traces, row))
+
+    def test_single_record_and_quic_metadata(self):
+        import ssl
+        outgoing = ssl.MemoryBIO()
+        conn = ssl.create_default_context().wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname='cdn.discord.com')
+        with self.assertRaises(ssl.SSLWantReadError):
+            conn.do_handshake()
+        data = outgoing.read()
+        self.assertEqual(passive_dpi.tls_hostname(data), 'cdn.discord.com')
+        self.assertFalse(passive_dpi.tls_hostname(data[:90]))
+        for gap in (0, 1):
+            stream = io.BytesIO()
+            stream.write(bytes(24))
+            for seq, payload in ((1, data[:100]), (101+gap, data[100:])):
+                raw = bytearray(packet(6, 43000, 443, payload)[14:])
+                struct.pack_into('!I', raw, 24, seq)
+                stream.write(struct.pack('<IIII', 42, seq, len(raw), len(raw)) + raw)
+            hellos = {}
+            passive_dpi.packet_traces(stream, hellos)
+            self.assertEqual(list(hellos.values()), [] if gap else ['cdn.discord.com'])
+        row = dict(protocol='6', ndpi_proto='Unknown')
+        names = {('6', None, None, None, None): 'cdn.discord.com'}
+        self.assertEqual(passive_dpi.handshake(row, names), dict(name='cdn.discord.com', h3=False))
+        row.update(server_name_sni='bad.invalid')
+        self.assertIsNone(passive_dpi.handshake(row, names))
+        row.update(protocol='17', ndpi_proto='QUIC.YouTube', server_name_sni='CDN.YTIMG.COM', tls_alpn='h3-29')
+        self.assertEqual(passive_dpi.handshake(row), dict(name='cdn.ytimg.com', h3=True))
+        row.update(server_name_sni='https://invalid.name/path')
+        self.assertIsNone(passive_dpi.handshake(row))
+
+    def test_trace_limit(self):
+        data = packet(17, 44000, 443, b'hello')[14:]
+        record = struct.pack('<IIII', 42, 0, len(data), len(data)) + data
+        traces = passive_dpi.packet_traces(io.BytesIO(bytes(24) + record * 100))
+        self.assertEqual(len(next(iter(traces.values()))), 32)
 
     def test_packet_limits_and_truncation(self):
         header = struct.pack('<IHHIIII', 0xa1b2c3d4, 2, 4, 0, 0, 1024, 1)

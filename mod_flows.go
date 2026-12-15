@@ -34,6 +34,7 @@ type flowRow struct {
 	Zone            uint16  `json:"zone"`
 }
 type flowModule struct {
+	captureStarted  time.Time
 	learner         behaviorLearner // under tk
 	behavior        *behaviorView   // immutable, published under mu
 	resources       []routeResource
@@ -58,19 +59,36 @@ type flowModule struct {
 
 var flowsMod = &flowModule{}
 
-func init()                                 { Register(flowsMod) }
-func (m *flowModule) ID() string            { return "flows" }
-func (m *flowModule) Name() string          { return "Потоки" }
-func (m *flowModule) Color() string         { return "#49b8e8" }
-func (m *flowModule) Aux() bool             { return true }
-func (m *flowModule) Period() time.Duration { return 15 * time.Second }
+func init()                         { Register(flowsMod) }
+func (m *flowModule) ID() string    { return "flows" }
+func (m *flowModule) Name() string  { return "Потоки" }
+func (m *flowModule) Color() string { return "#49b8e8" }
+func (m *flowModule) Aux() bool     { return true }
+
+const continuousKey = "flows.continuous"
+
+func (m *flowModule) Period() time.Duration {
+	if !Sim && cfgBool(continuousKey, false) && cfgBool("flows.enabled", false) && cfgBool("flows.dpiEnabled", false) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if n := len(m.dpiHistory); n > 0 {
+			status := m.dpiHistory[n-1].Status
+			if status == "sample" || status == "empty" {
+				// Yield between bounded windows. Never spin on a saturated link.
+				return max(200*time.Millisecond, time.Second-time.Since(m.captureStarted))
+			}
+		}
+	}
+	return 15 * time.Second
+}
 func (m *flowModule) Fields() []Field {
 	return []Field{
 		{Key: "flows.catalog", Title: "Свой справочник приложений", Type: "textarea", Value: cfg("flows.catalog", ""), Help: "Одна запись на строку: Название | domain:example.org (включая поддомены) или Название | full:host.example.org (точное имя). Свои правила имеют приоритет над встроенным DNS-справочником."},
-		{Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: fmt.Sprintf("Чтение conntrack IPv4 раз в 15 секунд, до %d потоков TCP/UDP. Снимки хранятся в памяти. Наблюдения для приложений с включённым обучением сохраняются на диске до семи дней. Распознавание nDPI включается отдельно.", maxFlowRows)},
+		{Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: fmt.Sprintf("Чтение conntrack IPv4 по умолчанию раз в 15 секунд, до %d потоков TCP/UDP. Снимки хранятся в памяти. Наблюдения для приложений с включённым обучением сохраняются на диске до семи дней. Распознавание nDPI включается отдельно.", maxFlowRows)},
 		{Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: fmt.Sprintf("Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до %d поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям.", maxFlowRows)},
 		{Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP для внешних соединений клиентов LAN и активного входящего туннеля независимо от выбранного выхода. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."},
-		{Key: behaviorKey, Title: "Обучение по поведению потоков", Type: "bool", Value: cfg(behaviorKey, "false"), Help: "Локальная оценка приложения без DNS. Нужны снимки, события conntrack и nDPI. Хранит до 512 примеров за 7 дней. Маршрутизация по ML включается отдельно для каждого приложения."},
+		{Key: continuousKey, Title: "Непрерывное наблюдение nDPI", Type: "bool", Value: cfg(continuousKey, "false"), Help: "Повторять выборки до 512 пакетов по 2 секунды с короткой паузой. При перегрузке или ошибке возврат к интервалу 15 секунд."},
+		{Key: behaviorKey, Title: "Обучение по поведению потоков", Type: "bool", Value: cfg(behaviorKey, "false"), Help: "Локальная оценка приложения без DNS. Нужны снимки, события conntrack и nDPI. До 32 пакетов, 10 000 примеров за 30 дней. Имена TLS и QUIC сверяются локально со справочником. Маршрутизация по ML включается отдельно для каждого приложения."},
 	}
 }
 func (m *flowModule) Set(k, v string) error {
@@ -83,7 +101,7 @@ func (m *flowModule) Set(k, v string) error {
 		}
 		return setCfg(k, v)
 	}
-	if k != "flows.enabled" && k != "flows.eventsEnabled" && k != "flows.dpiEnabled" && k != behaviorKey {
+	if k != "flows.enabled" && k != "flows.eventsEnabled" && k != "flows.dpiEnabled" && k != behaviorKey && k != continuousKey {
 		return errNoField
 	}
 	if v != "true" && v != "false" {
@@ -128,6 +146,9 @@ func (m *flowModule) nextLAN() []string {
 func (m *flowModule) Tick() {
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	m.mu.Lock()
+	m.captureStarted = time.Now()
+	m.mu.Unlock()
 	m.syncEvents()
 	var dpi *Table
 	var result dpiSampleResult
@@ -387,18 +408,12 @@ func (m *flowModule) renderPage(offset, limit int, client string) []Table {
 		} else if service == "Unknown" && r.DestinationPort == 53 {
 			service, basis = "DNS", "Предположительно · порт назначения 53; процесс неизвестен"
 		}
-		if service == "Unknown" && m.behavior != nil && r.ConntrackID != nil {
-			if o, ok := labels[dpiKey(r)]; ok {
-				if prior := m.behavior.previous[o.generation]; prior != "" {
-					service, basis = prior, "nDPI · предыдущая метка этого соединения за последние 45 с"
-				} else if guess := m.behavior.predictions[o.generation]; guess != "" {
-					service, basis = guess, "Предположительно · ML · 3 похожих соединения"
-					if _, strong := m.behavior.strong[o.generation]; strong {
-						basis = "Предположительно · ML · высокое сходство с 5 соединениями"
-					}
-				}
-			}
+		var o dpiObservation
+		if r.ConntrackID != nil && r.GatewayProcess == "" {
+			o = labels[dpiKey(r)]
 		}
+		d := describeFlow(service, basis, o, m.behavior)
+		service, basis = d.service, d.basis
 		if process := sockets.process(r); process != "" {
 			if service == "Unknown" {
 				basis = "Windows · совпадение TCP-сокета за WG"
@@ -406,8 +421,10 @@ func (m *flowModule) renderPage(offset, limit int, client string) []Table {
 				basis = "Windows · совпадение TCP-сокета за WG; сервис: " + service + " · " + basis
 			}
 			service = process
+			d.confidence = "Сокет"
+			d.confirm = ""
 		}
-		rows = append(rows, []string{strconv.Itoa(i), r.Protocol, fmt.Sprintf("%s:%d", r.Source, r.SourcePort), fmt.Sprintf("%s:%d", r.Destination, r.DestinationPort), fmt.Sprintf("0x%08x", r.Mark), app, id, strconv.Itoa(int(r.Zone)), observedAt, flowPinLabel(r.Mark, resources), signal, service, basis, source})
+		rows = append(rows, []string{strconv.Itoa(i), r.Protocol, fmt.Sprintf("%s:%d", r.Source, r.SourcePort), fmt.Sprintf("%s:%d", r.Destination, r.DestinationPort), fmt.Sprintf("0x%08x", r.Mark), app, id, strconv.Itoa(int(r.Zone)), observedAt, flowPinLabel(r.Mark, resources), signal, service, basis, source, d.confidence, d.proof, d.token, d.confirm})
 	}
 	note := "DNS-подсказка использует активные записи кэша шлюза. Общий IP может обслуживать разные сервисы. Оценка по истории требует совпадения имени из DNS клиента, транспорта и порта. Она не меняет маршрут. nDPI 4.2 не сообщает вероятность в процентах. Метка nDPI относится к последней выборке и подтверждённому поколению conntrack. Unknown означает, что nDPI обработал поток и вернул Unknown. Для привязки включите наблюдение жизненного цикла и сбор nDPI. Для новых соединений подтверждённая метка учитывается в правилах nDPI при включённом закреплении потоков."
 	if !m.at.IsZero() {
@@ -432,9 +449,9 @@ func (m *flowModule) renderPage(offset, limit int, client string) []Table {
 			note += " Нет свежих данных подписки на события."
 		}
 	}
-	tables := []Table{{ID: "client-ipv4-flows", Title: "Соединения IPv4", Cols: []string{"ID", "Протокол", "Источник", "Назначение", "ct mark", "Метка nDPI", "Conntrack ID", "Zone", "Наблюдение nDPI", "Закрепление (биты 16–23)", "Наблюдение zapret", "Приложение", "Основание оценки", "Интерфейс выборки"}, Rows: rows, Empty: "Нет снимка", Note: note + " Имя выхода соответствует реестру на момент снимка. Неизвестная метка показана числом. Фактический интерфейс пакета проверяется отдельно. Conntrack ID может повторно использоваться; он не доказывает непрерывность соединения между снимками."}}
+	tables := []Table{{ID: "client-ipv4-flows", Title: "Соединения IPv4", Cols: []string{"ID", "Протокол", "Источник", "Назначение", "ct mark", "Метка nDPI", "Conntrack ID", "Zone", "Наблюдение nDPI", "Закрепление (биты 16–23)", "Наблюдение zapret", "Приложение", "Основание оценки", "Интерфейс выборки", "Достоверность", "Подтверждения", "Выборка", "Метка обучения"}, Rows: rows, Empty: "Нет снимка", Note: note + " Имя выхода соответствует реестру на момент снимка. Неизвестная метка показана числом. Фактический интерфейс пакета проверяется отдельно. Conntrack ID может повторно использоваться; он не доказывает непрерывность соединения между снимками."}}
 	if limit > 0 {
-		tables[0].Page = &tablePage{Offset: offset, Limit: limit, Total: len(indices), Clients: clients}
+		tables[0].Page = &tablePage{Applications: dpiServiceNames, Offset: offset, Limit: limit, Total: len(indices), Clients: clients}
 	}
 	if m.dpi != nil {
 		tables = append(tables, *m.dpi, dpiHistoryTable(m.dpiHistory))

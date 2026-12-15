@@ -35,8 +35,17 @@ func sampleDPITable(iface string, events *flowEventSession, lan ...string) (Tabl
 	if behavior {
 		args = append([]string{"-", "--behavior"}, args[1:]...)
 	}
+	packetLimit := 128
+	if cfgBool(continuousKey, false) {
+		packetLimit = 512
+		args = append([]string{"-", "--continuous"}, args[1:]...)
+	}
 	out, code := S.Run(18*time.Second, passiveDPIScript, "python3", args...)
 	var batch struct {
+		Handshakes []struct {
+			Name string
+			H3   bool
+		}
 		Traces                []struct{ Sizes, Gaps []int32 }
 		Start, End            int64
 		Packets               *int
@@ -59,7 +68,7 @@ func sampleDPITable(iface string, events *flowEventSession, lan ...string) (Tabl
 		}
 		return t, result, nil
 	}
-	if batch.Packets == nil || batch.Start <= 0 || batch.End < batch.Start || batch.End-batch.Start > 60000 || *batch.Packets < 0 || *batch.Packets > 128 || (*batch.Packets == 0 && batch.CSV != "") {
+	if batch.Packets == nil || batch.Start <= 0 || batch.End < batch.Start || batch.End-batch.Start > 60000 || *batch.Packets < 0 || *batch.Packets > packetLimit || (*batch.Packets == 0 && batch.CSV != "") {
 		result.Status = "format"
 		t.Empty = "Некорректные границы выборки."
 		return t, result, nil
@@ -89,15 +98,13 @@ func sampleDPITable(iface string, events *flowEventSession, lan ...string) (Tabl
 	}
 	if behavior && len(batch.Traces) == len(observed) {
 		for i, trace := range batch.Traces {
-			if len(trace.Sizes) != flowml.Packets || len(trace.Gaps) != flowml.Packets-1 {
-				continue
-			}
-			f := &flowml.Features{}
-			copy(f.Sizes[:], trace.Sizes)
-			copy(f.Gaps[:], trace.Gaps)
-			if f.Valid() {
-				observed[i].features = f
-			}
+			observed[i].features = flowml.Sample(trace.Sizes, trace.Gaps)
+		}
+	}
+	if behavior && len(batch.Handshakes) == len(observed) {
+		catalog := currentCatalog()
+		for i, hello := range batch.Handshakes {
+			observed[i].annotateHandshake(hello.Name, hello.H3, catalog.custom)
 		}
 	}
 	counts := map[string]int{}

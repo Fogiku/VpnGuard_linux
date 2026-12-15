@@ -21,12 +21,13 @@ type dpiCapture struct {
 	Start, End    time.Time
 }
 type dpiObservation struct {
-	features    *flowml.Features
-	generation  string
-	Flow        flowRow
-	First, Last time.Time
-	Source      string
-	Confidence  string
+	handshake, handshakeApp string
+	features                *flowml.Features
+	generation              string
+	Flow                    flowRow
+	First, Last             time.Time
+	Source                  string
+	Confidence              string
 }
 
 var dpiLabel = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,96}$`)

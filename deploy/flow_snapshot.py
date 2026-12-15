@@ -737,10 +737,18 @@ def reconcile_policy(request, baseline=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--match-tcp', nargs=4, metavar=('SRC', 'SPORT', 'DST', 'DPORT'))
+    parser.add_argument('--explain', action='store_true')
     parser.add_argument('--reset-managed', action='store_true')
     parser.add_argument('--reconcile-policy', action='store_true')
     args = parser.parse_args()
-    if args.reconcile_policy:
+    if args.explain:
+        data = json.load(sys.stdin)
+        row = data['row']
+        if data.get('mac'):
+            row['dpiMAC'] = data['mac']
+        decision = installed_classifier().decide(row, data['iface'])
+        print(json.dumps(dict(mark=decision[0], tag=decision[1]) if decision else {}))
+    elif args.reconcile_policy:
         data = json.load(sys.stdin)
         print(json.dumps(reconcile_policy(data, data.get('baseline'))))
     elif args.reset_managed:

@@ -185,6 +185,18 @@ func TestMLGatesAndConflicts(t *testing.T) {
 		t.Fatal("failed quality not revoked")
 	}
 	v.validated[class] = 3
+	batch[0].observation.handshakeApp = "YouTube"
+	if update(batch, true) {
+		t.Fatal("conflicting SNI permitted")
+	}
+	l.clearML()
+	batch[0].observation.handshakeApp = ""
+	v.context = map[string]flowContext{"0": {conflict: true}}
+	if update(batch, true) {
+		t.Fatal("conflicting group permitted")
+	}
+	l.clearML()
+	v.context = nil
 	v.predictions["other"] = "YouTube"
 	other := batch[0]
 	other.observation.generation = "other"

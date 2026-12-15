@@ -134,3 +134,30 @@ func TestStrongAssessmentRequiresSupportAndSeparation(t *testing.T) {
 		t.Fatal("insufficient separation", a)
 	}
 }
+
+func TestExtendedSampleAndLegacyPrefix(t *testing.T) {
+	var sizes, gaps []int32
+	for range 16 {
+		sizes = append(sizes, 100, -120)
+	}
+	gaps = make([]int32, len(sizes)-1)
+	a := Sample(sizes, gaps)
+	old := Sample(sizes[:8], gaps[:7])
+	if a == nil || a.Count() != 32 || old == nil || old.Tail != nil || distance(*old, *a) != 0 {
+		t.Fatal("old sample incompatible")
+	}
+	for i := 9; i < len(sizes); i += 2 {
+		sizes[i] = -1450
+	}
+	b := Sample(sizes, gaps)
+	if b == nil || distance(*a, *b) < .1 || distance(*old, *b) != 0 {
+		t.Fatal("tail ignored or prefix distorted")
+	}
+	if Sample(append(sizes, 100), append(gaps, 0)) != nil || Sample(sizes, gaps[:10]) != nil {
+		t.Fatal("accepted invalid tail")
+	}
+	gaps[30] = -1
+	if Sample(sizes, gaps) != nil {
+		t.Fatal("negative tail gap")
+	}
+}

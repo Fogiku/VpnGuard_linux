@@ -180,7 +180,9 @@ func (l *serviceLearning) updateML(m Routes, zones []IngressZone, owners map[str
 		guess := view.predictions[o.generation]
 		conflict := guess != "" && (labels[k] != guess || exists && guess != w.class.label)
 		dnsConflict := dns && (n.name == "" || known != "" && known != guess)
-		if conflict || dnsConflict || !generic || !genericBehaviorLabel(h.label) || view.previous[o.generation] != "" {
+		_, manual := view.manual[o.generation]
+		contextConflict := view.context[o.generation].conflict || o.handshakeApp != "" && !strings.EqualFold(o.handshakeApp, guess)
+		if conflict || dnsConflict || contextConflict || manual || !generic || !genericBehaviorLabel(h.label) || view.previous[o.generation] != "" {
 			l.ml[k] = mlWindow{veto: now.Add(dpiRouteTTL).Unix()}
 			continue
 		}

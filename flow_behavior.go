@@ -64,6 +64,8 @@ func connectionContexts(rows []flowLifetime) map[string]flowml.Context {
 }
 
 type behaviorLearner struct {
+	manual           map[string]manualDecision
+	reviews          map[string]reviewSample
 	dir              string
 	model            flowml.Model
 	dirty            bool
@@ -73,6 +75,10 @@ type behaviorLearner struct {
 	savedAt          int64
 }
 type behaviorView struct {
+	context     map[string]flowContext
+	guesses     map[string]string
+	tokens      map[string]string
+	manual      map[string]manualDecision
 	strong      map[string]mlClass
 	validated   map[mlClass]int
 	predictions map[string]string
@@ -83,13 +89,12 @@ type behaviorView struct {
 func (l *behaviorLearner) load(now int64) {
 	if l.dir != DataDir {
 		*l = behaviorLearner{dir: DataDir}
-		var saved flowml.Model
-		if loadJSON(behaviorFile, &saved) && len(saved) <= flowml.MaxExamples {
-			for _, e := range saved {
-				if len(e.Generation) == 32 && len(e.Scope) == 32 && slices.Contains(dpiServiceNames, e.Label) {
-					l.model.Learn(e)
-				}
-			}
+		l.restore()
+	}
+	for id, d := range l.manual {
+		if d.At <= now-flowml.RetentionSeconds || d.At > now {
+			delete(l.manual, id)
+			l.dirty = true
 		}
 	}
 	if l.model.Prune(now) {
@@ -104,7 +109,7 @@ func (l *behaviorLearner) save(now int64) error {
 	if !l.dirty || (l.savedAt > 0 && now >= l.savedAt && now-l.savedAt < 300) {
 		return nil
 	}
-	if err := saveJSON(behaviorFile, l.model); err != nil {
+	if err := l.checkpoint(); err != nil {
 		return err
 	}
 	l.dirty = false
@@ -128,10 +133,11 @@ func (m *flowModule) clearBehavior() (string, error) {
 }
 
 type behaviorInput struct {
-	generation string
-	example    flowml.Example
-	at         time.Time
-	key        dpiRowKey
+	handshakeApp string
+	generation   string
+	example      flowml.Example
+	at           time.Time
+	key          dpiRowKey
 }
 
 // Only the original nDPI observation can teach the model. In particular,
@@ -164,7 +170,7 @@ func behaviorInputs(view *flowModule, scopes map[string]string, owners map[strin
 		if o.features != nil {
 			e.Features = *o.features
 		}
-		batch = append(batch, behaviorInput{generation: o.generation, example: e, at: o.Last, key: dpiKey(r)})
+		batch = append(batch, behaviorInput{handshakeApp: o.handshakeApp, generation: o.generation, example: e, at: o.Last, key: dpiKey(r)})
 	}
 	return batch
 }
@@ -178,6 +184,7 @@ func (m *flowModule) updateBehavior(now time.Time) {
 	if !ready {
 		l.recent = nil
 		l.validation = nil
+		l.reviews = nil
 	}
 	if !cfgBool(behaviorKey, false) {
 		if err := l.save(now.Unix()); err != nil {
@@ -203,8 +210,10 @@ func (m *flowModule) updateBehavior(now time.Time) {
 		}
 		batch := behaviorInputs(view, scopes, owners, now)
 		stats := l.processBatch(batch, now, result)
+		l.correlate(view, batch, scopes, owners, result, now)
+		l.prepareReviews(batch, result, now)
 		result.table.Rows = behaviorRows(l.model, scopes, result.validated)
-		t.Note = fmt.Sprintf("В памяти %d из %d примеров за 7 дней. Последняя выборка добавила %d. Оценено %d из %d неизвестных потоков с подходящими данными. Для сравнения нужны два приложения по три разных соединения каждое у одного клиента с одним транспортом. Маршрутизация по ML включается отдельно для приложения. Для неё нужны три верных проверки по nDPI и три разных соединения с сильным сходством.", len(l.model), flowml.MaxExamples, stats.added, len(result.predictions), stats.queries)
+		t.Note = fmt.Sprintf("В памяти %d из %d примеров за 30 дней. Последняя выборка добавила %d. Оценено %d из %d неизвестных потоков с подходящими данными. Для сравнения нужны два приложения по три разных соединения каждое у одного клиента с одним транспортом. Маршрутизация по ML включается отдельно для приложения. Для неё нужны три верных проверки по nDPI и три разных соединения с сильным сходством.", len(l.model), flowml.MaxExamples, stats.added, len(result.predictions), stats.queries)
 		if stats.joined+len(result.previous)+stats.conflicts > 0 {
 			t.Note += fmt.Sprintf(" Примеров из разных выборок — %d. Потоков с предыдущей меткой nDPI — %d. Пропущено из-за конфликта меток — %d.", stats.joined, len(result.previous), stats.conflicts)
 		}

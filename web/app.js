@@ -629,8 +629,53 @@ function strategyCards(t, ti) {
   }).join('')}</div>`;
 }
 let flowClient = "";
+async function reviewFlow(r, apps) {
+  const [src, sp] = r[2].split(':'), [dst, dp] = r[3].split(':');
+  const flow = {source:src, destination:dst, sourcePort:+sp, destinationPort:+dp, protocol:r[1], conntrackId:+r[6], zone:+r[7]};
+  const canInspect = /^\d+$/.test(r[6]) && !flow.zone;
+  const details = [
+    ['Исходная метка nDPI',r[5]], ['Достоверность',r[14]], ['Основание',r[12]],
+    ['Подтверждения и признаки',r[15] || 'Нет дополнительных данных'], ['Закреплённый выход',r[9]]
+  ];
+  modal(`<div class="sec">Разбор потока · ${esc(r[11])}</div>
+    <p>${esc(r[1].toUpperCase())} · ${esc(r[2])} → ${esc(r[3])}</p>
+    <table class="kv">${details.map(([title,value]) => `<tr><td>${esc(title)}</td><td>${esc(value)}</td></tr>`).join('')}</table>
+    <div id="flow-policy" class="sub">${canInspect ? 'Сверяем действующие правила…' : 'Для проверки правила нужны conntrack ID и нулевая зона.'}</div>
+    <h4>Обучение на этом соединении</h4>
+    ${r[16] && apps.length ? `<p class="sub">Отметка доступна две минуты после выборки. Она меняет локальную модель. Проверки ML по nDPI потребуется накопить заново.</p>
+    <div class="row"><select id="flow-label" aria-label="Приложение для обучения"><option value="" disabled ${r[17]?'':'selected'}>Выберите приложение</option>${apps.map(app => `<option ${app===r[17]?'selected':''}>${esc(app)}</option>`).join('')}</select>
+    <button data-feedback="assign">Назначить приложение</button></div>
+    <div class="row"><button class="p" data-feedback="confirm" ${r[17]?'':'disabled'}>Подтвердить распознавание</button>
+    <button data-feedback="wrong" ${r[11]==='Unknown'?'disabled':''}>Ошибочное распознавание</button>
+    <button data-feedback="exclude">Исключить из обучения</button></div>` :
+    '<p class="sub">Для отметки включите снимки, события, nDPI и обучение. Нужна свежая выборка от 8 пакетов в обе стороны с подтверждённым владельцем.</p>'}
+    <div class="row"><button id="review-close">Закрыть</button></div>`);
+  $('review-close').onclick = closeModal;
+  const box = $('flow-policy');
+  const buttons = [...$('mbody').querySelectorAll('[data-feedback]:enabled')];
+  for (const button of buttons) button.onclick = async () => {
+    buttons.forEach(el => el.disabled = true);
+    const kind = button.dataset.feedback;
+    const label = kind === 'assign' ? $('flow-label').value : kind === 'confirm' ? r[17] : '';
+    if (kind === 'assign' && !label) {
+      buttons.forEach(el => el.disabled = false);
+      $('flow-label').focus();
+      return;
+    }
+    const ok = await post('flows/feedback', {token:r[16], kind, label});
+    if (!box.isConnected) return;
+    if (ok !== null) {closeModal(); refresh(true);}
+    else buttons.forEach(el => el.disabled = false);
+  };
+  if (!canInspect) return;
+  const result = await post('flows/inspect', {flow}, true);
+  if (!box.isConnected) return;
+  box.innerHTML = result ? `<p>Правило для нового подключения · <b>${esc(result.current)}</b></p>
+    <p>Правило приложения · <b>${esc(result.recommended)}</b></p><p>${esc(result.why)}</p>${result.evidence ? `<p>${esc(result.evidence)}</p>` : ''}
+    <p>Закрепление хранит выход. Историческое правило в conntrack не записывается.</p>` : 'Не удалось сверить правило для этой выборки.';
+}
 function blockHtml(t, ti) {
-  let tools = '';
+  let tools = '', flows;
   if (t.id === 'client-ipv4-flows') {
     const all = t.rows || [];
     const client = r => r[2].split(':')[0];
@@ -644,7 +689,8 @@ function blockHtml(t, ti) {
       const flow={source,destination,sourcePort:+sp,destinationPort:+dp,protocol:r[1],conntrackId:+r[6],zone:+r[7]};
       return `<option value="${esc(JSON.stringify(flow))}">${esc(r[11])} · ${esc(r[1])} · ${esc(r[2])} → ${esc(r[3])}</option>`;
     }).join('')}</select></label><label>Сценарий <select name="scenario"><option value="voice">Двусторонний голос</option><option value="game">Игровая сессия</option></select></label><button>Проверить сеанс · 30 с</button></div></form>`;
-    const order = [11,12,13,1,2,3,5,8,9,10,0,4,6,7];
+    flows = rows;
+    const order = [11,14,12,1,2,3,5,9,13,8,10,0,4,6,7].filter(i => i < t.cols.length);
     t = {...t, cols:order.map(i => t.cols[i]), rows:rows.map(r => order.map(i => r[i])), empty:flowClient ? 'В текущем снимке нет потоков этого устройства.' : t.empty};
   }
   if (t.id === 'meduza-probe-history') {
@@ -656,7 +702,7 @@ function blockHtml(t, ti) {
   if (t.text || t.img) body = `<div class="row" style="align-items:flex-start;gap:16px">${t.img ? `<img class="qr" src="${esc(t.img)}" alt="QR-код">` : ''}<div class="grow" style="min-width:260px">${t.text ? `<pre style="margin:0" id="bt${ti}">${esc(t.text)}</pre>` : ''}${t.file ? `<div class="row" style="margin-top:8px"><button type="button" data-copy="${ti}">Скопировать</button><button type="button" data-dl="${ti}">Скачать ${esc(t.file)}</button></div>` : ''}</div></div>`;
   else if (!t.rows || !t.rows.length) body = `<span class="muted">${esc(t.empty || 'Пусто')}</span>`;
   else if (t.strategyReports) body = strategyCards(t, ti);
-  else body = `<table><tr>${t.cols.map(c => `<th>${esc(c)}</th>`).join('')}${t.actions ? '<th></th>' : ''}</tr>${t.rows.map(r => `<tr>${r.map((c, ci) => `<td class="${String(c).length > 60 ? 'wrap' : ''}">${ci === 0 ? '<b>' + esc(c) + '</b>' : esc(c)}</td>`).join('')}${t.actions ? `<td class="act">${t.actions.map((a, ai) => `<button type="button" class="sq${a.danger ? ' bad' : ''}" data-ta="${ti}:${ai}" data-row="${esc(r[0])}">${esc(a.title)}</button>`).join('')}</td>` : ''}</tr>`).join('')}</table>`;
+  else body = `<table><tr>${t.cols.map(c => `<th>${esc(c)}</th>`).join('')}${t.actions ? '<th></th>' : ''}</tr>${t.rows.map((r, ri) => `<tr>${r.map((c, ci) => `<td class="${String(c).length > 60 ? 'wrap' : ''}">${ci === 0 ? `<b>${esc(c)}</b>${flows ? ` <button type="button" data-flow-review="${esc(flows[ri][0])}">Разбор</button>` : ''}` : esc(c)}</td>`).join('')}${t.actions ? `<td class="act">${t.actions.map((a, ai) => `<button type="button" class="sq${a.danger ? ' bad' : ''}" data-ta="${ti}:${ai}" data-row="${esc(r[0])}">${esc(a.title)}</button>`).join('')}</td>` : ''}</tr>`).join('')}</table>`;
   return `<div class="sec">${esc(t.title)}</div><div class="card">${note}${tools}${body}</div>`;
 }
 // настройки модуля: поля одной группы — отдельный блок с заголовком группы
@@ -668,6 +714,11 @@ function fieldsHtml(m, pre, title) {
 // кнопки, таблицы, копирование, скачивание и поля модуля внутри root (страница модуля или его блок на другой странице)
 function bindModule(m, root, pre) {
   root = root || $('page'); pre = pre || 'mf';
+  root.querySelectorAll('[data-flow-review]').forEach(button => button.onclick = () => {
+    const table = m.tables.find(t => t.id === 'client-ipv4-flows');
+    const row = table?.rows?.find(r => r[0] === button.dataset.flowReview);
+    if (row) reviewFlow(row,table.page?.applications || []);
+  });
   root.querySelectorAll('[data-session-check]').forEach(form => form.onsubmit = ev => {ev.preventDefault(); checkClientSession(JSON.parse(form.elements.flow.value),form.elements.scenario.value);});
   root.querySelectorAll('[data-flow-client]').forEach(el => { el.onchange = () => { flowClient = el.value; flowOffset = 0; ui.lastKey = ""; el.blur(); refresh(true); }; });
   root.querySelectorAll('[data-probe-filter]').forEach(el => { el.onchange = () => { probeProblemsOnly = el.checked; pModule(); }; });

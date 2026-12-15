@@ -8,17 +8,24 @@ import (
 )
 
 const (
-	Packets          = 8
+	Packets          = 8 // minimum; also the original on-disk prefix
+	MaxPackets       = 32
 	Neighbors        = 3
 	RouteNeighbors   = 5
-	MaxExamples      = 512
-	MaxPerClass      = 24
-	RetentionSeconds = 7 * 86400
+	MaxExamples      = 10000
+	MaxPerClass      = 96
+	RetentionSeconds = 30 * 86400
 )
 
 // The first sampled packet is in the original direction. Negative sizes
 // indicate replies. Gaps are measured between packets of this flow only.
+type Tail struct {
+	Sizes []int32 `json:"sizes"`
+	Gaps  []int32 `json:"gaps"`
+}
+
 type Trace struct {
+	Tail  *Tail              `json:"tail,omitempty"`
 	Sizes [Packets]int32     `json:"sizes"`
 	Gaps  [Packets - 1]int32 `json:"gaps"`
 }
@@ -34,12 +41,43 @@ type Features struct {
 	Context
 }
 
+func Sample(sizes, gaps []int32) *Features {
+	if len(sizes) < Packets || len(sizes) > MaxPackets || len(gaps) != len(sizes)-1 {
+		return nil
+	}
+	f := new(Features)
+	copy(f.Sizes[:], sizes)
+	copy(f.Gaps[:], gaps)
+	if len(sizes) > Packets {
+		f.Tail = &Tail{slices.Clone(sizes[Packets:]), slices.Clone(gaps[Packets-1:])}
+	}
+	if !f.Valid() {
+		return nil
+	}
+	return f
+}
+
+func (f Features) Count() int {
+	if f.Tail == nil {
+		return Packets
+	}
+	return Packets + len(f.Tail.Sizes)
+}
 func (f Features) Valid() bool {
 	if f.Sizes[0] <= 0 || f.PreviousMS < 0 || f.PreviousMS > 10000 || f.Burst < 0 || f.Burst > 8 {
 		return false
 	}
 	replies := 0
-	for _, size := range f.Sizes {
+	if f.Tail != nil && (len(f.Tail.Sizes) == 0 || len(f.Tail.Sizes) != len(f.Tail.Gaps) || f.Count() > MaxPackets) {
+		return false
+	}
+	for i := range f.Count() {
+		var size int32
+		if i < Packets {
+			size = f.Sizes[i]
+		} else {
+			size = f.Tail.Sizes[i-Packets]
+		}
 		if size < -65535 || size > 65535 || (size > -28 && size < 28) {
 			return false
 		}
@@ -48,34 +86,52 @@ func (f Features) Valid() bool {
 		}
 	}
 	var total int64
-	for _, gap := range f.Gaps {
+	for i := range f.Count() - 1 {
+		var gap int32
+		if i < Packets-1 {
+			gap = f.Gaps[i]
+		} else {
+			gap = f.Tail.Gaps[i-Packets+1]
+		}
 		if gap < 0 {
 			return false
 		}
 		total += int64(gap)
 	}
-	return replies >= 2 && replies <= Packets-2 && total <= 2100000
+	return replies >= 2 && replies <= f.Count()-2 && total <= 2100000
 }
 
 // Normalise sizes at the Ethernet MTU and gaps on a log scale. Directions
 // and order dominate. Neighbouring connections provide weaker context.
 func distance(a, b Features) float64 {
 	var size, direction, timing float64
-	for i, x := range a.Sizes {
-		y := b.Sizes[i]
+	n := min(a.Count(), b.Count())
+	for i := range n {
+		var x, y int32
+		if i < Packets {
+			x, y = a.Sizes[i], b.Sizes[i]
+		} else {
+			x, y = a.Tail.Sizes[i-Packets], b.Tail.Sizes[i-Packets]
+		}
 		if (x < 0) != (y < 0) {
 			direction++
 		}
 		size += math.Abs(min(1500, math.Abs(float64(x)))-min(1500, math.Abs(float64(y)))) / 1500
 	}
-	for i, x := range a.Gaps {
-		timing += math.Abs(math.Log1p(float64(x))-math.Log1p(float64(b.Gaps[i]))) / math.Log1p(2100000)
+	for i := range n - 1 {
+		var x, y int32
+		if i < Packets-1 {
+			x, y = a.Gaps[i], b.Gaps[i]
+		} else {
+			x, y = a.Tail.Gaps[i-Packets+1], b.Tail.Gaps[i-Packets+1]
+		}
+		timing += math.Abs(math.Log1p(float64(x))-math.Log1p(float64(y))) / math.Log1p(2100000)
 	}
 	context := math.Abs(float64(a.Burst-b.Burst))/8 + math.Abs(math.Log1p(float64(a.PreviousMS))-math.Log1p(float64(b.PreviousMS)))/math.Log1p(10000)
 	if a.SameTransport != b.SameTransport {
 		context++
 	}
-	return (0.40*size+0.30*direction)/Packets + 0.20*timing/(Packets-1) + 0.10*context/3
+	return (0.40*size+0.30*direction)/float64(n) + 0.20*timing/float64(n-1) + 0.10*context/3
 }
 
 type Example struct {
@@ -101,7 +157,8 @@ func (m *Model) Learn(e Example) bool {
 		return false
 	}
 	count, oldest := 0, -1
-	for i, p := range *m {
+	for i := range *m {
+		p := &(*m)[i]
 		if p.Generation == e.Generation {
 			return false
 		}
@@ -166,7 +223,8 @@ func (m Model) Assess(scope, generation string, f Features) Assessment {
 	groups := map[string][RouteNeighbors]float64{}
 	best := math.Inf(1)
 	label := ""
-	for _, p := range m {
+	for i := range m {
+		p := &m[i]
 		if p.Scope != scope || p.Generation == generation {
 			continue
 		}
