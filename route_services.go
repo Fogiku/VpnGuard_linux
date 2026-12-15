@@ -84,8 +84,8 @@ func validateServices(services map[string]routeService) error {
 			return fmt.Errorf("приложение %q: проверьте ID и уникальность названия", s.Name)
 		}
 		names[name] = true
-		if s.CorrectFallback && s.LearnDPI == "" {
-			return fmt.Errorf("%s: для исправления маршрута выберите метку nDPI", s.Name)
+		if (s.RouteML || s.CorrectFallback) && s.LearnDPI == "" {
+			return fmt.Errorf("%s: для маршрутизации выберите метку nDPI", s.Name)
 		}
 		if s.LearnDPI != "" && !slices.Contains(dpiServiceNames, s.LearnDPI) {
 			return fmt.Errorf("%s: неизвестная метка приложения nDPI", s.Name)

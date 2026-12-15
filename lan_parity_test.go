@@ -63,7 +63,7 @@ func TestLANWGPolicyOrder(t *testing.T) {
 			if private || !strings.Contains(s, lan) || !strings.Contains(s, wg) {
 				t.Fatalf("unexpected set: %s", s)
 			}
-		})
+		}, nil)
 		for _, ip := range []string{wg, lan} {
 			if got := strings.Join(order[ip], ","); got != "first/block,call/direct,personal/direct,all/block" {
 				t.Errorf("private=%v %s: %s", private, ip, got)
@@ -375,6 +375,51 @@ else:
 		load()
 		tcp(allow)
 		denied(deny)
+	}
+
+	// With no matching static address, verify an ML condition on both
+	// ingress types. Both exits are direct, so check the actual nft counters.
+	gatewayConfig.values[behaviorKey] = "true"
+	rt.Services["office"] = routeService{Name: "Voice", LearnDPI: "Discord", RouteML: true, Domains: []string{"voice.invalid"}, Ports: []string{"tcp:30902"}}
+	rt.Profiles[0].Rules[1].Exit = "direct"
+	learnedServices.idle(time.Now())
+	defer learnedServices.clearML()
+	for _, client := range []string{lan, wg} {
+		key := dpiRouteKey{client, dest, "tcp", 30902}
+		observed := time.Now().Truncate(time.Second)
+		hint := dpiRouteHint{"unknown", owners[client], observed.Add(dpiRouteTTL), true}
+		class := mlClass{mlScope(rt, zones, key, owners[client]), "Discord"}
+		view := &behaviorView{validated: map[mlClass]int{class: 3}, predictions: map[string]string{}, strong: map[string]mlClass{}}
+		var samples []dpiSample
+		for _, id := range []string{"a", "b", "c"} {
+			view.predictions[id] = "Discord"
+			view.strong[id] = class
+			f := behaviorSample(id, "", observed, 150).example.Features
+			samples = append(samples, dpiSample{key, hint, dpiObservation{generation: id, features: &f}})
+		}
+		if !learnedServices.updateML(rt, zones, owners, samples, map[dpiRouteKey]dpiRouteHint{key: hint}, view, true, observed) {
+			t.Fatal("missing ML activation")
+		}
+		load()
+		tcp(lanPID)
+		tcp(wgPID)
+		out, code := run("nft", "-j", "list", "table", "inet", "vpnguard")
+		if code != 0 {
+			t.Fatal(out)
+		}
+		rows, _, err := parseRuleCounts(out, ruleLabels(), &zapretTraffic{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts := map[string]uint64{}
+		for _, row := range rows {
+			if row.Packets != nil {
+				counts[row.Tag] += *row.Packets
+			}
+		}
+		if counts["p1_call"] != 1 || counts["p1_all"] != 1 {
+			t.Fatalf("ML client %s, counters %v", client, counts)
+		}
 	}
 
 }

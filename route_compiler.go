@@ -46,11 +46,23 @@ func resolveRuleMatch(model Routes, r Rule, src string, services serviceSnapshot
 
 // Explicit overrides precede profile rules. Per-source defaults replace
 // only the profile default. Shared and private DNS follow the same order.
-func emitSourcePolicies(model Routes, zones []IngressZone, clients []WgClient, lanPolicies []lanNetwork, services serviceSnapshot, emit func(string, Rule, string), addSet func(string)) {
+func emitSourcePolicies(model Routes, zones []IngressZone, clients []WgClient, lanPolicies []lanNetwork, services serviceSnapshot, emit func(string, Rule, string), addSet func(string), emitML func(string, Rule, string)) {
 	profileRules := func(p Profile, src, prefix string, ips []string) {
 		for _, r := range p.Rules {
 			if !r.Last {
 				emit(src, r, prefix+"_"+r.ID)
+			}
+		}
+		// Speculative matches may replace only a fallback. Emit them
+		// after every explicit rule, including rules later in the profile.
+		if emitML != nil {
+			for _, ip := range ips {
+				for _, r := range model.Overrides[ip] {
+					emitML("ip saddr "+ip, r, "ov_"+ip+"_"+r.ID)
+				}
+			}
+			for _, r := range p.Rules {
+				emitML(src, r, prefix+"_"+r.ID)
 			}
 		}
 		for _, ip := range ips {
@@ -113,6 +125,11 @@ func emitSourcePolicies(model Routes, zones []IngressZone, clients []WgClient, l
 	}
 	for _, ip := range members[globalEgressID] {
 		src := "ip saddr " + ip
+		if emitML != nil {
+			for _, r := range model.Overrides[ip] {
+				emitML(src, r, "ov_"+ip+"_"+r.ID)
+			}
+		}
 		for _, r := range model.Overrides[ip] {
 			if r.Last {
 				emit(src, r, "ov_"+ip+"_"+r.ID)
@@ -126,9 +143,7 @@ func emitSourcePolicies(model Routes, zones []IngressZone, clients []WgClient, l
 		}
 		for _, p := range model.Profiles {
 			if p.ID == network.Object.Profile {
-				for _, rule := range p.Rules {
-					emit(network.match(), rule, "lan_"+network.ID+"_"+rule.ID)
-				}
+				profileRules(p, network.match(), "lan_"+network.ID, nil)
 			}
 		}
 	}
@@ -140,9 +155,7 @@ func emitSourcePolicies(model Routes, zones []IngressZone, clients []WgClient, l
 		}
 	}
 	if len(zones) != 0 && len(model.Profiles) != 0 {
-		for _, r := range model.Profiles[0].Rules {
-			emit("iifname "+ingressInterfaces(zones), r, "lan/"+model.Profiles[0].ID+"_"+r.ID)
-		}
+		profileRules(model.Profiles[0], "iifname "+ingressInterfaces(zones), "lan/"+model.Profiles[0].ID, nil)
 	}
 }
 

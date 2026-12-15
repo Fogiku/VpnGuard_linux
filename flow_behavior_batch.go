@@ -36,9 +36,10 @@ func (l *behaviorLearner) processBatch(batch []behaviorInput, now time.Time, res
 	type candidate struct {
 		example flowml.Example
 		joined  bool
-		guess   string
+		guess   flowml.Assessment
 	}
 	var training []candidate
+	failed := map[mlClass]bool{}
 	var queries []behaviorInput
 	for _, b := range batch {
 		e := b.example
@@ -59,10 +60,15 @@ func (l *behaviorLearner) processBatch(batch []behaviorInput, now time.Time, res
 			// A later explicit contradiction also invalidates a saved vote.
 			old := slices.IndexFunc(l.model, func(p flowml.Example) bool { return p.Generation == id })
 			if (ok && prev.label != "" && prev.label != e.Label) || (old >= 0 && l.model[old].Scope == e.Scope && l.model[old].Label != e.Label) {
+				if ok && prev.label != "" {
+					failed[mlClass{e.Scope, prev.label}] = true
+				}
 				if old >= 0 {
+					failed[mlClass{e.Scope, l.model[old].Label}] = true
 					l.model = slices.Delete(l.model, old, old+1)
 					l.dirty, l.savedAt = true, 0
 				}
+				failed[mlClass{e.Scope, e.Label}] = true
 				next.conflict = true
 				stats.conflicts++
 			} else if old < 0 {
@@ -99,7 +105,7 @@ func (l *behaviorLearner) processBatch(batch []behaviorInput, now time.Time, res
 	// earlier in the capture cannot make a later comparison look better.
 	for i, c := range training {
 		e := c.example
-		training[i].guess = l.model.Predict(e.Scope, e.Generation, e.Features)
+		training[i].guess = l.model.Assess(e.Scope, e.Generation, e.Features)
 	}
 	for _, c := range training {
 		if !l.model.Learn(c.example) {
@@ -110,18 +116,26 @@ func (l *behaviorLearner) processBatch(batch []behaviorInput, now time.Time, res
 			stats.joined++
 		}
 		l.dirty = true
-		if c.guess != "" {
+		if c.guess.Label != "" {
 			l.checked++
-			if c.guess == c.example.Label {
+			if c.guess.Label == c.example.Label {
 				l.matched++
+				if c.guess.Strong {
+					l.recordValidation(c.example)
+				}
+			} else {
+				failed[mlClass{c.example.Scope, c.guess.Label}] = true
+				failed[mlClass{c.example.Scope, c.example.Label}] = true
 			}
 		}
 	}
+	result.validated = l.validationCounts(now, failed)
+	result.strong = map[string]mlClass{}
 	stats.queries = len(queries)
 	for _, b := range queries {
 		e := b.example
-		guess, decision := l.model.Classify(e.Scope, e.Generation, e.Features)
-		switch decision {
+		a := l.model.Assess(e.Scope, e.Generation, e.Features)
+		switch a.Decision {
 		case flowml.InsufficientData:
 			stats.insufficient++
 		case flowml.Unfamiliar:
@@ -129,7 +143,10 @@ func (l *behaviorLearner) processBatch(batch []behaviorInput, now time.Time, res
 		case flowml.Ambiguous:
 			stats.ambiguous++
 		case flowml.Accepted:
-			result.predictions[b.generation] = guess
+			result.predictions[b.generation] = a.Label
+			if a.Strong {
+				result.strong[b.generation] = mlClass{e.Scope, a.Label}
+			}
 		}
 	}
 	return stats

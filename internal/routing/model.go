@@ -78,6 +78,7 @@ type LANObject struct {
 }
 
 type Service struct {
+	RouteML         bool     `json:"routeML,omitempty"`
 	CorrectFallback bool     `json:"correctFallback,omitempty"`
 	LearnDPI        string   `json:"learnDpi,omitempty"`
 	TemplateVersion string   `json:"templateVersion,omitempty"`

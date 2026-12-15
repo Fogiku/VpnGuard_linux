@@ -70,7 +70,7 @@ func (m *flowModule) Fields() []Field {
 		{Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: fmt.Sprintf("Чтение conntrack IPv4 раз в 15 секунд, до %d потоков TCP/UDP. Снимки хранятся в памяти. Наблюдения для приложений с включённым обучением сохраняются на диске до семи дней. Распознавание nDPI включается отдельно.", maxFlowRows)},
 		{Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: fmt.Sprintf("Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до %d поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям.", maxFlowRows)},
 		{Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP для внешних соединений клиентов LAN и активного входящего туннеля независимо от выбранного выхода. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."},
-		{Key: behaviorKey, Title: "Обучение по поведению потоков", Type: "bool", Value: cfg(behaviorKey, "false"), Help: "Локальная оценка приложения без DNS. Нужны снимки, события conntrack и nDPI. Хранит до 512 примеров за 7 дней. Прогнозы не меняют маршруты."},
+		{Key: behaviorKey, Title: "Обучение по поведению потоков", Type: "bool", Value: cfg(behaviorKey, "false"), Help: "Локальная оценка приложения без DNS. Нужны снимки, события conntrack и nDPI. Хранит до 512 примеров за 7 дней. Маршрутизация по ML включается отдельно для каждого приложения."},
 	}
 }
 func (m *flowModule) Set(k, v string) error {
@@ -393,6 +393,9 @@ func (m *flowModule) renderPage(offset, limit int, client string) []Table {
 					service, basis = prior, "nDPI · предыдущая метка этого соединения за последние 45 с"
 				} else if guess := m.behavior.predictions[o.generation]; guess != "" {
 					service, basis = guess, "Предположительно · ML · 3 похожих соединения"
+					if _, strong := m.behavior.strong[o.generation]; strong {
+						basis = "Предположительно · ML · высокое сходство с 5 соединениями"
+					}
 				}
 			}
 		}

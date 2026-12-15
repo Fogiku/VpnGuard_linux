@@ -187,6 +187,7 @@ func (m *flowModule) publishDPIRouteHints() {
 		hints := maps.Clone(dpiRoutes.hints)
 		dpiRoutes.Unlock()
 		changed = learnedServices.update(model, zones, samples, hints, now) || changed
+		changed = learnedServices.updateML(model, zones, owners, samples, hints, view.behavior, usable, now) || changed
 	}
 	if changed {
 		applySoonWithHistory("обновилась классификация nDPI", false)

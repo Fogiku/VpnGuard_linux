@@ -111,3 +111,26 @@ func TestNearIdenticalHTTPShapesStayUnknown(t *testing.T) {
 		t.Fatal("common HTTP pattern guessed")
 	}
 }
+
+func TestStrongAssessmentRequiresSupportAndSeparation(t *testing.T) {
+	var m Model
+	for i := range 5 {
+		for _, e := range []Example{
+			{"s", fmt.Sprint("a", i), "A", 123, pattern(150)},
+			{"s", fmt.Sprint("b", i), "B", 123, pattern(1400)},
+		} {
+			m.Learn(e)
+		}
+		a := m.Assess("s", "query", pattern(150))
+		if a.Strong != (i == 4) || i >= 2 && a.Label != "A" {
+			t.Fatal(i, a)
+		}
+	}
+	if a := m.Assess("s", "query", pattern(650)); a.Strong {
+		t.Fatal("distant sample", a)
+	}
+	m.Learn(Example{"s", "other", "C", 123, pattern(450)})
+	if a := m.Assess("s", "query", pattern(150)); a.Strong || a.Label != "A" {
+		t.Fatal("insufficient separation", a)
+	}
+}

@@ -65,7 +65,8 @@ func (p *dnsPeerStats) observeServiceDNS(name string, ips map[string]time.Time, 
 func (l *serviceLearning) revokeShared(client string, ips []string) {
 	l.Lock()
 	defer l.Unlock()
-	before := len(l.live)
+	before := len(l.live) + len(l.ml)
+	maps.DeleteFunc(l.ml, func(k dpiRouteKey, w mlWindow) bool { return k.source == client && slices.Contains(ips, k.destination) })
 	for key := range l.live {
 		if key.Client == client && slices.Contains(ips, key.IP) {
 			delete(l.live, key)
@@ -73,7 +74,7 @@ func (l *serviceLearning) revokeShared(client string, ips []string) {
 			l.dirty = true
 		}
 	}
-	if len(l.live) != before {
+	if len(l.live)+len(l.ml) != before {
 		applySoonWithHistory("общий IPv4 приложения nDPI", false)
 	}
 }
@@ -166,6 +167,7 @@ func serviceHash(parts ...string) string {
 }
 
 type serviceLearning struct {
+	ml map[dpiRouteKey]mlWindow
 	sync.Mutex
 	dir  string
 	rows map[serviceEndpoint]serviceEvidence
@@ -179,6 +181,7 @@ var learnedServices serviceLearning
 
 func (l *serviceLearning) load(now time.Time) {
 	if l.dir != DataDir || l.rows == nil {
+		l.ml = nil
 		l.dir, l.rows, l.live, l.dirty, l.failed = DataDir, map[serviceEndpoint]serviceEvidence{}, nil, false, false
 		var rows []serviceEvidence
 		if loadJSON(serviceLearningFile, &rows) && len(rows) <= serviceHistoryLimit {
@@ -220,6 +223,7 @@ func (l *serviceLearning) idle(now time.Time) {
 	defer l.Unlock()
 	l.load(now)
 	l.live = nil
+	l.ml = nil
 	_ = l.save()
 }
 
@@ -227,6 +231,7 @@ func (l *serviceLearning) forget(id string) error {
 	l.Lock()
 	defer l.Unlock()
 	l.load(time.Now())
+	maps.DeleteFunc(l.ml, func(_ dpiRouteKey, w mlWindow) bool { return w.service == id })
 	for key := range l.rows {
 		if key.Service == id {
 			delete(l.rows, key)
@@ -430,7 +435,7 @@ func (l *serviceLearning) report(id string, s routeService, now time.Time) any {
 		rows = append(rows, row)
 	}
 	slices.SortFunc(rows, func(a, b serviceObservation) int { return int(b.Last - a.Last) })
-	return map[string]any{"rows": rows, "saveFailed": l.failed}
+	return map[string]any{"rows": rows, "saveFailed": l.failed, "mlRows": l.mlReport(id, s, now)}
 }
 
 // Display-only inference. A new IPv4 may be suggested for a known exact

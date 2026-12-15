@@ -68,10 +68,13 @@ type behaviorLearner struct {
 	model            flowml.Model
 	dirty            bool
 	recent           map[string]behaviorEvidence
+	validation       map[mlClass][]mlProof
 	checked, matched int // comparisons on previously unseen labelled flows this run
 	savedAt          int64
 }
 type behaviorView struct {
+	strong      map[string]mlClass
+	validated   map[mlClass]int
 	predictions map[string]string
 	previous    map[string]string
 	table       Table
@@ -117,6 +120,7 @@ func (m *flowModule) clearBehavior() (string, error) {
 		return "", fmt.Errorf("не удалось очистить поведенческую модель: %w", err)
 	}
 	m.learner = next
+	learnedServices.clearML()
 	m.mu.Lock()
 	m.behavior = nil
 	m.mu.Unlock()
@@ -149,12 +153,8 @@ func behaviorInputs(view *flowModule, scopes map[string]string, owners map[strin
 			continue
 		}
 		label := dpiServiceName(o.Flow.Application)
-		if label == "" {
-			switch strings.ToLower(o.Flow.Application) {
-			case "unknown", "tls", "quic", "http", "https":
-			default:
-				continue
-			}
+		if label == "" && !genericBehaviorLabel(o.Flow.Application) {
+			continue
 		}
 		scope := scopes[r.Source+"/"+r.Protocol]
 		if scope == "" {
@@ -177,6 +177,7 @@ func (m *flowModule) updateBehavior(now time.Time) {
 	ready := behaviorReady()
 	if !ready {
 		l.recent = nil
+		l.validation = nil
 	}
 	if !cfgBool(behaviorKey, false) {
 		if err := l.save(now.Unix()); err != nil {
@@ -202,8 +203,8 @@ func (m *flowModule) updateBehavior(now time.Time) {
 		}
 		batch := behaviorInputs(view, scopes, owners, now)
 		stats := l.processBatch(batch, now, result)
-		result.table.Rows = behaviorRows(l.model, scopes)
-		t.Note = fmt.Sprintf("В памяти %d из %d примеров за 7 дней. Последняя выборка добавила %d. Оценено %d из %d неизвестных потоков с подходящими данными. Для сравнения нужны два приложения по три разных соединения каждое у одного клиента с одним транспортом. Прогнозы не меняют маршруты.", len(l.model), flowml.MaxExamples, stats.added, len(result.predictions), stats.queries)
+		result.table.Rows = behaviorRows(l.model, scopes, result.validated)
+		t.Note = fmt.Sprintf("В памяти %d из %d примеров за 7 дней. Последняя выборка добавила %d. Оценено %d из %d неизвестных потоков с подходящими данными. Для сравнения нужны два приложения по три разных соединения каждое у одного клиента с одним транспортом. Маршрутизация по ML включается отдельно для приложения. Для неё нужны три верных проверки по nDPI и три разных соединения с сильным сходством.", len(l.model), flowml.MaxExamples, stats.added, len(result.predictions), stats.queries)
 		if stats.joined+len(result.previous)+stats.conflicts > 0 {
 			t.Note += fmt.Sprintf(" Примеров из разных выборок — %d. Потоков с предыдущей меткой nDPI — %d. Пропущено из-за конфликта меток — %d.", stats.joined, len(result.previous), stats.conflicts)
 		}
@@ -227,7 +228,7 @@ func (m *flowModule) updateBehavior(now time.Time) {
 	m.mu.Unlock()
 }
 
-func behaviorRows(model flowml.Model, scopes map[string]string) [][]string {
+func behaviorRows(model flowml.Model, scopes map[string]string, validated map[mlClass]int) [][]string {
 	counts := map[string]map[string]int{}
 	for _, e := range model {
 		if counts[e.Scope] == nil {
@@ -244,7 +245,7 @@ func behaviorRows(model flowml.Model, scopes map[string]string) [][]string {
 		var parts []string
 		for _, label := range dpiServiceNames {
 			if n := group[label]; n > 0 {
-				parts = append(parts, fmt.Sprintf("%s · %d", label, n))
+				parts = append(parts, fmt.Sprintf("%s · %d (проверки ML %d/3)", label, n, validated[mlClass{scope, label}]))
 			}
 		}
 		status := "Накопление примеров"

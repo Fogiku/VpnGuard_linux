@@ -370,6 +370,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 			if page == "route-services" {
 				routePage["dpiServices"] = dpiServiceNames
 				routePage["dpiRouting"] = dpiRoutingEnabled()
+				routePage["behaviorReady"] = behaviorReady()
 			}
 			routePage["catalogVersion"] = catalog.version
 			routePage["serviceDNS"] = routingDNS != nil && cfgBool("dns.enabled", true)

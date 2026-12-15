@@ -10,6 +10,7 @@ import (
 const (
 	Packets          = 8
 	Neighbors        = 3
+	RouteNeighbors   = 5
 	MaxExamples      = 512
 	MaxPerClass      = 24
 	RetentionSeconds = 7 * 86400
@@ -147,10 +148,22 @@ func (m Model) Predict(scope, generation string, f Features) string {
 // Classify keeps each class's nearest examples in one pass. Even a single
 // example from a competing class can veto an otherwise close match.
 func (m Model) Classify(scope, generation string, f Features) (string, Decision) {
+	a := m.Assess(scope, generation, f)
+	return a.Label, a.Decision
+}
+
+// Strong describes separation of observed examples, not a probability.
+type Assessment struct {
+	Label    string
+	Decision Decision
+	Strong   bool
+}
+
+func (m Model) Assess(scope, generation string, f Features) Assessment {
 	if !f.Valid() {
-		return "", InsufficientData
+		return Assessment{Decision: InsufficientData}
 	}
-	groups := map[string][Neighbors]float64{}
+	groups := map[string][RouteNeighbors]float64{}
 	best := math.Inf(1)
 	label := ""
 	for _, p := range m {
@@ -175,24 +188,28 @@ func (m Model) Classify(scope, generation string, f Features) (string, Decision)
 		groups[p.Label] = nearest
 	}
 	other := math.Inf(1)
-	ready := 0
+	ready, dense := 0, 0
 	for name, nearest := range groups {
 		if !math.IsInf(nearest[Neighbors-1], 1) {
 			ready++
+		}
+		if !math.IsInf(nearest[RouteNeighbors-1], 1) {
+			dense++
 		}
 		if name != label {
 			other = min(other, nearest[0])
 		}
 	}
 	if ready < 2 {
-		return "", InsufficientData
+		return Assessment{Decision: InsufficientData}
 	}
 	radius := groups[label][Neighbors-1]
 	if radius > 0.12 {
-		return "", Unfamiliar
+		return Assessment{Decision: Unfamiliar}
 	}
 	if other <= radius*1.3+0.025 {
-		return "", Ambiguous
+		return Assessment{Decision: Ambiguous}
 	}
-	return label, Accepted
+	r := groups[label][RouteNeighbors-1]
+	return Assessment{Label: label, Decision: Accepted, Strong: dense >= 2 && r <= 0.06 && other > 2*r+0.05}
 }

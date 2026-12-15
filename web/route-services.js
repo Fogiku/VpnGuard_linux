@@ -11,7 +11,7 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
   }
   function pRouteServices() {
     const view = ui.data.routes;
-    const key = 'route-services:'+JSON.stringify([view.revision,view.serviceDNS,view.catalogVersion,view.dpiRouting]);
+    const key = 'route-services:'+JSON.stringify([view.revision,view.serviceDNS,view.catalogVersion,view.dpiRouting,view.behaviorReady]);
     if (ui.lastPage === ui.page && ui.lastKey === key) return;
     const links = serviceUsage(view.configuration);
     const rows = serviceList(view).map(([id,s]) => {
@@ -20,7 +20,7 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
       const uses = links.get(id) || [];
       return `<article class="card service-entry"><div class="row"><div class="grow">
         <b>${esc(s.name)}</b> · <span class="sub">${!saved ? 'Общий справочник' : template ? 'Сохранённая версия' : 'Своё приложение'}</span>
-        <div class="n3">${esc(serviceSummary(s))}${s.learnDpi ? ' · Автодополнение nDPI · '+esc(s.learnDpi) : ''}${s.correctFallback ? ' · Исправление «Всё остальное»' : ''}</div></div>
+        <div class="n3">${esc(serviceSummary(s))}${s.learnDpi ? ' · Автодополнение nDPI · '+esc(s.learnDpi) : ''}${s.routeML ? ' · Маршрутизация ML' : ''}${s.correctFallback ? ' · Исправление «Всё остальное»' : ''}</div></div>
         <button data-service-edit="${esc(id)}">Состав и настройка</button>
         ${saved && !template ? `<button class="bad" data-service-delete="${esc(id)}"${uses.length ? ' disabled title="Сначала измените связанные правила"' : ''}>Удалить</button>` : ''}</div>
         <div class="sub">${uses.length ? 'Правила · '+esc(uses.join(' / ')) : 'Нет связанных правил'}</div></article>`;
@@ -61,6 +61,9 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
       <span class="help">Выберите метку этого приложения. Требуется активное правило. Обычно нужны два разных соединения с ответом. Для новых соединений того же устройства учитываются IPv4, транспорт и порт. Свежая метка действует до 45 секунд. История хранится отдельно до 7 дней.</span>
       <label><input id="service-correct" type="checkbox" ${current?.correctFallback ? 'checked' : ''} ${current?.learnDpi ? '' : 'disabled'}> Исправлять выход «Всё остальное» по первой метке nDPI</label>
       <span class="help">Одна проверенная метка с ответом включает правило для новых соединений к этому адресу и порту. При смене выхода шлюз сбросит привязку только распознанного потока из «Всё остальное». TCP может прерваться. Общий IP может затронуть другие приложения.</span>
+      <label><input id="service-ml" type="checkbox" ${current?.routeML ? 'checked' : ''} ${current?.learnDpi ? '' : 'disabled'}> Направлять неизвестные потоки по прогнозу ML</label>
+      <span class="help">После трёх верных проверок по nDPI нужны три разных соединения с высоким сходством за 45 секунд. Оценка применяется перед «Всё остальное» для новых подключений к тому же IPv4 и порту. На общем IP возможна ошибка. При включённом исправлении выхода можно также переключить распознанный активный UDP-поток. TCP по прогнозу не сбрасывается.</span>
+      ${view.behaviorReady ? '' : '<div class="note warn">Для маршрутизации по ML включите «Обучение по поведению потоков» в «Потоках».</div>'}
       ${view.dpiRouting ? '' : '<div class="note warn">Для работы включите сбор снимков, события соединений и nDPI в «Потоках», а также «Сохранять маршрут соединений» в разделе «Интернет».</div>'}</div>
       ${saved ? `<details id="service-observations"><summary>Автоматически найденные домены и IPv4</summary>
         <p class="sub">Домен виден при однозначном ответе DNS этому устройству. Сохранённое наблюдение требует свежего подтверждения nDPI. Кнопки добавляют запись в ручной список. После сохранения она будет действовать во всех связанных правилах. Общий IP может затронуть другие сервисы.</p>
@@ -79,9 +82,12 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
       const current = ++request;
       history.textContent = 'Загрузка…';
       try {
-        const {rows,saveFailed} = await get('routes/service-learning?service='+encodeURIComponent(id));
+        const {rows,saveFailed,mlRows=[]} = await get('routes/service-learning?service='+encodeURIComponent(id));
         if (request !== current) return;
         history.innerHTML = (saveFailed ? '<p class="note warn">Ошибка записи на диск. Новые наблюдения пока только в памяти.</p>' : '') +
+          mlRows.map(r => `<div class="card"><b>ML · ${esc(r.app)} · ${r.count}/3</b>
+            <div>${esc(r.client)} → ${esc(r.ip)} · ${esc(r.protocol)}:${esc(r.port)}</div>
+            <div class="sub">${r.until ? 'Порог достигнут · до '+displayDate(r.until*1000) : 'Ожидание других соединений'}</div></div>`).join('') +
           (rows.map((r,i) => {
             const status = r.until ? 'Свежая метка до '+displayDate(r.until*1000) : r.confirmed ? 'Подтверждено · история' : 'Одно наблюдение · история';
             return `<div class="card"><b>${esc(r.domain || 'Без подтверждённого имени')}</b>
@@ -90,7 +96,7 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
               <div class="row"><span class="grow">${esc(status)}</span>
               ${r.domain ? `<button type="button" data-promote="domains" data-index="${i}">+ Точное имя</button>` : ''}
               <button type="button" data-promote="addresses" data-index="${i}">+ Постоянный IPv4</button></div></div>`;
-          }).join('') || '<p class="sub">Нет наблюдений за последние 7 дней</p>');
+          }).join('') || '<p class="sub">Нет наблюдений nDPI за последние 7 дней</p>');
         history.querySelectorAll('[data-promote]').forEach(button => button.onclick = () => {
           const field = button.dataset.promote, r = rows[button.dataset.index], input = inputs[field];
           input.value = promoteObservation(input.value, field === 'domains' ? r.domain : r.ip, field);
@@ -137,9 +143,10 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
       for (const f of fields) $('service-'+f).value = (service[f] || []).join('\n');
     }
     $('service-learn').onchange = () => {
-      const correction = $('service-correct');
-      correction.disabled = !$('service-learn').value;
-      if (correction.disabled) correction.checked = false;
+      for (const control of [$('service-correct'), $('service-ml')]) {
+        control.disabled = !$('service-learn').value;
+        if (control.disabled) control.checked = false;
+      }
     };
     bindObservations(id);
     fill(current || {name:''});
@@ -161,6 +168,7 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
       const s = {name:$('service-name').value.trim()};
       if ($('service-learn').value) s.learnDpi = $('service-learn').value;
       if (s.learnDpi && $('service-correct').checked) s.correctFallback = true;
+      if (s.learnDpi && $('service-ml').checked) s.routeML = true;
       for (const f of fields) s[f] = [...new Set($('service-'+f).value.toLowerCase().split(/[\s,]+/).filter(Boolean))];
       if (!s.domains.length && !s.addresses.length) return toast('Добавьте домен, IPv4 или сеть',true);
       const copy = $('service-copy')?.value;

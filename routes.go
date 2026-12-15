@@ -651,6 +651,32 @@ func (table *routeTable) compileSources(plan *compiledRoutes, clients []WgClient
 	matches := make(map[string]ruleMatch)
 	dpiConditions := make(map[string][]dpiRouteMatch)
 	decisions := newRouteDecisions(table.controller, udpController, table.byOwner, table.model.Policy)
+	markFor := func(tag string, value int) string {
+		if value == 0 {
+			value = int(table.byOwner["block"].Mark)
+		}
+		pin := ""
+		if table.pinFlows {
+			pin = fmt.Sprintf("ct mark set (ct mark & 0xff00ffff) | 0x%x ", value<<16)
+		}
+		return fmt.Sprintf("counter meta mark set 0x%x %sreturn comment %q", value, pin, safeRuleTag(tag))
+	}
+	var emitML func(string, Rule, string)
+	if conditions := learnedServices.mlMatches(table.model, table.zones, dpiOwners, table.controller.now); len(conditions) > 0 {
+		emitML = func(src string, r Rule, tag string) {
+			id, ok := serviceID(r)
+			if !ok || r.Disabled || r.Last {
+				return
+			}
+			for _, condition := range conditions[id] {
+				value := decisions.mark(r.Exit, condition.protocol == "udp")
+				if value == 0 || value == int(table.byOwner["block"].Mark) {
+					continue
+				}
+				lines = append(lines, fmt.Sprintf("    %s ct state new %s %s", src, condition.expression, markFor(tag, value)))
+			}
+		}
+	}
 	emit := func(src string, r Rule, tag string) {
 		if r.Disabled {
 			return
@@ -658,16 +684,7 @@ func (table *routeTable) compileSources(plan *compiledRoutes, clients []WgClient
 		key := safeRuleTag(tag)
 		plan.order[key] = len(plan.order)
 		exitMark := decisions.mark(r.Exit, false)
-		markRule := func(value int) string {
-			if value == 0 {
-				value = int(table.byOwner["block"].Mark)
-			}
-			pin := ""
-			if table.pinFlows {
-				pin = fmt.Sprintf("ct mark set (ct mark & 0xff00ffff) | 0x%x ", value<<16)
-			}
-			return fmt.Sprintf("counter meta mark set 0x%x %sreturn comment %q", value, pin, safeRuleTag(tag))
-		}
+		markRule := func(value int) string { return markFor(tag, value) }
 		mk := markRule(exitMark)
 		emitApplicationMatch := func(d applicationMatch) {
 			value := table.byOwner[d.exit].Mark
@@ -792,7 +809,7 @@ func (table *routeTable) compileSources(plan *compiledRoutes, clients []WgClient
 			lines = append(lines, "    # правило пропущено: адреса не определились")
 		}
 	}
-	emitSourcePolicies(table.model, table.zones, clients, table.lanPolicies, services, emit, func(set string) { sets = append(sets, set) })
+	emitSourcePolicies(table.model, table.zones, clients, table.lanPolicies, services, emit, func(set string) { sets = append(sets, set) }, emitML)
 	return sets, lines
 }
 

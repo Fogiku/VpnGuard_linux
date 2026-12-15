@@ -7,7 +7,7 @@ import (
 )
 
 // Only the policy transaction sees these identities. Never reconstruct
-// candidates from the history file, DNS guesses or the behavior classifier.
+// candidates from the history file or DNS guesses.
 type dpiCorrection struct {
 	Until    int64           `json:"until"`
 	MAC      string          `json:"mac,omitempty"`
@@ -28,15 +28,30 @@ func (r *policyFlowRequest) addDPICorrections(plan compiledRoutes, m Routes, zon
 	for _, sample := range samples {
 		o, k, h := sample.observation, sample.key, sample.hint
 		app := dpiServiceName(h.label)
-		if app == "" || o.generation == "" || h.ambiguous || o.Flow.ConntrackID == nil || *o.Flow.ConntrackID == 0 {
+		if o.generation == "" || o.Flow.ConntrackID == nil || *o.Flow.ConntrackID == 0 {
 			continue
 		}
 		profile := lanProfile(m, zones, k.source)
 		scope := serviceHash(h.owner, profile)
 		var services map[string]bool
+		// ML may correct an active UDP fallback only when the operator
+		// opted into both features and this exact flow supplied a strong vote.
+		if app == "" && k.protocol == "udp" && genericBehaviorLabel(h.label) && behaviorReady() && view.behavior != nil {
+			w := l.ml[k]
+			if w.until() > now.Unix() && w.class == view.behavior.strong[o.generation] &&
+				w.class.scope == mlScope(m, zones, k, h.owner) && w.service == mlService(m, zones, k, w.class.label) && m.Services[w.service].CorrectFallback {
+				for _, v := range w.votes {
+					if v.generation == serviceHash(o.generation) {
+						services = map[string]bool{w.service: true}
+						h.expires = time.Unix(min(w.until(), h.expires.Unix()), 0)
+						break
+					}
+				}
+			}
+		}
 		for id, s := range learningRules(m, profile, k.source) {
 			key := serviceEndpoint{id, app, k.source, k.destination, k.protocol, k.port, scope}
-			if !s.CorrectFallback || s.LearnDPI != app || !serviceAllowsPort(s, k) || !l.live[key].After(now) {
+			if h.ambiguous || !s.CorrectFallback || s.LearnDPI != app || !serviceAllowsPort(s, k) || !l.live[key].After(now) {
 				continue
 			}
 			if services == nil {
