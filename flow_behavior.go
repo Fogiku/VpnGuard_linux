@@ -67,11 +67,13 @@ type behaviorLearner struct {
 	dir              string
 	model            flowml.Model
 	dirty            bool
+	recent           map[string]behaviorEvidence
 	checked, matched int // comparisons on previously unseen labelled flows this run
 	savedAt          int64
 }
 type behaviorView struct {
 	predictions map[string]string
+	previous    map[string]string
 	table       Table
 }
 
@@ -124,6 +126,8 @@ func (m *flowModule) clearBehavior() (string, error) {
 type behaviorInput struct {
 	generation string
 	example    flowml.Example
+	at         time.Time
+	key        dpiRowKey
 }
 
 // Only the original nDPI observation can teach the model. In particular,
@@ -136,7 +140,7 @@ func behaviorInputs(view *flowModule, scopes map[string]string, owners map[strin
 			continue
 		}
 		o, ok := labels[dpiKey(r)]
-		if !ok || o.features == nil || o.generation == "" || o.Last.After(now) || now.Sub(o.Last) >= dpiRouteTTL {
+		if !ok || o.generation == "" || o.Last.After(now) || now.Sub(o.Last) >= dpiRouteTTL {
 			continue
 		}
 		owner := owners[r.Source]
@@ -156,7 +160,11 @@ func behaviorInputs(view *flowModule, scopes map[string]string, owners map[strin
 		if scope == "" {
 			continue
 		}
-		batch = append(batch, behaviorInput{o.generation, flowml.Example{Scope: scope, Generation: serviceHash(o.generation), Label: label, Features: *o.features, At: o.Last.Unix()}})
+		e := flowml.Example{Scope: scope, Generation: serviceHash(o.generation), Label: label, At: o.Last.Unix()}
+		if o.features != nil {
+			e.Features = *o.features
+		}
+		batch = append(batch, behaviorInput{generation: o.generation, example: e, at: o.Last, key: dpiKey(r)})
 	}
 	return batch
 }
@@ -166,6 +174,10 @@ func behaviorInputs(view *flowModule, scopes map[string]string, owners map[strin
 func (m *flowModule) updateBehavior(now time.Time) {
 	l := &m.learner
 	l.load(now.Unix())
+	ready := behaviorReady()
+	if !ready {
+		l.recent = nil
+	}
 	if !cfgBool(behaviorKey, false) {
 		if err := l.save(now.Unix()); err != nil {
 			Log("WARN", "Не удалось удалить старые примеры ML: %v", err)
@@ -173,9 +185,9 @@ func (m *flowModule) updateBehavior(now time.Time) {
 		return
 	}
 	view := m.pageSnapshot()
-	result := &behaviorView{predictions: map[string]string{}, table: Table{Top: true, Title: "Поведенческая модель · локально", Cols: []string{"Клиент / транспорт", "Примеры по приложениям", "Состояние"}, Empty: "Нужны двусторонние выборки минимум из 8 пакетов с меткой nDPI."}}
+	result := &behaviorView{predictions: map[string]string{}, previous: map[string]string{}, table: Table{Top: true, Title: "Поведенческая модель · локально", Cols: []string{"Клиент / транспорт", "Примеры по приложениям", "Состояние"}, Empty: "Нужны 8 пакетов в обе стороны суммарно и метка nDPI для того же соединения."}}
 	t := &result.table
-	if behaviorReady() {
+	if ready {
 		rtMu.Lock()
 		model := rt
 		rtMu.Unlock()
@@ -189,39 +201,17 @@ func (m *flowModule) updateBehavior(now time.Time) {
 			}
 		}
 		batch := behaviorInputs(view, scopes, owners, now)
-		added, queries := 0, 0
-		for _, b := range batch {
-			e := b.example
-			if e.Label == "" {
-				continue
-			}
-			guess := l.model.Predict(e.Scope, e.Generation, e.Features)
-			if !l.model.Learn(e) {
-				continue
-			}
-			if guess != "" {
-				l.checked++
-				if guess == e.Label {
-					l.matched++
-				}
-			}
-			added++
-			l.dirty = true
-		}
-		for _, b := range batch {
-			e := b.example
-			if e.Label != "" {
-				continue
-			}
-			queries++
-			if guess := l.model.Predict(e.Scope, e.Generation, e.Features); guess != "" {
-				result.predictions[b.generation] = guess
-			}
-		}
+		stats := l.processBatch(batch, now, result)
 		result.table.Rows = behaviorRows(l.model, scopes)
-		t.Note = fmt.Sprintf("В памяти %d из %d примеров за 7 дней. Последняя выборка добавила %d. Оценено %d из %d неизвестных потоков с подходящими данными. Для сравнения нужны два приложения по три разных соединения каждое у одного клиента с одним транспортом. Прогнозы не меняют маршруты.", len(l.model), flowml.MaxExamples, added, len(result.predictions), queries)
+		t.Note = fmt.Sprintf("В памяти %d из %d примеров за 7 дней. Последняя выборка добавила %d. Оценено %d из %d неизвестных потоков с подходящими данными. Для сравнения нужны два приложения по три разных соединения каждое у одного клиента с одним транспортом. Прогнозы не меняют маршруты.", len(l.model), flowml.MaxExamples, stats.added, len(result.predictions), stats.queries)
+		if stats.joined+len(result.previous)+stats.conflicts > 0 {
+			t.Note += fmt.Sprintf(" Примеров из разных выборок — %d. Потоков с предыдущей меткой nDPI — %d. Пропущено из-за конфликта меток — %d.", stats.joined, len(result.previous), stats.conflicts)
+		}
+		if stats.queries > len(result.predictions) {
+			t.Note += fmt.Sprintf(" Причины пропуска прогноза ML за эту выборку. Недостаточно примеров — %d, нет трёх похожих соединений — %d, похожи разные приложения — %d.", stats.insufficient, stats.unfamiliar, stats.ambiguous)
+		}
 		if l.checked > 0 {
-			t.Note += fmt.Sprintf(" До добавления новых примеров прогноз совпал с меткой nDPI в %d из %d сравнений за сеанс. Пропуски не учитываются.", l.matched, l.checked)
+			t.Note += fmt.Sprintf(" На модели до каждой выборки прогноз совпал с меткой nDPI в %d из %d сравнений за сеанс. Пропуски не учитываются.", l.matched, l.checked)
 		}
 		if view.truncated {
 			t.Note += " Неполный снимок пропущен."

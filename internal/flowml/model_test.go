@@ -20,7 +20,7 @@ func TestAbstentionAndIsolation(t *testing.T) {
 		if !m.Learn(e) || m.Learn(e) {
 			t.Fatal("duplicate generation")
 		}
-		if i < 5 && m.Predict("one", "query", pattern(1400)) != "" {
+		if label, why := m.Classify("one", "query", pattern(1400)); i < 5 && (label != "" || why != InsufficientData) {
 			t.Fatal("premature classification")
 		}
 	}
@@ -32,11 +32,11 @@ func TestAbstentionAndIsolation(t *testing.T) {
 	}
 	outlier := pattern(120)
 	outlier.Sizes = [8]int32{1200, 1200, 1200, 1200, -1300, -1200, -1200, -1200}
-	if m.Predict("one", "query", outlier) != "" {
+	if label, why := m.Classify("one", "query", outlier); label != "" || why != Unfamiliar {
 		t.Fatal("unfamiliar shape accepted")
 	}
 	m.Learn(Example{"one", "rare", "C", 123, pattern(1360)})
-	if m.Predict("one", "query", pattern(1380)) != "" {
+	if label, why := m.Classify("one", "query", pattern(1380)); label != "" || why != Ambiguous {
 		t.Fatal("close competitor ignored")
 	}
 }

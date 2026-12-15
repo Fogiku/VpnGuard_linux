@@ -389,7 +389,9 @@ func (m *flowModule) renderPage(offset, limit int, client string) []Table {
 		}
 		if service == "Unknown" && m.behavior != nil && r.ConntrackID != nil {
 			if o, ok := labels[dpiKey(r)]; ok {
-				if guess := m.behavior.predictions[o.generation]; guess != "" {
+				if prior := m.behavior.previous[o.generation]; prior != "" {
+					service, basis = prior, "nDPI · предыдущая метка этого соединения за последние 45 с"
+				} else if guess := m.behavior.predictions[o.generation]; guess != "" {
 					service, basis = guess, "Предположительно · ML · 3 похожих соединения"
 				}
 			}

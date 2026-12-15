@@ -130,47 +130,69 @@ func Ready(counts map[string]int) bool {
 	return n >= 2
 }
 
-// An absolute radius rejects unfamiliar patterns even when only one
-// class is nearby. Sparse competing classes can veto a prediction.
+type Decision uint8
+
+const (
+	Accepted Decision = iota
+	InsufficientData
+	Unfamiliar
+	Ambiguous
+)
+
 func (m Model) Predict(scope, generation string, f Features) string {
+	label, _ := m.Classify(scope, generation, f)
+	return label
+}
+
+// Classify keeps each class's nearest examples in one pass. Even a single
+// example from a competing class can veto an otherwise close match.
+func (m Model) Classify(scope, generation string, f Features) (string, Decision) {
 	if !f.Valid() {
-		return ""
+		return "", InsufficientData
 	}
-	counts := map[string]int{}
+	groups := map[string][Neighbors]float64{}
 	best := math.Inf(1)
 	label := ""
 	for _, p := range m {
 		if p.Scope != scope || p.Generation == generation {
 			continue
 		}
-		counts[p.Label]++
-		if d := distance(p.Features, f); d < best {
-			best, label = d, p.Label
-		}
-	}
-	if !Ready(counts) || best > 0.12 || counts[label] < Neighbors {
-		return ""
-	}
-	other := math.Inf(1)
-	nearest := [Neighbors]float64{math.Inf(1), math.Inf(1), math.Inf(1)}
-	for _, p := range m {
-		if p.Scope != scope || p.Generation == generation {
-			continue
+		nearest, ok := groups[p.Label]
+		if !ok {
+			for i := range nearest {
+				nearest[i] = math.Inf(1)
+			}
 		}
 		d := distance(p.Features, f)
-		if p.Label != label {
-			other = min(other, d)
-			continue
+		if d < best {
+			best, label = d, p.Label
 		}
 		for i := range nearest {
 			if d < nearest[i] {
 				nearest[i], d = d, nearest[i]
 			}
 		}
+		groups[p.Label] = nearest
 	}
-	radius := nearest[Neighbors-1]
-	if radius > 0.12 || other <= radius*1.3+0.025 {
-		return ""
+	other := math.Inf(1)
+	ready := 0
+	for name, nearest := range groups {
+		if !math.IsInf(nearest[Neighbors-1], 1) {
+			ready++
+		}
+		if name != label {
+			other = min(other, nearest[0])
+		}
 	}
-	return label
+	if ready < 2 {
+		return "", InsufficientData
+	}
+	radius := groups[label][Neighbors-1]
+	if radius > 0.12 {
+		return "", Unfamiliar
+	}
+	if other <= radius*1.3+0.025 {
+		return "", Ambiguous
+	}
+	return label, Accepted
 }

@@ -1,0 +1,136 @@
+package main
+
+import (
+	"slices"
+	"time"
+	"vpnguard/internal/flowml"
+)
+
+// RAM only. Keep the first usable trace OR an explicit service label.
+// A generic observation must never extend the life of a previous label.
+type behaviorEvidence struct {
+	scope    string
+	key      dpiRowKey
+	at       time.Time
+	label    string
+	trace    flowml.Features
+	conflict bool
+}
+
+type behaviorStats struct {
+	added, joined, conflicts, queries   int
+	insufficient, unfamiliar, ambiguous int
+}
+
+func (l *behaviorLearner) processBatch(batch []behaviorInput, now time.Time, result *behaviorView) behaviorStats {
+	if l.recent == nil {
+		l.recent = make(map[string]behaviorEvidence)
+	}
+	for id, prev := range l.recent {
+		if prev.at.After(now) || now.Sub(prev.at) >= dpiRouteTTL {
+			delete(l.recent, id)
+		}
+	}
+
+	var stats behaviorStats
+	type candidate struct {
+		example flowml.Example
+		joined  bool
+		guess   string
+	}
+	var training []candidate
+	var queries []behaviorInput
+	for _, b := range batch {
+		e := b.example
+		id := e.Generation
+		prev, ok := l.recent[id]
+		if ok && (prev.scope != e.Scope || prev.key != b.key || b.at.Before(prev.at)) {
+			delete(l.recent, id)
+			ok = false
+		}
+		if ok && prev.conflict {
+			stats.conflicts++
+			continue
+		}
+		hasTrace := e.Features.Valid()
+		next := behaviorEvidence{scope: e.Scope, key: b.key, at: b.at, label: e.Label}
+		switch {
+		case e.Label != "":
+			// A later explicit contradiction also invalidates a saved vote.
+			old := slices.IndexFunc(l.model, func(p flowml.Example) bool { return p.Generation == id })
+			if (ok && prev.label != "" && prev.label != e.Label) || (old >= 0 && l.model[old].Scope == e.Scope && l.model[old].Label != e.Label) {
+				if old >= 0 {
+					l.model = slices.Delete(l.model, old, old+1)
+					l.dirty, l.savedAt = true, 0
+				}
+				next.conflict = true
+				stats.conflicts++
+			} else if old < 0 {
+				if !hasTrace && ok && prev.trace.Valid() {
+					e.Features = prev.trace
+					// Keep At as the time this example became complete.
+				}
+				if e.Features.Valid() {
+					training = append(training, candidate{example: e, joined: !hasTrace})
+				}
+			}
+		case ok && prev.label != "":
+			result.previous[b.generation] = prev.label
+			if hasTrace && !slices.ContainsFunc(l.model, func(p flowml.Example) bool { return p.Generation == id }) {
+				e.Label = prev.label
+				training = append(training, candidate{example: e, joined: true})
+			}
+			continue
+		case hasTrace:
+			queries = append(queries, b)
+			if ok {
+				continue
+			}
+			next.trace = e.Features
+		default:
+			continue
+		}
+		if ok || len(l.recent) < maxFlowRows {
+			l.recent[id] = next
+		}
+	}
+
+	// Score all new labels against the same pre-training model. A row
+	// earlier in the capture cannot make a later comparison look better.
+	for i, c := range training {
+		e := c.example
+		training[i].guess = l.model.Predict(e.Scope, e.Generation, e.Features)
+	}
+	for _, c := range training {
+		if !l.model.Learn(c.example) {
+			continue
+		}
+		stats.added++
+		if c.joined {
+			stats.joined++
+		}
+		l.dirty = true
+		if c.guess != "" {
+			l.checked++
+			if c.guess == c.example.Label {
+				l.matched++
+			}
+		}
+	}
+	stats.queries = len(queries)
+	for _, b := range queries {
+		e := b.example
+		guess, decision := l.model.Classify(e.Scope, e.Generation, e.Features)
+		switch decision {
+		case flowml.InsufficientData:
+			stats.insufficient++
+		case flowml.Unfamiliar:
+			stats.unfamiliar++
+		case flowml.Ambiguous:
+			stats.ambiguous++
+		case flowml.Accepted:
+			result.predictions[b.generation] = guess
+		}
+	}
+	return stats
+}
