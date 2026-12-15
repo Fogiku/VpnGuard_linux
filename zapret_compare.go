@@ -65,11 +65,31 @@ func (m *zapret2) startComparison(request string, failure *siteCheck) {
 	if current < 0 {
 		// Pool qualification requires a running baseline. Bootstrap from a double
 		// measurement without declaring any of the candidates a proven reserve.
-		c.profiles = append(c.profiles, m.strat...)
+		network, now := m.mediaNetwork(), time.Now()
+		for _, p := range m.strat {
+			if p.mediaAllowed(network, now) {
+				c.profiles = append(c.profiles, p)
+			}
+		}
 	} else {
 		for _, i := range m.recoveryIndices(current) {
 			c.profiles = append(c.profiles, m.strat[i])
 		}
+	}
+	if len(c.profiles) == 1 && strictDiscord() {
+		m.compareStatus = discordMissing
+		if current >= 0 {
+			m.compareStatus = discordNoReserve
+		}
+		if request != "" {
+			if err := setCfg("zapret.compareRequest", ""); err != nil {
+				m.compareStatus = err.Error()
+			}
+		}
+		if current < 0 {
+			m.setSt(1, false, "Нужна проверка Discord", discordMissing)
+		}
+		return
 	}
 	m.compareBusy = true
 	m.compareStatus = "Начато сравнение в испытательной сети"
@@ -239,6 +259,10 @@ func (c *strategyComparison) run(m *zapret2) {
 			continue
 		}
 		i := m.index(p.Name)
+		if !m.strat[i].mediaAllowed(m.mediaNetwork(), time.Now()) {
+			scores[idx] = 0
+			continue
+		}
 		if !boot && c.pool && !slices.Contains(m.provenIndices(m.index(original), time.Now()), i) {
 			scores[idx] = 0
 			continue
@@ -327,6 +351,9 @@ func (c *strategyComparison) commit(m *zapret2, i int) error {
 	defer release()
 	if !c.valid(m) {
 		return errors.New("условия применения изменились")
+	}
+	if i < 0 || i >= len(m.strat) || !m.strat[i].mediaAllowed(m.mediaNetwork(), time.Now()) {
+		return errors.New(discordMissing)
 	}
 	previous := c.profiles[0].Name
 	runtime := m.scopedRuntimeArgs

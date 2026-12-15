@@ -119,6 +119,22 @@ class PolicyCutoverTest(unittest.TestCase):
 
         policy(2)
         self.assertEqual(ask('probe'), 'exit_a exit_a exit_a exit_a')
+        # Check the real nft counters against one selected forwarded tuple.
+        # Direct and zapret may share the same interface, so check the mark too.
+        import session_path
+        from unittest.mock import patch
+        media = next(r for r in snapshot()['rows'] if r['source']=='10.123.1.2' and r['destinationPort']==443)
+        for mark in (2, 3):
+            with patch.object(session_path, 'time') as clock:
+                clock.sleep.side_effect = lambda _: ask('probe')
+                observed = session_path.run(dict(media, zapretMark=mark))
+            self.assertEqual(len(observed['samples']), 6)
+            for interval in observed['samples']:
+                self.assertEqual(interval['zapretPackets'], int(mark == 2))
+                self.assertEqual({(p['interface'], p['direction'], p['packets']) for p in interval['paths']},
+                                 {('exit_a', 'original', 1), ('exit_a', 'reply', 1)})
+                self.assertTrue(all(p['bytes'] > 0 for p in interval['paths']))
+        self.assertNotIn('vg_session_', run('nft', 'list', 'tables'))
         original = {r['destinationPort']: r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.2'}
         peer_id = next(r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.3')
         planned = RULES.replace('$MARK', '3').replace('$PIN', str(3 << 16))

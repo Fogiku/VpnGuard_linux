@@ -25,7 +25,8 @@ func setup(t testing.TB) *simSys {
 	limMu.Unlock()
 	sim := newSim()
 	S = sim
-	gatewayConfig.values = map[string]string{}
+	// Legacy simulator fixtures have no client media traffic. Strict admission has separate tests.
+	gatewayConfig.values = map[string]string{discordStrictKey: "false"}
 	wgMod.d = wgData{}
 	wgMod.ensure()
 	for _, n := range []string{"Телефон", "Телевизор"} {

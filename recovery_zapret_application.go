@@ -111,6 +111,10 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 		result.Deployment = &applicationDeployment{"capacity", "Набор действующих профилей заполнен"}
 		return result, nil
 	}
+	if discordScopeBlocked(req.Target) {
+		result.Deployment = &applicationDeployment{"disabled", "Для временного профиля Discord нет отдельных подтверждений голоса и стрима"}
+		return result, nil
+	}
 	if !zapretApplicationAutoEnabled() {
 		result.Deployment = &applicationDeployment{"disabled", "Автоматическое применение профилей выключено"}
 		return result, nil
@@ -182,7 +186,7 @@ func (m *zapret2) commitApplicationProfileLocked(ctx context.Context, req Recove
 		}
 	}
 	for i := range proposed {
-		if !proposed[i].allowed() || (!proposed[i].Expires.IsZero() && !proposed[i].Expires.After(now)) {
+		if discordScopeBlocked(proposed[i].Target) || !proposed[i].allowed() || (!proposed[i].Expires.IsZero() && !proposed[i].Expires.After(now)) {
 			return false
 		}
 		if proposed[i].Expires.IsZero() {

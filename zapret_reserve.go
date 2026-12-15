@@ -42,7 +42,11 @@ func (m *zapret2) recoveryIndices(current int) []int {
 		return gatewayScore(m.strat[order[i]].Last, total) > gatewayScore(m.strat[order[j]].Last, total)
 	})
 	var slots []int
+	network, now := m.mediaNetwork(), time.Now()
 	for _, i := range order {
+		if !m.strat[i].mediaAllowed(network, now) {
+			continue
+		}
 		args := reserveFamily(m.strat[i].Args)
 		if seen[args] {
 			continue
@@ -236,6 +240,9 @@ func (m *zapret2) admitReserve(r reserveReport) (string, error) {
 		return "", err
 	}
 	m.strat = next
+	if !profile.mediaAllowed(m.mediaNetwork(), time.Now()) {
+		return "Кандидат добавлен в список. Для резерва проверьте голос и стрим Discord.", nil
+	}
 	return "Кандидат добавлен в резерв: " + profile.Name, nil
 }
 

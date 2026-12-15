@@ -619,11 +619,12 @@ function strategyReport(table, name) {
     ${section('История проверок', ['Время UTC', 'Результат'], report?.History, 'Проверок ещё не было.')}</details>`;
 }
 function strategyCards(t, ti) {
-  return `<div class="strategy-list">${t.rows.map(([name, args, last, state, proof]) => {
+  return `<div class="strategy-list">${t.rows.map(([name, args, last, state, proof, media]) => {
     const actions = (t.actions || []).map((a, i) => `<button type="button" class="sq${a.danger ? ' bad' : ''}" data-ta="${ti}:${i}" data-row="${esc(name)}">${esc(a.title)}</button>`).join('');
     return `<article class="strategy-card${state === 'запущена' ? ' running' : ''}">
       <header><strong>${esc(name)}</strong><span>${esc(state)}</span></header>
       <div class="strategy-result">${esc(proof)}${last ? ' · ' + esc(last) : ''}</div>
+      ${media ? `<div class="strategy-result">${esc(media)} · <a href="#flows">Проверить сеанс</a></div>` : ''}
       <details data-details-key="zapret-args-${esc(name)}"><summary>Параметры nfqws2</summary><code>${esc(args)}</code></details>
       ${strategyReport(t, name)}<div class="strategy-actions">${actions}</div></article>`;
   }).join('')}</div>`;
@@ -688,7 +689,8 @@ function blockHtml(t, ti) {
       const [source,sp]=r[2].split(':'), [destination,dp]=r[3].split(':');
       const flow={source,destination,sourcePort:+sp,destinationPort:+dp,protocol:r[1],conntrackId:+r[6],zone:+r[7]};
       return `<option value="${esc(JSON.stringify(flow))}">${esc(r[11])} · ${esc(r[1])} · ${esc(r[2])} → ${esc(r[3])}</option>`;
-    }).join('')}</select></label><label>Сценарий <select name="scenario"><option value="voice">Двусторонний голос</option><option value="game">Игровая сессия</option></select></label><button>Проверить сеанс · 30 с</button></div></form>`;
+    }).join('')}</select></label><label>Сценарий <select name="scenario"><option value="discord-voice">Discord · голос RTC</option><option value="discord-stream">Discord · стрим</option><option value="voice">Двусторонний голос</option><option value="game">Игровая сессия</option></select></label><button>Проверить сеанс · 30 с</button></div>
+      <p class="sub">Для допуска Discord выберите стратегию вручную в <a href="#strategies">поиске стратегий</a>, переподключитесь к голосу и выберите новый UDP-поток клиента. Проверьте голос и стрим отдельно. Повторный замер отменяет прежний результат сценария.</p></form>`;
     flows = rows;
     const order = [11,14,12,1,2,3,5,9,13,8,10,0,4,6,7].filter(i => i < t.cols.length);
     t = {...t, cols:order.map(i => t.cols[i]), rows:rows.map(r => order.map(i => r[i])), empty:flowClient ? 'В текущем снимке нет потоков этого устройства.' : t.empty};
@@ -823,7 +825,11 @@ function pStrategies() {
     return;
   }
   const tests = (m.tables || []).find(t => t.id === 'zapret-tests');
-  const content = optimizerControls(ui.data.optimizer) + `<section class="card"><div class="sec">Ход испытаний</div><div id="zapret-progress">Получение статуса…</div>
+  const strict = (m.fields || []).find(f => f.key === 'zapret.requireDiscordMedia');
+  const mediaHelp = strict?.value === 'true' ? `<section class="card"><h3>Допуск Discord · две проверки</h3>
+    <p>Выберите стратегию вручную. В разделе <a href="#flows">«Потоки и приложения»</a> включите «Собирать снимки соединений» и «Наблюдать жизненный цикл соединений». Заново подключитесь к голосовому каналу и проверьте голос и стрим по 30 секунд на одном устройстве. После подтверждения верните выбор в <a href="#zapret">режим авто</a>.</p>
+    <p class="sub">Без обеих проверок за 24 часа автоматического переключения на этот профиль не будет. Если RTC не подключается или стрим не запускается, сбросьте прежние проверки в карточке стратегии.</p></section>` : '';
+  const content = mediaHelp + optimizerControls(ui.data.optimizer) + `<section class="card"><div class="sec">Ход испытаний</div><div id="zapret-progress">Получение статуса…</div>
     ${tests?.rows?.length ? `<table class="kv">${tests.rows.map(([key, value]) => `<tr><td>${esc(key === 'Очередь' ? 'История попыток' : key)}</td><td>${esc(value)}</td></tr>`).join('')}</table>` : ''}
     ${moduleActionsHtml(m, strategyAction)}</section>` +
     selectModuleTables(m, table => strategyTable(table) && table.id !== 'zapret-tests' && table.title !== 'Последнее автоматическое переключение');
@@ -1810,8 +1816,12 @@ async function refreshStrategyProgress() {
 setInterval(refreshStrategyProgress, 1000);
 
 async function checkClientSession(flow, scenario) {
-  const voice = scenario === 'voice';
-  modal(`<h3>${voice ? 'Проверка двустороннего голоса' : 'Проверка игровой сессии'}</h3><p>${voice ? 'Говорите по очереди с собеседником во время измерения.' : 'Оставайтесь в матче и выполняйте действия во время измерения.'}</p><p id="session-result" role="status">Измеряются пакеты выбранного соединения…</p>`);
+  const discord = scenario === 'discord-voice' || scenario === 'discord-stream';
+  const voice = scenario === 'voice' || scenario === 'discord-voice';
+  const title = voice ? 'Проверка двустороннего голоса' : discord ? 'Проверка стрима Discord' : 'Проверка игровой сессии';
+  const task = voice ? 'Говорите по очереди с собеседником во время измерения.' : discord ? 'Смотрите или передавайте видео в Discord все 30 секунд. Проверьте движение изображения и отсутствие зависаний.' : 'Оставайтесь в матче и выполняйте действия во время измерения.';
+  if (discord && flow.protocol !== 'udp') {toast('Выберите UDP-соединение Discord',true);return;}
+  modal(`<h3>${title}</h3><p>${task}</p><p id="session-result" role="status">Измеряются пакеты выбранного соединения…</p>`);
   const el = $('session-result');
   const report = await post('session-path',{flow,scenario},true);
   if (!el.isConnected) return;
@@ -1823,12 +1833,29 @@ async function checkClientSession(flow, scenario) {
     const cells = directions.map(d => '<td>' + packetList(sample.paths.filter(p => p.direction === d)) + '</td>');
     return '<tr><td>' + (i + 1) + '</td>' + cells.join('') + '</tr>';
   }).join('');
-  const choices = voice ? [['heardPeer','Я слышал собеседника'],['peerHeard','Собеседник слышал меня']] : [['connected','Соединение с матчем сохранялось'],['responsive','Игра отвечала на действия']];
+  const choices = voice ? [['heardPeer','Я слышал собеседника'],['peerHeard','Собеседник слышал меня']] : discord ? [['playing','Изображение стрима было видно'],['stable','Стрим шёл без зависаний и переподключений']] : [['connected','Соединение с матчем сохранялось'],['responsive','Игра отвечала на действия']];
   const bilateral = samples.filter(s => directions.every(d => s.paths.some(p => p.direction === d))).length;
   el.innerHTML = 'Интервалов с обменом в обе стороны: ' + bilateral + ' из ' + samples.length
     + '<table><thead><tr><th>Интервал · 5 с</th><th>Выход к серверу</th><th>Вход ответов от сервера</th></tr></thead><tbody>'
     + timeline + '</tbody></table>';
   el.insertAdjacentHTML('afterend', choices.map(([id,label])=>`<label class="field">${label}<select id="sess-${id}"><option value="unknown">Не проверено</option><option value="yes">Да</option><option value="no">Нет</option></select></label>`).join('')+'<button id="session-download">Скачать результат</button>');
+  if(discord){
+    const ticket=report.ticket;
+    delete report.ticket;
+    el.insertAdjacentHTML('beforebegin',`<p><b>${esc(report.strategy)}</b> · ${esc(report.detail)}</p>`);
+    if(ticket){
+      $('session-download').insertAdjacentHTML('beforebegin',`<div class="row"><label><input type="checkbox" id="sess-discord"> Это медиапоток выбранного сеанса Discord</label><button class="p" id="session-save">Сохранить для автоподбора</button></div><p role="status" id="session-saved"></p>`);
+      const save=$('session-save'), saved=$('session-saved');
+      save.onclick=async()=>{
+        const [first,second]=choices.map(([id])=>$('sess-'+id).value);
+        if(!$('sess-discord').checked||[first,second].includes('unknown')){saved.textContent='Подтвердите поток и ответьте на оба вопроса.';return;}
+        save.disabled=true;
+        const result=await post('session-path/discord',{ticket,belongs:'yes',first,second},true);
+        saved.textContent=result||$('toast').textContent;
+        if(!result)save.disabled=false;
+      };
+    }
+  }
   $('session-download').onclick=()=>{
     report.clientObservation=Object.fromEntries(choices.map(([id])=>[id,$('sess-'+id).value]));
     const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));

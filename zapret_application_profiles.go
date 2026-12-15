@@ -170,6 +170,8 @@ func (m *zapret2) applyZapretArgs(name, args string) bool {
 		m.startErr = "nfqws2 завершился при запуске — проверьте журнал службы"
 		return false
 	}
+	m.mediaStarted = time.Now()
+	m.mediaPending = discordSession{}
 	m.running, m.installedArgs = name, args
 	return true
 }

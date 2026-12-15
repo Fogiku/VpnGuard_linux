@@ -7,6 +7,7 @@ import (
 )
 
 func TestPoolAdmissionAndExpiry(t *testing.T) {
+	setup(t)
 	now := time.Now()
 	m := &zapret2{strat: builtinZapretStrategies()}
 	for i := range m.strat {
@@ -52,6 +53,7 @@ func TestProfileFailureRetention(t *testing.T) {
 }
 
 func TestDistinctReserveFamilies(t *testing.T) {
+	setup(t)
 	a, _ := compileDraftSteps([]string{"fake", "multisplit"})
 	b, _ := compileDraftSteps([]string{"multisplit", "fake"})
 	c, err := compileDraftSteps([]string{"fakedsplit", "quic_initial"})

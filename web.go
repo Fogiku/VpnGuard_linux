@@ -900,6 +900,9 @@ func registerExperimentsAPI(api apiRegistrar, str apiText) {
 		}
 		return resetManagedFlows()
 	})
+	api("session-path/discord", true, func(b map[string]json.RawMessage) (any, error) {
+		return mod("zapret").(*zapret2).mediaFeedback(str(b, "ticket"), str(b, "belongs"), str(b, "first"), str(b, "second"))
+	})
 	api("session-path", true, func(b map[string]json.RawMessage) (any, error) {
 		var flow flowRow
 		if err := json.Unmarshal(b["flow"], &flow); err != nil {

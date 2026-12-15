@@ -71,7 +71,11 @@ func (m *zapret2) provenIndices(current int, now time.Time) []int {
 	if current >= 0 {
 		seen[reserveFamily(m.strat[current].Args)] = true
 	}
+	network := m.mediaNetwork()
 	for i, s := range m.strat {
+		if !s.mediaAllowed(network, now) {
+			continue
+		}
 		if s.Proof == nil || !s.Proof.Passed || seen[reserveFamily(s.Args)] || s.Proof.Key != m.poolKey(s.Args) || s.Proof.Checked.After(now) || now.Sub(s.Proof.Checked) >= 24*time.Hour {
 			continue
 		}
@@ -328,6 +332,9 @@ func (m *zapret2) completeReserveTrial(job reserveTrialJob, trial isolatedResult
 	}
 	next[i].Proof = &reserveProof{Key: key, Checked: time.Now().UTC(), Passed: passed}
 	next[i].Last = status
+	if passed && !next[i].mediaAllowed(m.mediaNetwork(), time.Now()) {
+		m.poolStatus = candidate.Name + " · испытание в изолированной сети пройдено. Для резерва нужны проверки голоса и стрима Discord."
+	}
 	if next[i].failureExpired(key, passed, time.Now()) && m.canPrune(next[i]) {
 		next = slices.Delete(next, i, i+1)
 		m.poolStatus = "Удалена стратегия после повторной неудачной проверки: " + candidate.Name
@@ -475,6 +482,9 @@ func (m *zapret2) invalidateProof(i int) {
 func (m *zapret2) poolTestTable() Table {
 	now := time.Now()
 	rows := [][]string{{"Подтверждено резервов", fmt.Sprintf("%d из %d", len(m.poolSlots(m.index(m.running), now)), reservePoolTarget)}}
+	if strictDiscord() {
+		rows = append(rows, []string{"Допуск Discord", "Обязательны голос и стрим на одном устройстве за 24 часа. Проверка Gateway не подтверждает медиасеанс."})
+	}
 	if m.poolLastTrial != "" {
 		rows = append(rows, []string{"Последнее испытание резерва", m.poolLastTrial})
 	}

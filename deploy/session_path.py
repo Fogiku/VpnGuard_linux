@@ -28,6 +28,8 @@ def run(flow):
     rules = [f'add table inet {table}',
              f'add chain inet {table} observe {{ type filter hook forward priority 100; policy accept; }}']
     names = {}
+    if flow.get("zapretMark"):
+        rules.append(f'add rule inet {table} observe {match} ct direction original meta mark {int(flow["zapretMark"])} counter comment "zapret-route"')
     for direction, selector, chain in [('original', 'oif', 'path_tx'), ('reply', 'iif', 'path_rx')]:
         rules.append(f'add chain inet {table} {chain}')
         rules.append(f'add rule inet {table} observe {match} ct direction {direction} jump {chain}')
@@ -44,18 +46,24 @@ def run(flow):
             time.sleep(5)
             data = json.loads(nft('-j', 'list', 'table', 'inet', table))
             interval = []
+            zapret_packets = 0
             for item in data['nftables']:
                 rule = item.get('rule', {})
                 tag = rule.get('comment')
-                if tag not in names:
+                if tag not in names and tag != "zapret-route":
                     continue
-                count = next(e['counter']['packets'] for e in rule['expr'] if 'counter' in e)
-                delta = count - previous.get(tag, 0)
+                count = next(e['counter'] for e in rule['expr'] if 'counter' in e)
+                before = previous.get(tag, {"packets": 0, "bytes": 0})
+                delta = count["packets"] - before["packets"]
                 previous[tag] = count
-                if delta:
+                if tag == "zapret-route":
+                    zapret_packets = delta
+                elif delta:
                     direction, iface = names[tag]
-                    interval.append(dict(direction=direction, interface=iface, packets=delta))
-            samples.append(dict(at=datetime.datetime.now(datetime.timezone.utc).isoformat(), paths=interval))
+                    interval.append(dict(direction=direction, interface=iface, packets=delta,
+                                         bytes=count["bytes"] - before["bytes"]))
+            samples.append(dict(at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                paths=interval, zapretPackets=zapret_packets))
     finally:
         nft('delete', 'table', 'inet', table)
     return dict(started=started, samples=samples)

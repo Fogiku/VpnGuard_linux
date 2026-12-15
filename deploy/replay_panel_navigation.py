@@ -479,6 +479,8 @@ def replay(binary, executable):
                     page.keyboard.press("Escape")
 
                     visit("Поиск стратегий")
+                    expect(content.get_by_text("Допуск Discord · две проверки", exact=True)).to_be_visible()
+                    expect(content.get_by_text("Сбросить проверки Discord", exact=True).first).to_be_visible()
                     expect(page.locator("#flow-watch")).to_be_visible()
                     content.get_by_role("button", name="Начать поиск").click()
                     expect(content.get_by_text("Включена · в очереди", exact=False)).to_be_visible()
