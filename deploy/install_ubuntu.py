@@ -363,7 +363,7 @@ def write_or_check(path, data, mode):
         raise ValueError(f"Неожиданные права доступа к {path}")
 
 
-def first_install(args, binary, digest, arch, version, ubuntu, tls):
+def first_install(args, binary, digest, arch, version, ubuntu, tls, initial=None):
     data = Path("/var/lib/vpnguard")
     config = Path("/etc/vpnguard")
     units = Path("/etc/systemd/system")
@@ -380,6 +380,8 @@ def first_install(args, binary, digest, arch, version, ubuntu, tls):
     existing = receipt.exists()
     if receipt.is_symlink():
         raise ValueError("Недопустимый файл журнала установки")
+    if existing and initial is not None:
+        raise ValueError("Шлюз уже установлен. Откройте действующую панель.")
     if existing:
         record = json.loads(receipt.read_text())
         if record.get("version") != version or record.get("sha256") != digest:
@@ -408,7 +410,7 @@ def first_install(args, binary, digest, arch, version, ubuntu, tls):
                               **{"modules." + name: "false" for name in ("wg-client", "external-tun", "openvpn", "openconnect", "sstp")},
                               "net.defaultLANProfile": "true", "modules.wg": "false", "modules.telemost": "false", "awg.enabled": "false",
                               "flows.enabled": "true", "flows.eventsEnabled": "true", "flows.dpiEnabled": "false",
-                              "zapret.enabled": "false"})
+                              "zapret.enabled": "false", **(initial or {})})
     token = json.loads(settings.read_text())["web.token"]
     if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{32,128}", token):
         raise ValueError("Сохранённый пароль панели повреждён")
@@ -454,7 +456,17 @@ def key_values(values, allowed):
     return result
 
 
-def main():
+def wait_pending(folder, attempts=40):
+    # routingReady can become true just before the initial route commit
+    # finishes. Wait for that writer without touching any pending record.
+    for _ in range(attempts):
+        if not any((folder / f"{op}-pending.json").exists() for op in ("release", "routes", "wg", "netplan")):
+            return
+        time.sleep(0.25)
+    raise RuntimeError("Перед установкой модулей завершите незакрытое изменение шлюза")
+
+
+def main(argv=None, *, initial=None, activations=None, progress=lambda message: None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, help="Собранный локально агент вместо загрузки выпуска")
     parser.add_argument("--binary-sha256", help="Ожидаемый SHA-256 локального агента")
@@ -467,7 +479,7 @@ def main():
     parser.add_argument("--tls-cert", type=Path)
     parser.add_argument("--tls-key", type=Path)
     parser.add_argument("--plan", action="store_true", help="Показать план без изменений")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     version = source_version()
     arch = PACKAGE_ARCH.get(platform.machine())
     if not arch:
@@ -499,12 +511,13 @@ def main():
     os.umask(0o077)
     with install_lock(), tempfile.TemporaryDirectory(prefix="vpnguard-install-") as directory:
         stage = Path(directory)
+        progress("Проверка сборки " + version + " · " + arch)
         binary, digest = stage_binary(stage, version, arch, args.binary, args.binary_sha256)
         artifacts = copy_artifacts(args, stage, arch)
-        receipt, record = first_install(args, binary, digest, arch, version, ubuntu, tls)
-        if args.module and any((receipt.parent / f"{operation}-pending.json").exists()
-                               for operation in ("release", "routes", "wg", "netplan")):
-            raise RuntimeError("Перед установкой модулей завершите незакрытое изменение шлюза")
+        progress("Установка зависимостей, запуск шлюза и проверка панели")
+        receipt, record = first_install(args, binary, digest, arch, version, ubuntu, tls, initial)
+        if args.module:
+            wait_pending(receipt.parent)
         apt_modules = {"wireguard", "amneziawg", "meduza", "ipsec", "openvpn"}
         apt_error = ""
         if apt_modules.intersection(args.module):
@@ -520,9 +533,21 @@ def main():
             try:
                 if module in apt_modules and apt_error:
                     raise ValueError(apt_error)
+                progress("Установка модуля · " + module)
                 message = install_module(module, artifacts.get(module), args, token)
                 state = "configuration-required"
-                if module in {"ndpi", "zapret2"} and record["modules"].get(module, {}).get("state") in (None, "failed"):
+                if activations is not None:
+                    controls = activations.get(module, ())
+                    for control in controls:
+                        wait_pending(receipt.parent)
+                        panel_post(token, "/api/modules/lifecycle", {"id": control, "enabled": True}, timeout=180)
+                    if controls:
+                        state = "ready"
+                        message = "Включено · " + ", ".join(controls)
+                        if module not in {"ndpi", "zapret2", "wireguard"} or "wg-client" in controls:
+                            state = "configuration-required"
+                            message += ". Добавьте профиль или данные подключения в панели."
+                elif module in {"ndpi", "zapret2"} and record["modules"].get(module, {}).get("state") in (None, "failed"):
                     control = {"ndpi": "dpi", "zapret2": "zapret"}[module]
                     panel_post(token, "/api/modules/lifecycle", {"id": control, "enabled": True})
                     state, message = "ready", "Установлен и включён"
@@ -534,6 +559,10 @@ def main():
                 failed.append(module)
             record["modules"][module] = {"state": state, "message": message}
             write_json(receipt, record)
+        if initial is not None:
+            progress("Проверка установленных служб")
+            check_panel(token, version)
+            check_https(args)
         print(f"VpnGuard {version} готов. Локальная панель {PANEL}/#setup")
         if args.https:
             print(f"Панель управления https://{args.https}/#setup")

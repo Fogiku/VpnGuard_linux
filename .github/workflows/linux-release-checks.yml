@@ -266,3 +266,16 @@ jobs:
       - name: Report gateway startup failures
         if: failure()
         run: sudo journalctl -u vpnguard.service -u wg-quick@wg_server.service -n 40 --no-pager
+  web-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install a fresh gateway through the HTTPS wizard
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/vpnguard-web-candidate" .
+          sudo env VPNGUARD_DISPOSABLE_WEB_INSTALL=1 python3 -B deploy/replay_setup_web.py "$RUNNER_TEMP/vpnguard-web-candidate"

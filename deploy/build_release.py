@@ -19,6 +19,15 @@ def release_changes(log, version):
     raise ValueError(f"missing release notes for {version}")
 
 
+def installer_checksums(repo):
+    # The standalone web wizard only fetches these files, pinned to source.
+    files = ["core.go", "deploy/install_ubuntu.py", "deploy/install-olcrtc.sh",
+             "deploy/install_whitelist_bypass.py", "deploy/vpnguard-whitelist-bypass.service", *("deploy/" + name for name in (
+                 "vpnguard.service", "vpnguard-nfqws2.service", "vpnguard-ingress-guard.service",
+                 "vpnguard-olcrtc-peer@.service", "vpnguard-olcrtc-adapter.service"))]
+    return {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in files}
+
+
 def build(directory):
     repo = Path(__file__).resolve().parent.parent
     def git(*args):
@@ -42,6 +51,7 @@ def build(directory):
         manifest["sha256"][arch] = hashlib.sha256(binary.read_bytes()).hexdigest()
     for name in ("guarded_update.py", "route_guard.py"):
         manifest["helpers"][name] = hashlib.sha256((repo / "deploy" / name).read_bytes()).hexdigest()
+    manifest["installer"] = installer_checksums(repo)
     data = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     if len(data) > 8192:
         raise ValueError("release manifest exceeds the updater limit")
