@@ -338,6 +338,7 @@ func (l *serviceLearning) update(m Routes, zones []IngressZone, samples []dpiSam
 				}
 				continue
 			}
+			direct := false
 			for _, sample := range batch[k] {
 				o := sample.observation
 				if o.generation == "" || sample.hint.owner != h.owner || sample.hint.label != h.label {
@@ -347,7 +348,15 @@ func (l *serviceLearning) update(m Routes, zones []IngressZone, samples []dpiSam
 				if dns && !n.at.After(o.First) && len(n.name) <= 253 && reDomain.MatchString(n.name) {
 					host = n.name
 				}
+				if sample.hint.expires.Equal(h.expires) && !sample.hint.ambiguous {
+					direct = true
+				}
 				l.observe(key, host, o)
+			}
+			// Single-observation mode must see the label in this session.
+			// A saved timestamp alone cannot activate it.
+			if s.CorrectFallback && !direct && !before[key].Equal(h.expires) {
+				continue
 			}
 			if row, ok := l.rows[key]; ok && row.Last+int64(dpiRouteTTL/time.Second) == h.expires.Unix() {
 				l.live[key] = h.expires
@@ -357,7 +366,7 @@ func (l *serviceLearning) update(m Routes, zones []IngressZone, samples []dpiSam
 	// Resolve domain corroboration after processing all addresses, including
 	// those from the same capture. Map iteration order must not affect policy.
 	for key := range l.live {
-		if row, ok := l.rows[key]; !ok || !l.confirmed(row, now) {
+		if row, ok := l.rows[key]; !ok || !m.Services[key.Service].CorrectFallback && !l.confirmed(row, now) {
 			delete(l.live, key)
 		}
 	}
@@ -384,7 +393,7 @@ func (l *serviceLearning) matches(id string, m Routes, zones []IngressZone, owne
 			continue
 		}
 		key := dpiRouteKey{e.Client, e.IP, e.Protocol, e.Port}
-		if serviceAllowsPort(s, key) {
+		if serviceAllowsPort(s, key) && (s.CorrectFallback || l.confirmed(l.rows[e], now)) {
 			out = append(out, key.match(owner, expires))
 		}
 	}

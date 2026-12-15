@@ -20,7 +20,7 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
       const uses = links.get(id) || [];
       return `<article class="card service-entry"><div class="row"><div class="grow">
         <b>${esc(s.name)}</b> · <span class="sub">${!saved ? 'Общий справочник' : template ? 'Сохранённая версия' : 'Своё приложение'}</span>
-        <div class="n3">${esc(serviceSummary(s))}${s.learnDpi ? ' · Автодополнение nDPI · '+esc(s.learnDpi) : ''}</div></div>
+        <div class="n3">${esc(serviceSummary(s))}${s.learnDpi ? ' · Автодополнение nDPI · '+esc(s.learnDpi) : ''}${s.correctFallback ? ' · Исправление «Всё остальное»' : ''}</div></div>
         <button data-service-edit="${esc(id)}">Состав и настройка</button>
         ${saved && !template ? `<button class="bad" data-service-delete="${esc(id)}"${uses.length ? ' disabled title="Сначала измените связанные правила"' : ''}>Удалить</button>` : ''}</div>
         <div class="sub">${uses.length ? 'Правила · '+esc(uses.join(' / ')) : 'Нет связанных правил'}</div></article>`;
@@ -58,7 +58,9 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
       `<option value="${esc(name)}"${current?.learnDpi === name ? ' selected' : ''}>${esc(name)}</option>`).join('');
     return `<div class="field"><label for="service-learn">Автоматическое дополнение по метке nDPI</label>
       <select id="service-learn"><option value="">Выключено</option>${choices}</select>
-      <span class="help">Выберите метку этого приложения. Требуются активное правило и два разных соединения с ответом. Для новых соединений того же устройства учитываются IPv4, транспорт и порт. Свежая метка действует до 45 секунд. История хранится отдельно до 7 дней.</span>
+      <span class="help">Выберите метку этого приложения. Требуется активное правило. Обычно нужны два разных соединения с ответом. Для новых соединений того же устройства учитываются IPv4, транспорт и порт. Свежая метка действует до 45 секунд. История хранится отдельно до 7 дней.</span>
+      <label><input id="service-correct" type="checkbox" ${current?.correctFallback ? 'checked' : ''} ${current?.learnDpi ? '' : 'disabled'}> Исправлять выход «Всё остальное» по первой метке nDPI</label>
+      <span class="help">Одна проверенная метка с ответом включает правило для новых соединений к этому адресу и порту. При смене выхода шлюз сбросит привязку только распознанного потока из «Всё остальное». TCP может прерваться. Общий IP может затронуть другие приложения.</span>
       ${view.dpiRouting ? '' : '<div class="note warn">Для работы включите сбор снимков, события соединений и nDPI в «Потоках», а также «Сохранять маршрут соединений» в разделе «Интернет».</div>'}</div>
       ${saved ? `<details id="service-observations"><summary>Автоматически найденные домены и IPv4</summary>
         <p class="sub">Домен виден при однозначном ответе DNS этому устройству. Сохранённое наблюдение требует свежего подтверждения nDPI. Кнопки добавляют запись в ручной список. После сохранения она будет действовать во всех связанных правилах. Общий IP может затронуть другие сервисы.</p>
@@ -81,7 +83,7 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
         if (request !== current) return;
         history.innerHTML = (saveFailed ? '<p class="note warn">Ошибка записи на диск. Новые наблюдения пока только в памяти.</p>' : '') +
           (rows.map((r,i) => {
-            const status = r.until ? 'Свежая метка до '+displayDate(r.until*1000) : r.confirmed ? 'Подтверждено · история' : '1 из 2 соединений';
+            const status = r.until ? 'Свежая метка до '+displayDate(r.until*1000) : r.confirmed ? 'Подтверждено · история' : 'Одно наблюдение · история';
             return `<div class="card"><b>${esc(r.domain || 'Без подтверждённого имени')}</b>
               <div>${esc(r.ip)} · ${esc(r.protocol)}:${esc(r.port)}</div>
               <div class="sub">nDPI · ${esc(r.app)} · клиент ${esc(r.client)} · ${esc(displayDate(r.last*1000))}</div>
@@ -134,6 +136,11 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
       $('service-name').value = service.name;
       for (const f of fields) $('service-'+f).value = (service[f] || []).join('\n');
     }
+    $('service-learn').onchange = () => {
+      const correction = $('service-correct');
+      correction.disabled = !$('service-learn').value;
+      if (correction.disabled) correction.checked = false;
+    };
     bindObservations(id);
     fill(current || {name:''});
     if (template) $('service-reset').onclick = () => { version = view.catalogVersion; fill(template); };
@@ -153,6 +160,7 @@ export function createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, 
       ev.preventDefault();
       const s = {name:$('service-name').value.trim()};
       if ($('service-learn').value) s.learnDpi = $('service-learn').value;
+      if (s.learnDpi && $('service-correct').checked) s.correctFallback = true;
       for (const f of fields) s[f] = [...new Set($('service-'+f).value.toLowerCase().split(/[\s,]+/).filter(Boolean))];
       if (!s.domains.length && !s.addresses.length) return toast('Добавьте домен, IPv4 или сеть',true);
       const copy = $('service-copy')?.value;

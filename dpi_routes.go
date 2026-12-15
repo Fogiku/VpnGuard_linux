@@ -253,6 +253,8 @@ func verifiedDPISamples(rows []flowRow, labels map[dpiRowKey]dpiObservation, own
 			continue
 		}
 		hint := dpiRouteHint{label: label, owner: owner, expires: expires, ambiguous: label == "unknown"}
+		// Preserve the verified kernel identity only for in-memory policy replay.
+		observation.Flow.ConntrackID = row.ConntrackID
 		samples = append(samples, dpiSample{key, hint, observation})
 	}
 	return samples

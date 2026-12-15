@@ -386,7 +386,10 @@ class InstalledClassifier:
         if left == {'meta': {'key': 'iifname'}}:
             value = iface
         elif left == {'ct': {'key': 'state'}}:
-            value = 'new'
+            # nft -n may render the IP_CT_NEW state bit as 8.
+            if isinstance(condition['right'], int) and condition['op'] == 'in':
+                return bool(condition['right'] & 8)
+            value = 8 if isinstance(condition['right'], int) else 'new'
         elif left == {'ct': {'key': 'direction'}}:
             value = 'original'
         elif left == {'&': [{'ct': {'key': 'mark'}}, 0xff0000]}:
@@ -395,6 +398,9 @@ class InstalledClassifier:
             header = left['payload']
             if header['protocol'] == 'ip':
                 value = row[{'saddr': 'source', 'daddr': 'destination'}[header['field']]]
+            elif header == {'protocol': 'ether', 'field': 'saddr'}:
+                # Available only for an individually verified LAN candidate.
+                value = row['dpiMAC']
             elif header['protocol'] in ('tcp', 'udp') and header['field'] == 'dport':
                 if header['protocol'] != row['protocol']:
                     return False
@@ -534,6 +540,17 @@ def retain_pin(permitted, pin, decision):
                 and decision[1] != 'local management bypass')
 
 
+def correct_fallback(request, key, pin, old, desired, row):
+    """Only override preservation for a verified fallback -> service transition."""
+    candidate = request.get('dpiFlows', {}).get(key)
+    if (not candidate or candidate['until'] <= time.time() or not row.get('seenReply')
+            or not old or not desired or not pin or old[0] != pin or desired[0] == pin
+            or not request['fallbackRules'].get(old[1])):
+        return False
+    service = request['correctionRules'].get(desired[1])
+    return bool(service and candidate['services'].get(service))
+
+
 def reconcile_policy(request, baseline=None):
     permitted = set(request.get('preservePins') or ())
     classifier = installed_classifier()
@@ -552,6 +569,7 @@ def reconcile_policy(request, baseline=None):
     same_guard = other is None or classifier.chains.get('lan_verify') == other.chains.get('lan_verify')
     addresses = None
     records, targets, fence = {}, [], []
+    corrections = {}
     seen = set()
     report = {'removed': 0, 'expired': 0, 'unknown': 0, 'rules': {}}
 
@@ -584,6 +602,9 @@ def reconcile_policy(request, baseline=None):
             if baseline is not None and key in baseline["flows"]:
                 seen.add(key)
             iface = interfaces.pop()
+            candidate = request.get('dpiFlows', {}).get(key)
+            if candidate and candidate.get('mac') and candidate['until'] > time.time():
+                row['dpiMAC'] = candidate['mac']
             decision = classifier.decide(row, iface)
             pin = row['mark'] >> 16 & 255
             if baseline is None:
@@ -592,18 +613,24 @@ def reconcile_policy(request, baseline=None):
                                 decision[1] if decision else None, bool(row['verifiedIngress'])]
                 if staged and decision:
                     desired = staged.decide(row, iface)
+                    correct = correct_fallback(request, key, pin, decision, desired, row)
                     if (desired and desired[0] != decision[0] and pin != desired[0]
-                            and not retain_pin(permitted, pin, desired)
+                            and (correct or not retain_pin(permitted, pin, desired))
                             and not uncertain_dns(request, staged, row['source'], decision[1], desired[1])):
+                        if correct:
+                            corrections[key] = list(desired)
                         # All components below are decoded from typed kernel attributes.
                         fence.append([str(row[k]) for k in
                                      ('source', 'destination', 'protocol', 'sourcePort', 'destinationPort', 'conntrackId')])
                 if len(records) > 65536:
                     raise ValueError('too many tracked flows')
             else:
-                if retain_pin(permitted, pin, decision):
-                    continue
                 known = baseline['flows'].get(key)
+                if retain_pin(permitted, pin, decision):
+                    # A new or reused tuple never inherits this exception.
+                    if (not known or baseline.get('corrections', {}).get(key) != list(decision)
+                            or not correct_fallback(request, key, pin, (known[0], known[4]), decision, row)):
+                        continue
                 if known is None:
                     # An old pin proves which classifier this concurrent flow used.
                     if decision and pin == decision[0]:
@@ -671,7 +698,7 @@ def reconcile_policy(request, baseline=None):
                 targets.append((rule, body[:4] + attribute(0x8001, attrs[1]) + attribute(12, attrs[12])))
         if baseline is None:
             return {'flows': records, 'chains': classifier.chains, 'sets': classifier.sets,
-                    'fence': fence, 'observed': classifier.observed,
+                    'fence': fence, 'corrections': corrections, 'observed': classifier.observed,
                     'expectedPolicy': staged.signature() if staged else None}
         # A conntrack entry can disappear while nft commits. Count it only when
         # its previously recorded tuple would have chosen a different exit.

@@ -4,9 +4,10 @@ import os
 import socket
 import subprocess
 import sys
+import time
 import unittest
 
-from flow_snapshot import InstalledClassifier, reconcile_policy, snapshot, uncertain_dns, retain_pin
+from flow_snapshot import InstalledClassifier, reconcile_policy, snapshot, uncertain_dns, retain_pin, flow_identity, correct_fallback
 
 
 def run(*args, data=None):
@@ -21,6 +22,25 @@ class PolicyCutoverTest(unittest.TestCase):
         self.assertFalse(retain_pin(set(), 17, (18, 'manual')))
         self.assertFalse(retain_pin({18}, 17, (18, 'removed')))
         self.assertFalse(retain_pin({17}, 0, (18, 'unpinned')))
+
+    def test_dpi_fallback_requires_confirmed_transition(self):
+        candidate = {'until': time.time()+30, 'services': {'voice': True}}
+        req = {'dpiFlows': {'key': candidate}, 'fallbackRules': {'all': True},
+               'correctionRules': {'call': 'voice', 'music': 'audio'}}
+
+        def check(key='key', pin=2, old=(2, 'all'), desired=(3, 'call'), reply=True):
+            return correct_fallback(req, key, pin, old, desired, {'seenReply': reply})
+
+        self.assertTrue(check())
+        self.assertFalse(check(key='reused'))
+        self.assertFalse(check(old=(2, 'personal')))
+        self.assertFalse(check(pin=1))
+        self.assertFalse(check(reply=False))
+        self.assertFalse(check(desired=(2, 'call')))
+        self.assertFalse(check(desired=(3, 'music')))
+        self.assertFalse(check(desired=None))
+        candidate['until'] = time.time()-1
+        self.assertFalse(check())
 
     def test_dns_protection_respects_priority_and_membership(self):
         classifier = InstalledClassifier([{'set': {'name': 'c_profile', 'elem': ['10.0.0.2']}}])
@@ -143,6 +163,34 @@ class PolicyCutoverTest(unittest.TestCase):
         self.assertEqual(reconcile_policy(scope,before)['removed'],1)
         self.assertEqual(ask('probe'), 'exit_a exit_a exit_a exit_a')
         self.assertEqual(peer_id,next(r['conntrackId'] for r in snapshot()['rows'] if r['source']=='10.123.1.3'))
+
+        # Only the classified 8443 flow used the old fallback. A 443 flow
+        # with the same pin matched an explicit rule, and must stay put.
+        policy(2)
+        self.assertEqual(ask('probe'), 'exit_a exit_a exit_a exit_a')
+        current = [r for r in snapshot()['rows'] if r['source'] == '10.123.1.2'
+                   and r['destinationPort'] in (8443, 443)]
+        self.assertEqual(len(current), 2)
+        candidates = {flow_identity(r): {'until': time.time()+40, 'services': {'voice': True}}
+                      for r in current}
+        correction = dict(auto, fallbackRules={'fallback': True},
+                          correctionRules={'media': 'voice'}, dpiFlows=candidates)
+        until = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time()+40))
+        stage = planned.replace('udp dport 443', f'ct state new udp dport {{ 443, 8443 }} meta time < "{until}"')
+        before = reconcile_policy(dict(correction, prospective=stage))
+        self.assertEqual(len(before['fence']), 1)
+        self.assertEqual(before['fence'][0][4], '8443')
+        run('nft', '-f', '-', data=stage)
+        self.assertEqual(reconcile_policy(correction, before)['rules'], {'media': 1})
+        self.assertEqual(ask('probe'), 'exit_a exit_b exit_a exit_a')
+        remaining = {r['conntrackId'] for r in snapshot()['rows']}
+        self.assertIn(peer_id, remaining)
+        self.assertIn(original[8080], remaining)
+
+        before = reconcile_policy(scope)
+        policy(2)
+        self.assertEqual(reconcile_policy(scope, before)['removed'], 1)
+        self.assertEqual(ask('probe'), 'exit_a exit_a exit_a exit_a')
 
         # A new unpinned NAT binding appeared after the first snapshot. Its
         # reply destination identifies the old egress even without a mark.

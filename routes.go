@@ -412,6 +412,8 @@ func Compile() (script string, ipCmds [][]string) {
 }
 
 type compiledRoutes struct {
+	fallbackRules       map[string]bool
+	correctionRules     map[string]string
 	inputs              routeInputs
 	order               map[string]int
 	dnsConditions       map[string]string
@@ -680,6 +682,10 @@ func (table *routeTable) compileSources(plan *compiledRoutes, clients []WgClient
 				src, state, d.client, d.addr.Addr(), d.protocol, d.addr.Port(), d.until.Local().Format(time.DateTime), d.guard, markRule(int(value))))
 		}
 		if r.Last {
+			if plan.fallbackRules == nil {
+				plan.fallbackRules = map[string]bool{}
+			}
+			plan.fallbackRules[key] = true
 			if r.Exit == globalEgressID {
 				for _, d := range autoMatches {
 					emitApplicationMatch(d)
@@ -742,6 +748,12 @@ func (table *routeTable) compileSources(plan *compiledRoutes, clients []WgClient
 			return
 		}
 		if id, ok := serviceID(r); ok && dpiEnabled && table.model.Services[id].LearnDPI != "" {
+			if table.model.Services[id].CorrectFallback {
+				if plan.correctionRules == nil {
+					plan.correctionRules = map[string]string{}
+				}
+				plan.correctionRules[key] = id
+			}
 			cacheKey := "service:" + id
 			conditions, exists := dpiConditions[cacheKey]
 			if !exists {

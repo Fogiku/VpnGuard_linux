@@ -111,6 +111,9 @@ func previewRouteRules(model Routes) []previewRule {
 				kind, condition = "service", model.Services[id].Name
 				if label := model.Services[id].LearnDPI; label != "" {
 					condition += " · автодополнение nDPI · " + label
+					if model.Services[id].CorrectFallback {
+						condition += " · исправлять «Всё остальное» по первой метке"
+					}
 				}
 			} else if r.Last {
 				kind, condition = "default", ""
