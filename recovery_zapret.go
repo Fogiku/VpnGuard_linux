@@ -10,6 +10,9 @@ func zapretRecoveryPresets() []zStrategy {
 }
 
 func (m *zapret2) RecoveryStrategies() []RecoveryStrategy {
+	if !strategyEnabled() {
+		return nil
+	}
 	var rows []RecoveryStrategy
 	for _, preset := range zapretRecoveryPresets() {
 		rows = append(rows, RecoveryStrategy{"nfqueue:" + preset.Name, preset.Name, "isolated"})

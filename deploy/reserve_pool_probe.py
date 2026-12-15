@@ -128,7 +128,7 @@ def verify(job):
     endpoints = matrix or ([app] if app else [])
     if len(endpoints) > 32:
         raise ValueError('слишком много прикладных целей')
-    for host in (() if endpoints else ('www.youtube.com', 'gateway.discord.gg', 'example.com')):
+    for host in (() if endpoints or job.get('networkScreen') else ('www.youtube.com', 'gateway.discord.gg', 'example.com')):
         try:
             socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
         except socket.gaierror:
@@ -197,6 +197,13 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         raise ValueError('нет подтверждения владения испытательной очередью')
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
+                    if job.get('networkScreen'):
+                        screen = client([job['exe'], '--reserve-network-screen'], '', 95)
+                        final = queue(proc.pid)
+                        if (screen.returncode or not final or final[:2] != initial[:2]
+                                or final[2] == initial[2] or proc.poll() is not None):
+                            raise ValueError('Не подтверждена работа испытательной очереди')
+                        return json.loads(screen.stdout)
                     if endpoints:
                         def sample(target):
                             before = queue(proc.pid) if proc else None
@@ -394,6 +401,8 @@ def qualify_application(job, probe, wait):
 
 def qualify(job, probe=verify):
     started = time.monotonic()
+    if job.get('networkScreen'):
+        return probe(job)
     if job.get('application'):
         return qualify_application(job, probe, time.sleep)
     if job.get('applications'):

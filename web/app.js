@@ -794,7 +794,7 @@ function selectModuleTables(m, select) {
 function zapretPageHtml(m, traffic) {
   const st = m.status;
   return hero(st.level, st.busy ? 'Выполняется: ' + st.busy : st.state, st.why)
-    + '<div class="card row"><a href="#strategies">Поиск стратегий</a><a href="#experience">База опыта</a><a href="#recovery">Резервы и восстановление</a><a href="#ai">Искусственный интеллект</a></div>'
+    + '<div class="card row">' + (featureVisible('strategies') ? '<a href="#strategies">Поиск стратегий</a>' : '<a href="#modules">Включить поиск стратегий</a>') + '<a href="#experience">База опыта</a><a href="#recovery">Резервы и восстановление</a><a href="#ai">Искусственный интеллект</a></div>'
     + `<section class="card"><h3>Работа шлюза</h3><table class="kv">${st.kv.map(([k,v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></section>`
     + traffic
     + selectModuleTables(m, table => !strategyTable(table) && !aiTable(table))
@@ -829,12 +829,19 @@ function pStrategies() {
   const mediaHelp = strict?.value === 'true' ? `<section class="card"><h3>Допуск Discord · две проверки</h3>
     <p>Выберите стратегию вручную. В разделе <a href="#flows">«Потоки и приложения»</a> включите «Собирать снимки соединений» и «Наблюдать жизненный цикл соединений». Заново подключитесь к голосовому каналу и проверьте голос и стрим по 30 секунд на одном устройстве. После подтверждения верните выбор в <a href="#zapret">режим авто</a>.</p>
     <p class="sub">Без обеих проверок за 24 часа автоматического переключения на этот профиль не будет. Если RTC не подключается или стрим не запускается, сбросьте прежние проверки в карточке стратегии.</p></section>` : '';
-  const content = mediaHelp + optimizerControls(ui.data.optimizer) + `<section class="card"><div class="sec">Ход испытаний</div><div id="zapret-progress">Получение статуса…</div>
+  const lab = M('strategies');
+  const screen = lab ? `<section id="strategy-lab"><div class="card"><h3>Сетевая проверка без входа в Discord</h3>
+    <p>Рабочая стратегия не требуется. Каждый профиль проверяется отдельно через Discord Gateway, STUN и HTTP/3. За 60 секунд проверяем два уровня нагрузки, задержку, джиттер и потери ответов.</p>
+    <p class="sub">Синтетический трафик Cloudflare не подтверждает качество звонка или стрима. Результат виден сутки. Выберите прошедший профиль вручную в списке ниже.</p>
+    <p role="status"><b>${esc(lab.status.state)}</b> · ${esc(lab.status.why)}</p>${moduleActionsHtml(lab)}</div>
+    ${selectModuleTables(lab, () => true)}</section>` : '';
+  const content = screen + mediaHelp + optimizerControls(ui.data.optimizer) + `<section class="card"><div class="sec">Ход испытаний</div><div id="zapret-progress">Получение статуса…</div>
     ${tests?.rows?.length ? `<table class="kv">${tests.rows.map(([key, value]) => `<tr><td>${esc(key === 'Очередь' ? 'История попыток' : key)}</td><td>${esc(value)}</td></tr>`).join('')}</table>` : ''}
     ${moduleActionsHtml(m, strategyAction)}</section>` +
     selectModuleTables(m, table => strategyTable(table) && table.id !== 'zapret-tests' && table.title !== 'Последнее автоматическое переключение');
-  if (setHtml(content, 'strategies' + JSON.stringify([m.tables, m.actions, ui.data.optimizer]))) {
+  if (setHtml(content, 'strategies' + JSON.stringify([lab, m.tables, m.actions, strict, ui.data.optimizer]))) {
     bindModule(m);
+    if (lab) bindModule(lab, $('strategy-lab'), 'lab-');
     bindOptimizerControls();
   }
   refreshStrategyProgress();

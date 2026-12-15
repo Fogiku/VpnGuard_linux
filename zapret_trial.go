@@ -32,6 +32,9 @@ func trialZapretPreset(name, mode string) (string, error) {
 }
 
 func trialZapretArgs(name, args, mode string) (string, error) {
+	if !strategyEnabled() {
+		return "", errStrategyModule
+	}
 	if mode == "" {
 		mode = "startup"
 	}
@@ -46,6 +49,9 @@ func trialZapretArgs(name, args, mode string) (string, error) {
 		return "", errZapretTrialBusy
 	}
 	defer zapretTrialMu.Unlock()
+	if !strategyEnabled() {
+		return "", errStrategyModule
+	}
 	if !cfgBool("zapret.enabled", true) {
 		return "", errors.New("сначала включите zapret2")
 	}

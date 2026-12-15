@@ -68,6 +68,9 @@ func readLatestDraft() (zapretDraft, error) {
 
 func testSavedDraft(revision string) (draftTrial, error) {
 	var trial draftTrial
+	if !strategyEnabled() {
+		return trial, errStrategyModule
+	}
 	if !draftRequest.TryLock() {
 		return trial, errors.New("черновик занят, повторите проверку позже")
 	}

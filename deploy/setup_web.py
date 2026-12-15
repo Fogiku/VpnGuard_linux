@@ -39,11 +39,12 @@ OPTIONS = {
     "amneziawg": ("AmneziaWG", "Нужны пакет из APT и профиль", "amneziawg", "awg"),
     "meduza": ("MeduzaVPN", "Нужны репозиторий поставщика и вход в аккаунт", "meduza", "meduza"),
     "ollama": ("Локальный ИИ", "Запустить загрузку Qwen 2.5 1.5B", "ollama", ""),
+    "strategies": ("Поиск и тестирование стратегий", "Изолированные проверки сети и подбор резервов zapret2", "", ""),
     "zapret2": ("zapret2", "Нужен проверенный архив", "zapret2", "zapret"),
     "tun2socks": ("tun2socks", "Нужен локальный бинарник", "tun2socks", "external-tun"),
     "telemost": ("Телемост", "Нужны архив и файл доступа", "telemost", "whitelist-bypass"),
 }
-REQUIRES = {"ndpi": "flows", "ml": "ndpi", "telemost": "olcrtc"}
+REQUIRES = {"strategies": "zapret2", "ndpi": "flows", "ml": "ndpi", "telemost": "olcrtc"}
 LOCAL = {"zapret2", "tun2socks", "telemost"}
 PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
@@ -100,7 +101,7 @@ def plan(data, info):
     for child, parent in REQUIRES.items():
         if child in items and parent not in items:
             raise ValueError(f"{OPTIONS[child][0]} требует {OPTIONS[parent][0]}")
-    initial = {"net.wan": wan, "net.pinFlows": str(data["pin"]).lower(),
+    initial = {"strategies.enabled": str("strategies" in items).lower(), "net.wan": wan, "net.pinFlows": str(data["pin"]).lower(),
                "dns.enabled": str("dns" in items).lower(), "flows.enabled": str("flows" in items).lower(),
                "flows.eventsEnabled": str("flows" in items).lower(), "flows.behaviorEnabled": str("ml" in items).lower()}
     if "wg" in items:
@@ -433,7 +434,7 @@ function choices(){
   if(info.address==='127.0.0.1'){$('access').value='ssh';$('direct').disabled=true;}
   for(const [k,[name,hint]] of Object.entries(meta.options)){
     const label=document.createElement('label'), c=document.createElement('input'), t=document.createElement('span'), small=document.createElement('small');
-    c.type='checkbox';c.id='m-'+k;c.disabled=info.disabled.includes(k);c.onchange=()=>pick(k,c.checked);checks[k]=c;
+    c.type='checkbox';c.id='m-'+k;c.disabled=info.disabled.includes(k)||info.disabled.includes(meta.requires[k]);c.onchange=()=>pick(k,c.checked);checks[k]=c;
     t.textContent=name;small.textContent=hint;t.append(small);label.className='check';label.append(c,t);$('choices').append(label);
   }
   $('local').hidden=!info.disabled.length;

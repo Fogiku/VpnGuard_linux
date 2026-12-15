@@ -107,7 +107,7 @@ func eligiblePoolArgs(args string) bool {
 }
 
 func (m *zapret2) maintainPool(current int) {
-	if Sim || !optimizerAllowsAutomatic() || !cfgBool("zapret.reservePool", false) || current < 0 || m.poolBusy || m.poolSetupBusy || m.stopping.Load() || m.compareBusy || !cfgBool("zapret.enabled", true) {
+	if Sim || !strategyEnabled() || !optimizerAllowsAutomatic() || !cfgBool("zapret.reservePool", false) || current < 0 || m.poolBusy || m.poolSetupBusy || m.stopping.Load() || m.compareBusy || !cfgBool("zapret.enabled", true) {
 		return
 	}
 	now := time.Now()
@@ -347,8 +347,9 @@ func (m *zapret2) completeReserveTrial(job reserveTrialJob, trial isolatedResult
 }
 
 type isolatedResult struct {
-	QUICUnavailable                 bool `json:",omitempty"`
-	RetryEndurance                  bool `json:",omitempty"`
+	Screen                          *strategySample `json:",omitempty"`
+	QUICUnavailable                 bool            `json:",omitempty"`
+	RetryEndurance                  bool            `json:",omitempty"`
 	Passed, Measured                bool
 	Detail                          string
 	Focus                           string `json:",omitempty"`

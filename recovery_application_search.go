@@ -235,6 +235,9 @@ func currentSearchObservation(key string, target RecoveryProbeTarget) (applicati
 }
 
 func enqueueApplicationSearch(provider string, plan applicationProbePlan, row applicationObservation, auto bool) (string, error) {
+	if provider == "zapret" && !strategyEnabled() {
+		return "", errStrategyModule
+	}
 	p := findEgress(provider)
 	if p == nil || p.Exit() == nil || p.Exit().Block {
 		return "", errors.New("неизвестный интернет-выход")
@@ -389,6 +392,9 @@ func scheduleRecoveryApplicationSearch(ctx context.Context) {
 }
 
 func executeApplicationSearch(ctx context.Context, job applicationSearchJob) (result RecoveryApplicationSearchResult) {
+	if job.provider == "zapret" && !strategyEnabled() {
+		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: errStrategyModule.Error()}
+	}
 	revision := routeCounterRevision.Load()
 	if ctx.Err() != nil || job.automatic && !currentOptimizerGeneration(job.generation) || requireNoNetplanChange() != nil || requireNoRelease() != nil {
 		return RecoveryApplicationSearchResult{Outcome: "deferred", Detail: "Сетевые изменения или остановка агента"}

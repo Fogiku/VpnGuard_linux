@@ -20,7 +20,7 @@ type strategyComparison struct {
 }
 
 func (m *zapret2) startComparison(request string, failure *siteCheck) {
-	if m.compareBusy || m.poolBusy || m.stopping.Load() || time.Now().Before(m.compareNext) {
+	if !strategyEnabled() || m.compareBusy || m.poolBusy || m.stopping.Load() || time.Now().Before(m.compareNext) {
 		return
 	}
 	running := active(zUnit)
@@ -114,7 +114,7 @@ func (m *zapret2) startComparison(request string, failure *siteCheck) {
 
 // Caller holds tk. Recheck all inputs after every long-running isolated trial.
 func (c *strategyComparison) valid(m *zapret2) bool {
-	if m.stopping.Load() || workers.Context().Err() != nil || !cfgBool("zapret.enabled", true) ||
+	if !strategyEnabled() || m.stopping.Load() || workers.Context().Err() != nil || !cfgBool("zapret.enabled", true) ||
 		cfg("zapret.strategy", "") != "" || cfg("zapret.compareRequest", "") != c.request ||
 		cfg("zapret.recoveryMode", "any") != c.mode || c.pool != cfgBool("zapret.reservePool", false) ||
 		c.network != cfg("zapret.componentNetwork", "") || m.running != c.profiles[0].Name ||

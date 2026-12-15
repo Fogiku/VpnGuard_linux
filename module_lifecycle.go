@@ -39,6 +39,8 @@ func activeWGInterface() string {
 
 func moduleOperational(m Module) bool {
 	switch m.ID() {
+	case "strategies":
+		return strategyEnabled()
 	case "wg":
 		return wgEnabled()
 	case "awg", "meduza", "zapret":
@@ -251,6 +253,12 @@ func validateLifecycleExclusion(model Routes, id string, controller adaptiveCont
 }
 
 func setModuleLifecycle(id string, enabled bool) error {
+	if id == "strategies" {
+		if m := mod(id); m != nil {
+			return m.Set(strategyModuleKey, strconv.FormatBool(enabled))
+		}
+		return errNoModule
+	}
 	if id != "wg" {
 		return applyModuleLifecycle(id, enabled)
 	}

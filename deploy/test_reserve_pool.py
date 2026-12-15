@@ -8,6 +8,18 @@ from reserve_pool_probe import endurance_probe, qualify, qualify_application, qu
 
 
 class ApplicationQualificationTests(unittest.TestCase):
+    def test_network_screen_is_single_independent_job(self):
+        seen = []
+
+        def run(job):
+            seen.append(job)
+            return {"Passed": True, "Measured": True, "Screen": {"Replies": 12}}
+
+        result = qualify({"networkScreen": True, "compare": True}, run)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(result["Screen"]["Replies"], 12)
+        self.assertNotIn("baseline", seen[0])
+
     def test_requires_bracketed_direct_and_three_endurance_samples(self):
         for outcomes, passed in [
                 (['tls', 'responding', 'responding', 'responding', 'tls'], True),

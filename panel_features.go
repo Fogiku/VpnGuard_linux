@@ -53,7 +53,7 @@ func panelFeatures() map[string]panelFeature {
 	zapret := panelFeature{cfgBool("zapret.enabled", true), tool("/opt/zapret2/nfq2/nfqws2")}
 	awg := panelFeature{cfgBool("awg.enabled", true), tool("awg")}
 	features := map[string]panelFeature{
-		"zapret": zapret, "strategies": zapret, "ai": zapret,
+		"zapret": zapret, "strategies": {strategyEnabled() && zapret.Enabled, zapret.Installed}, "ai": zapret,
 		"meduza":        {cfgBool("meduza.enabled", true), tool("meduzavpn")},
 		"awg":           awg,
 		"awg-server":    {awg.Enabled, awg.Installed && tool("awg-quick")},

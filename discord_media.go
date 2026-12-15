@@ -16,7 +16,7 @@ const discordMediaTTL = 24 * time.Hour
 const discordVoice = "discord-voice"
 const discordStream = "discord-stream"
 const discordNoReserve = "Нет другой стратегии, прошедшей все проверки резерва, включая голос и стрим Discord. Сохранена текущая стратегия."
-const discordMissing = "Нет кандидатов с подтверждёнными голосом и стримом Discord. Выберите стратегию вручную и проверьте оба сеанса в разделе «Потоки и приложения»."
+const discordMissing = "Нет кандидатов с подтверждёнными голосом и стримом Discord. В «Поиске стратегий» проверьте кандидатов без входа, выберите профиль вручную и подтвердите оба сеанса в «Потоках и приложениях»."
 
 // Persist only the scope hashes and operator-confirmed outcomes. A Gateway
 // Hello, browser playback or imported report never creates a media proof.

@@ -34,6 +34,12 @@ class SetupTests(unittest.TestCase):
         settings, packages = web.plan(dict(PLAN, modules=[]), INFO)
         self.assertEqual(packages, {})
         self.assertEqual(settings["flows.enabled"], "false")
+        self.assertEqual(settings["strategies.enabled"], "false")
+        with self.assertRaises(ValueError):
+            web.plan(dict(PLAN, modules=["strategies"]), INFO)
+        settings, packages = web.plan(dict(PLAN, modules=["strategies", "zapret2"]), dict(INFO, disabled=[]))
+        self.assertEqual(settings["strategies.enabled"], "true")
+        self.assertEqual(packages, {"zapret2": ["zapret"]})
         self.assertNotIn("wg.endpoint", settings)
         for change in (dict(wan="other"), dict(modules=["ndpi"]), dict(modules=["ml"]),
                        dict(modules=["zapret2"]), dict(port=True), dict(modules=["invalid"]),

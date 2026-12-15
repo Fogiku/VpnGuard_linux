@@ -47,7 +47,14 @@ func main() {
 	progressFD := flag.Int("reserve-progress-fd", -1, "дескриптор прогресса испытания")
 	phase := flag.String("reserve-phase", "Кандидат", "этап испытания")
 	appProbe := flag.Bool("reserve-application-probe", false, "измерение приложения в испытательной сети")
+	screen := flag.Bool("reserve-network-screen", false, "предварительная проверка сети в изолированном окружении")
 	flag.Parse()
+	if *screen {
+		if runtime.GOOS != "linux" || json.NewEncoder(os.Stdout).Encode(probeStrategy()) != nil {
+			os.Exit(2)
+		}
+		return
+	}
 	if *appProbe {
 		if runtime.GOOS != "linux" || runIsolatedApplicationProbe(os.Stdin, os.Stdout) != nil {
 			os.Exit(2)

@@ -14,7 +14,7 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 		return RecoveryApplicationSearchResult{}, errors.New("zapret2 недоступен или занят")
 	}
 	current := m.index(m.running)
-	if current < 0 || m.poolBusy || m.poolSetupBusy || m.compareBusy || m.stopping.Load() || m.nfqDiagnosticPressure(time.Now()) {
+	if !strategyEnabled() || current < 0 || m.poolBusy || m.poolSetupBusy || m.compareBusy || m.stopping.Load() || m.nfqDiagnosticPressure(time.Now()) {
 		m.tk.Unlock()
 		return RecoveryApplicationSearchResult{}, errors.New("испытательный ресурс zapret2 занят")
 	}
@@ -149,7 +149,7 @@ func countReachable(outcomes []string) int {
 }
 
 func zapretApplicationAutoEnabled() bool {
-	return cfgBool("zapret.enabled", true) && cfgBool("zapret.reservePool", false) &&
+	return strategyEnabled() && cfgBool("zapret.enabled", true) && cfgBool("zapret.reservePool", false) &&
 		cfg("zapret.recoveryMode", "any") == "any" && cfg("zapret.strategy", "") == "" && cfgBool("net.pinFlows", false)
 }
 

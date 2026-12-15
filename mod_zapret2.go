@@ -26,6 +26,7 @@ type strategyReport struct {
 }
 
 type zStrategy struct {
+	Screen           *strategyScreen    `json:",omitempty"`
 	Discord          *discordMediaProof `json:",omitempty"`
 	Report           *strategyReport    `json:",omitempty"`
 	Name, Args, Last string
@@ -376,6 +377,9 @@ func bestCheckedProfile(scores []int, previous int) int {
 
 // Called with tk held. Explicit selection stays pinned until the operator chooses auto.
 func (m *zapret2) requestComparison() (string, error) {
+	if !strategyEnabled() {
+		return "", errStrategyModule
+	}
 	if !cfgBool("zapret.enabled", true) || cfg("zapret.strategy", "") != "" {
 		return "", errors.New("для подбора включите zapret2 и выберите режим «авто»")
 	}
@@ -423,6 +427,9 @@ func (m *zapret2) Tick() {
 		return
 	}
 	mode := cfg("zapret.recoveryMode", "any")
+	if !strategyEnabled() {
+		mode = "observe"
+	}
 	if mode != "observe" && time.Now().Before(m.retryAt) {
 		m.setSt(2, false, "Нет рабочей стратегии", "повторный подбор в "+m.retryAt.Format("15:04"))
 		return
@@ -486,7 +493,7 @@ func (m *zapret2) Tick() {
 		}
 	}
 	m.reviewScopedProfiles(time.Now())
-	if request := cfg("zapret.compareRequest", ""); request != "" && cfg("zapret.strategy", "") == "" && !time.Now().Before(m.compareNext) {
+	if request := cfg("zapret.compareRequest", ""); strategyEnabled() && request != "" && cfg("zapret.strategy", "") == "" && !time.Now().Before(m.compareNext) {
 		m.startComparison(request, nil)
 		return
 	}
@@ -494,7 +501,6 @@ func (m *zapret2) Tick() {
 		m.poolNext = time.Time{}
 		m.poolAdaptive = true
 	}
-	m.maintainPool(m.index(m.running))
 	requested := zapretAdaptiveCheck.Swap(false) && allow("zapret.adaptive.check", 1, 90*time.Second)
 	if !requested && !m.checkedAt.IsZero() && time.Since(m.checkedAt) < time.Duration(max(1, cfgInt("zapret.healthCheckMin", 10)))*time.Minute && m.Status().State != "" {
 		return
@@ -511,7 +517,7 @@ func (m *zapret2) Tick() {
 		m.recordHealth(check, "Все цели доступны")
 		return
 	}
-	if cfgBool("zapret.reservePool", false) {
+	if strategyEnabled() && cfgBool("zapret.reservePool", false) {
 		m.recheckArms(check)
 	}
 	due := m.recoveryDue(mode, check)
@@ -725,7 +731,9 @@ func (m *zapret2) setLocked(k, v string) error {
 			previous = cfg(k, "")
 		}
 		values["zapret.picked"] = previous
-		values["zapret.compareRequest"] = time.Now().UTC().Format(time.RFC3339Nano)
+		if strategyEnabled() {
+			values["zapret.compareRequest"] = time.Now().UTC().Format(time.RFC3339Nano)
+		}
 		m.compareNext = time.Time{}
 	} else if k == "zapret.strategy" || k == "zapret.recoveryMode" && v == "observe" {
 		values["zapret.compareRequest"] = ""
@@ -805,6 +813,9 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 		return "", errors.New("сначала включите zapret2")
 	}
 	m.load()
+	if id == "reserve-setup" && !strategyEnabled() {
+		return "", errStrategyModule
+	}
 	if id == "reserve-setup" {
 		return m.installReserveBrowser()
 	}
