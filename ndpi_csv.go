@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"vpnguard/internal/flowml"
 )
 
 // Metadata must come from the controlled runner, never from the CSV itself.
@@ -20,6 +21,7 @@ type dpiCapture struct {
 	Start, End    time.Time
 }
 type dpiObservation struct {
+	features    *flowml.Features
 	generation  string
 	Flow        flowRow
 	First, Last time.Time

@@ -1,0 +1,113 @@
+package flowml
+
+import (
+	"fmt"
+	"testing"
+)
+
+func pattern(n int32) Features {
+	return Features{Trace: Trace{Sizes: [8]int32{180, -n, 140, -n, 165, -n, 180, -n}, Gaps: [7]int32{1000, 2200, 800, 2300, 800, 2300, 800}}}
+}
+
+func TestAbstentionAndIsolation(t *testing.T) {
+	var m Model
+	for i := range 6 {
+		e := Example{"one", fmt.Sprint(i), "A", 123, pattern(1400 + int32(i))}
+		if i >= 3 {
+			e.Label = "B"
+			e.Features = pattern(180 + int32(i))
+		}
+		if !m.Learn(e) || m.Learn(e) {
+			t.Fatal("duplicate generation")
+		}
+		if i < 5 && m.Predict("one", "query", pattern(1400)) != "" {
+			t.Fatal("premature classification")
+		}
+	}
+	if m.Predict("one", "query", pattern(1380)) != "A" || m.Predict("one", "query", pattern(190)) != "B" {
+		t.Fatal("held out sample not recognized")
+	}
+	if m.Predict("one", "2", pattern(1400)) != "" || m.Predict("two", "query", pattern(1380)) != "" {
+		t.Fatal("self vote or scope leak")
+	}
+	outlier := pattern(120)
+	outlier.Sizes = [8]int32{1200, 1200, 1200, 1200, -1300, -1200, -1200, -1200}
+	if m.Predict("one", "query", outlier) != "" {
+		t.Fatal("unfamiliar shape accepted")
+	}
+	m.Learn(Example{"one", "rare", "C", 123, pattern(1360)})
+	if m.Predict("one", "query", pattern(1380)) != "" {
+		t.Fatal("close competitor ignored")
+	}
+}
+
+func TestBoundedTrainingAndIntervals(t *testing.T) {
+	f := pattern(100)
+	slow := f
+	for i := range slow.Gaps {
+		slow.Gaps[i] = 180000
+	}
+	if distance(f, slow) <= 0 || distance(f, f) != 0 {
+		t.Fatal("packet timing ignored")
+	}
+	context := f
+	context.Context = Context{PreviousMS: 9000, Burst: 7, SameTransport: true}
+	if distance(f, context) <= 0 {
+		t.Fatal("context ignored")
+	}
+	for _, bad := range []func(*Features){
+		func(x *Features) { x.Sizes[0] = -100 }, func(x *Features) { x.Sizes[2] = 0 },
+		func(x *Features) { x.Gaps[1] = -1 }, func(x *Features) { x.Gaps[0] = 3000000 },
+		func(x *Features) { x.Sizes = [8]int32{100, 100, 100, 100, 100, 100, 100, 100} },
+	} {
+		x := f
+		bad(&x)
+		if x.Valid() {
+			t.Fatal(x)
+		}
+	}
+	var m Model
+	for i := range MaxPerClass + 5 {
+		m.Learn(Example{"one", fmt.Sprint(i), "A", 1, f})
+	}
+	if len(m) != MaxPerClass || m[0].Generation != "5" {
+		t.Fatal("per-class limit")
+	}
+	for i := range MaxExamples {
+		m.Learn(Example{fmt.Sprint(i), fmt.Sprint("b", i), "B", 2, f})
+	}
+	if len(m) != MaxExamples || m[0].Generation != "b0" {
+		t.Fatal("overall limit")
+	}
+	if m.Prune(RetentionSeconds+1) || !m.Prune(RetentionSeconds+2) || len(m) != 0 {
+		t.Fatal("retention")
+	}
+}
+
+func BenchmarkPredictFullModel(b *testing.B) {
+	var m Model
+	for i := range MaxExamples {
+		m.Learn(Example{"client", fmt.Sprint(i), fmt.Sprint(i / MaxPerClass), 1, pattern(100 + int32(i))})
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		m.Predict("client", "new", pattern(800))
+	}
+}
+
+// The real 4.2 reader can distinguish these two synthetic HTTP requests
+// from host headers. Packet shape alone has no reliable separation.
+func TestNearIdenticalHTTPShapesStayUnknown(t *testing.T) {
+	var m Model
+	for i := range 6 {
+		n, label := int32(109), "YouTube"
+		if i >= 3 {
+			n, label = 105, "Discord"
+		}
+		f := Features{Trace: Trace{Sizes: [8]int32{n, -185, n, -185, n, -185, n, -185}, Gaps: [7]int32{3000, 3000, 3000, 3000, 3000, 3000, 3000}}}
+		m.Learn(Example{"tcp", fmt.Sprint(i), label, 123, f})
+	}
+	if m.Predict("tcp", "unlabelled", m[0].Features) != "" {
+		t.Fatal("common HTTP pattern guessed")
+	}
+}

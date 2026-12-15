@@ -55,7 +55,7 @@ for _ in range(400):
 		time.Sleep(50 * time.Millisecond)
 	}
 	oldCfg := gatewayConfig.values
-	gatewayConfig.values = map[string]string{"flows.enabled": "true", "flows.eventsEnabled": "true", "flows.dpiEnabled": "true"}
+	gatewayConfig.values = map[string]string{"flows.enabled": "true", "flows.eventsEnabled": "true", "flows.dpiEnabled": "true", behaviorKey: "true"}
 	defer func() { gatewayConfig.values = oldCfg }()
 	m := &flowModule{events: events}
 	m.Tick()

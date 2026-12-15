@@ -14,6 +14,7 @@ const (
 
 func (m *flowModule) Actions() []Action {
 	return []Action{
+		{ID: "clear-behavior", Title: "Очистить поведенческую модель", Danger: true, Confirm: "Удалить все примеры поведенческой модели? История приложений и правила останутся. При включённом обучении сбор начнётся заново."},
 		{ID: ndpiInstallAction, Title: "Установить libndpi-bin", Danger: true,
 			Confirm: "Установить libndpi-bin из настроенных APT-репозиториев шлюза и проверить ndpiReader 4.2.0?"},
 		{ID: ndpiUpdateAction, Title: "Обновить libndpi-bin", Danger: true,
@@ -22,6 +23,9 @@ func (m *flowModule) Actions() []Action {
 }
 
 func (m *flowModule) Do(id string, _ map[string]string) (string, error) {
+	if id == "clear-behavior" {
+		return m.clearBehavior()
+	}
 	if id != ndpiInstallAction && id != ndpiUpdateAction {
 		return "", errors.New("неизвестное действие модуля потоков")
 	}

@@ -34,6 +34,8 @@ type flowRow struct {
 	Zone            uint16  `json:"zone"`
 }
 type flowModule struct {
+	learner         behaviorLearner // under tk
+	behavior        *behaviorView   // immutable, published under mu
 	resources       []routeResource
 	sampleInterface string
 	lanTurn         bool
@@ -63,7 +65,13 @@ func (m *flowModule) Color() string         { return "#49b8e8" }
 func (m *flowModule) Aux() bool             { return true }
 func (m *flowModule) Period() time.Duration { return 15 * time.Second }
 func (m *flowModule) Fields() []Field {
-	return []Field{{Key: "flows.catalog", Title: "Свой справочник приложений", Type: "textarea", Value: cfg("flows.catalog", ""), Help: "Одна запись на строку: Название | domain:example.org (включая поддомены) или Название | full:host.example.org (точное имя). Свои правила имеют приоритет над встроенным DNS-справочником."}, {Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: fmt.Sprintf("Чтение conntrack IPv4 раз в 15 секунд, до %d потоков TCP/UDP. Снимки хранятся в памяти. Наблюдения для приложений с включённым обучением сохраняются на диске до семи дней. Распознавание nDPI включается отдельно.", maxFlowRows)}, {Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: fmt.Sprintf("Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до %d поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям.", maxFlowRows)}, {Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP для внешних соединений клиентов LAN и активного входящего туннеля независимо от выбранного выхода. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."}}
+	return []Field{
+		{Key: "flows.catalog", Title: "Свой справочник приложений", Type: "textarea", Value: cfg("flows.catalog", ""), Help: "Одна запись на строку: Название | domain:example.org (включая поддомены) или Название | full:host.example.org (точное имя). Свои правила имеют приоритет над встроенным DNS-справочником."},
+		{Key: "flows.enabled", Title: "Собирать снимки соединений", Type: "bool", Value: cfg("flows.enabled", "false"), Help: fmt.Sprintf("Чтение conntrack IPv4 раз в 15 секунд, до %d потоков TCP/UDP. Снимки хранятся в памяти. Наблюдения для приложений с включённым обучением сохраняются на диске до семи дней. Распознавание nDPI включается отдельно.", maxFlowRows)},
+		{Key: "flows.eventsEnabled", Title: "Наблюдать жизненный цикл соединений", Type: "bool", Value: cfg("flows.eventsEnabled", "false"), Help: fmt.Sprintf("Нужен включённый сбор снимков. Подписка NEW/UPDATE/DESTROY, до %d поколений в памяти. Потеря heartbeat сбрасывает поколения. Наблюдение требуется для привязки меток nDPI к отдельным соединениям.", maxFlowRows)},
+		{Key: "flows.dpiEnabled", Title: "Пассивное распознавание nDPI", Type: "bool", Value: cfg("flows.dpiEnabled", "false"), Help: "Короткие выборки IPv4 TCP/UDP для внешних соединений клиентов LAN и активного входящего туннеля независимо от выбранного выхода. Нужны сбор снимков, Python 3 и ndpiReader 4.2.0."},
+		{Key: behaviorKey, Title: "Обучение по поведению потоков", Type: "bool", Value: cfg(behaviorKey, "false"), Help: "Локальная оценка приложения без DNS. Нужны снимки, события conntrack и nDPI. Хранит до 512 примеров за 7 дней. Прогнозы не меняют маршруты."},
+	}
 }
 func (m *flowModule) Set(k, v string) error {
 	if k == "flows.catalog" {
@@ -75,7 +83,7 @@ func (m *flowModule) Set(k, v string) error {
 		}
 		return setCfg(k, v)
 	}
-	if k != "flows.enabled" && k != "flows.eventsEnabled" && k != "flows.dpiEnabled" {
+	if k != "flows.enabled" && k != "flows.eventsEnabled" && k != "flows.dpiEnabled" && k != behaviorKey {
 		return errNoField
 	}
 	if v != "true" && v != "false" {
@@ -193,6 +201,7 @@ func (m *flowModule) Tick() {
 		m.lastComplete = at
 	}
 	m.bindings, m.dpi = bindings, dpi
+	m.behavior = nil
 	m.sampleInterface = result.Interface
 	if dpi == nil {
 		m.dpiHistory = nil
@@ -231,9 +240,10 @@ func (m *flowModule) Tick() {
 	learning := hasServiceLearning(rt)
 	dpiRoutesConfigured := configuredDPIRules(rt) || learning
 	rtMu.Unlock()
-	if len(bindings) > 0 && (dpiRoutesConfigured && dpiRoutingEnabled() || stableProfile && len(m.unanswered) > 0) {
+	if len(bindings) > 0 && (behaviorReady() || dpiRoutesConfigured && dpiRoutingEnabled() || stableProfile && len(m.unanswered) > 0) {
 		m.events.waitBoundary(workers.Context(), at, "")
 	}
+	m.updateBehavior(time.Now())
 	if !learning {
 		learnedServices.idle(time.Now())
 	}
@@ -299,7 +309,7 @@ func (m *flowModule) pageSnapshot() *flowModule {
 	m.mu.Lock()
 	// Tick replaces these immutable generations wholesale. History is appended in place.
 	view := &flowModule{
-		rows: m.rows, bindings: m.bindings, at: m.at, truncated: m.truncated, events: m.events,
+		rows: m.rows, behavior: m.behavior, bindings: m.bindings, at: m.at, truncated: m.truncated, events: m.events,
 		sampleInterface: m.sampleInterface, resources: m.resources, unanswered: m.unanswered,
 		scanLimited: m.scanLimited, lastComplete: m.lastComplete, dpi: m.dpi, installStatus: m.installStatus,
 		dpiHistory: append([]dpiSampleResult(nil), m.dpiHistory...),
@@ -377,6 +387,13 @@ func (m *flowModule) renderPage(offset, limit int, client string) []Table {
 		} else if service == "Unknown" && r.DestinationPort == 53 {
 			service, basis = "DNS", "Предположительно · порт назначения 53; процесс неизвестен"
 		}
+		if service == "Unknown" && m.behavior != nil && r.ConntrackID != nil {
+			if o, ok := labels[dpiKey(r)]; ok {
+				if guess := m.behavior.predictions[o.generation]; guess != "" {
+					service, basis = guess, "Предположительно · ML · 3 похожих соединения"
+				}
+			}
+		}
 		if process := sockets.process(r); process != "" {
 			if service == "Unknown" {
 				basis = "Windows · совпадение TCP-сокета за WG"
@@ -416,6 +433,9 @@ func (m *flowModule) renderPage(offset, limit int, client string) []Table {
 	}
 	if m.dpi != nil {
 		tables = append(tables, *m.dpi, dpiHistoryTable(m.dpiHistory))
+	}
+	if m.behavior != nil {
+		tables = append(tables, m.behavior.table)
 	}
 	if m.installStatus != "" {
 		tables = append(tables, Table{Title: "Установка nDPI", Text: m.installStatus})

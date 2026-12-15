@@ -327,6 +327,17 @@ def replay(binary, executable):
                         visit(name)
                         expect(content.locator(marker).first).to_be_visible()
 
+                    visit("Потоки и приложения")
+                    learn = content.get_by_label("Обучение по поведению потоков", exact=True)
+                    expect(learn).to_have_value("false")
+                    with page.expect_response(lambda response: response.url.endswith("/api/set")) as change:
+                        learn.select_option("true")
+                    assert change.value.json()["ok"]
+                    expect(content.get_by_text("Поведенческая модель · локально", exact=True)).to_be_visible()
+                    expect(content.get_by_text("Включите снимки, наблюдение жизненного цикла соединений и nDPI.")).to_be_visible()
+                    with page.expect_response(lambda response: response.url.endswith("/api/set")) as change:
+                        learn.select_option("false")
+                    assert change.value.json()["ok"]
                     visit("Приложения и сервисы")
                     content.locator("#service-search").fill("Discord")
                     discord = content.locator(".service-entry:visible")

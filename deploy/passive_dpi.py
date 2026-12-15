@@ -78,7 +78,46 @@ def lan_filter(client, local_nets):
     return accept
 
 
-def sample(iface, lan=None, exclusions=()):
+def packet_traces(stream):
+    """Project our bounded raw-IP PCAP into ordered lengths and gaps only."""
+    stream.seek(24)
+    traces = {}
+    for _ in range(128):
+        header = stream.read(16)
+        if len(header) != 16:
+            break
+        sec, usec, used, size = struct.unpack('<IIII', header)
+        if used > 1024:
+            break
+        buf = stream.read(used)
+        if len(buf) != used or used < 24 or buf[0] >> 4 != 4:
+            continue
+        offset = (buf[0] & 15) * 4
+        if (offset < 20 or offset + 4 > used or buf[9] not in (6, 17)
+                or int.from_bytes(buf[6:8], 'big') & 0x3fff or size > 65535):
+            continue
+        sp, dp = struct.unpack_from('!HH', buf, offset)
+        src, dst = socket.inet_ntoa(buf[12:16]), socket.inet_ntoa(buf[16:20])
+        key = (str(buf[9]), src, str(sp), dst, str(dp))
+        reverse = (key[0], dst, str(dp), src, str(sp))
+        if reverse in traces:
+            key, size = reverse, -size
+        trace = traces.setdefault(key, [])
+        if len(trace) < 8:
+            trace.append((size, sec * 1000000 + usec))
+    return traces
+
+
+def row_trace(traces, row):
+    key = tuple(row[k] for k in ('protocol', 'src_ip', 'src_port', 'dst_ip', 'dst_port'))
+    trace = traces.get(key, [])
+    if len(trace) != 8:
+        return None
+    return {'sizes': [size for size, _ in trace],
+            'gaps': [b[1] - a[1] for a, b in zip(trace, trace[1:])]}
+
+
+def sample(iface, lan=None, exclusions=(), behavior=False):
     reader = shutil.which('ndpiReader')
     if not reader:
         return {'error': 'missing'}
@@ -114,6 +153,10 @@ def sample(iface, lan=None, exclusions=()):
             return {'error': 'drops'}
         if not count:
             return result
+        if behavior:
+            traces = packet_traces(pcap)
+            result['traces'] = []
+            pcap.seek(0)
         fds = (pcap.fileno(), output.fileno())
         for fd in fds:
             os.fchmod(fd, 0o600)
@@ -135,13 +178,19 @@ def sample(iface, lan=None, exclusions=()):
             if i >= count:
                 return {'error': 'format'}
             writer.writerow([row[k] for k in cols])
+            if behavior:
+                result['traces'].append(row_trace(traces, row))
         result['csv'] = safe.getvalue()
         return result
 
 
 if __name__ == '__main__':
     try:
-        print(json.dumps(sample(sys.argv[1], sys.argv[2] if len(sys.argv)>2 else None, sys.argv[3:])))
+        args = sys.argv[1:]
+        behavior = args[0] == '--behavior'
+        if behavior:
+            args.pop(0)
+        print(json.dumps(sample(args[0], args[1] if len(args) > 1 else None, args[2:], behavior)))
     except PermissionError:
         print('{"error":"permission"}')
     except OSError:

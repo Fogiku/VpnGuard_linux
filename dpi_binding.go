@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"time"
+	"vpnguard/internal/flowml"
 )
 
 // A heartbeat is decoded into a fresh frame, then published once. Readers
@@ -70,6 +71,7 @@ func bindDPIBatch(observed []dpiObservation, c dpiCapture, before, after dpiBoun
 			*target = life
 		}
 	}
+	var sequence map[string]flowml.Context
 	bindings := make(map[string]dpiBinding, len(observed))
 	for i, d := range observed {
 		a, b := matches[i].first, matches[i].last
@@ -78,6 +80,14 @@ func bindDPIBatch(observed []dpiObservation, c dpiCapture, before, after dpiBoun
 		}
 		if a.Generation == "" || a.Generation != b.Generation || a.Row.ConntrackID == nil || b.Row.ConntrackID == nil || *a.Row.ConntrackID != *b.Row.ConntrackID || a.Row.Zone != b.Row.Zone || a.ObservedNewAt != b.ObservedNewAt || a.ObservedNewAt > float64(c.Start.UnixNano())/1e9 {
 			continue
+		}
+		if d.features != nil {
+			if sequence == nil {
+				sequence = connectionContexts(before.Frame.Rows)
+			}
+			f := *d.features
+			f.Context = sequence[a.Generation]
+			d.features = &f
 		}
 		bindings[a.Generation] = dpiBinding{Epoch: before.Frame.Epoch, Generation: a.Generation, Observation: d}
 	}

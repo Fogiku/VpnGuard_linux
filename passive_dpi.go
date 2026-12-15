@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"time"
+	"vpnguard/internal/flowml"
 )
 
 //go:embed deploy/passive_dpi.py
@@ -30,8 +31,13 @@ func sampleDPITable(iface string, events *flowEventSession, lan ...string) (Tabl
 	if len(lan) > 0 {
 		result.Source = "LAN"
 	}
+	behavior := behaviorReady()
+	if behavior {
+		args = append([]string{"-", "--behavior"}, args[1:]...)
+	}
 	out, code := S.Run(18*time.Second, passiveDPIScript, "python3", args...)
 	var batch struct {
+		Traces                []struct{ Sizes, Gaps []int32 }
 		Start, End            int64
 		Packets               *int
 		CSV, Error, Interface string
@@ -80,6 +86,19 @@ func sampleDPITable(iface string, events *flowEventSession, lan ...string) (Tabl
 		result.Status = "format"
 		t.Empty = "Формат или границы выборки не прошли проверку."
 		return t, result, nil
+	}
+	if behavior && len(batch.Traces) == len(observed) {
+		for i, trace := range batch.Traces {
+			if len(trace.Sizes) != flowml.Packets || len(trace.Gaps) != flowml.Packets-1 {
+				continue
+			}
+			f := &flowml.Features{}
+			copy(f.Sizes[:], trace.Sizes)
+			copy(f.Gaps[:], trace.Gaps)
+			if f.Valid() {
+				observed[i].features = f
+			}
+		}
 	}
 	counts := map[string]int{}
 	targets := 0

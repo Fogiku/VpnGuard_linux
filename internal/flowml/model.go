@@ -1,0 +1,176 @@
+// Package flowml classifies packet samples without consulting addresses, ports,
+// DNS or routing decisions. The caller supplies an opaque client and transport scope.
+package flowml
+
+import (
+	"math"
+	"slices"
+)
+
+const (
+	Packets          = 8
+	Neighbors        = 3
+	MaxExamples      = 512
+	MaxPerClass      = 24
+	RetentionSeconds = 7 * 86400
+)
+
+// The first sampled packet is in the original direction. Negative sizes
+// indicate replies. Gaps are measured between packets of this flow only.
+type Trace struct {
+	Sizes [Packets]int32     `json:"sizes"`
+	Gaps  [Packets - 1]int32 `json:"gaps"`
+}
+
+type Context struct {
+	PreviousMS    int  `json:"previousMS"` // 10000 if no recent predecessor
+	Burst         int  `json:"burst"`      // previous still-open flows started within 2 seconds
+	SameTransport bool `json:"sameTransport"`
+}
+
+type Features struct {
+	Trace
+	Context
+}
+
+func (f Features) Valid() bool {
+	if f.Sizes[0] <= 0 || f.PreviousMS < 0 || f.PreviousMS > 10000 || f.Burst < 0 || f.Burst > 8 {
+		return false
+	}
+	replies := 0
+	for _, size := range f.Sizes {
+		if size < -65535 || size > 65535 || (size > -28 && size < 28) {
+			return false
+		}
+		if size < 0 {
+			replies++
+		}
+	}
+	var total int64
+	for _, gap := range f.Gaps {
+		if gap < 0 {
+			return false
+		}
+		total += int64(gap)
+	}
+	return replies >= 2 && replies <= Packets-2 && total <= 2100000
+}
+
+// Normalise sizes at the Ethernet MTU and gaps on a log scale. Directions
+// and order dominate. Neighbouring connections provide weaker context.
+func distance(a, b Features) float64 {
+	var size, direction, timing float64
+	for i, x := range a.Sizes {
+		y := b.Sizes[i]
+		if (x < 0) != (y < 0) {
+			direction++
+		}
+		size += math.Abs(min(1500, math.Abs(float64(x)))-min(1500, math.Abs(float64(y)))) / 1500
+	}
+	for i, x := range a.Gaps {
+		timing += math.Abs(math.Log1p(float64(x))-math.Log1p(float64(b.Gaps[i]))) / math.Log1p(2100000)
+	}
+	context := math.Abs(float64(a.Burst-b.Burst))/8 + math.Abs(math.Log1p(float64(a.PreviousMS))-math.Log1p(float64(b.PreviousMS)))/math.Log1p(10000)
+	if a.SameTransport != b.SameTransport {
+		context++
+	}
+	return (0.40*size+0.30*direction)/Packets + 0.20*timing/(Packets-1) + 0.10*context/3
+}
+
+type Example struct {
+	Scope      string   `json:"scope"`
+	Generation string   `json:"generation"`
+	Label      string   `json:"label"`
+	At         int64    `json:"at"`
+	Features   Features `json:"features"`
+}
+
+// Oldest first. Each generation contributes at most one vote, even when
+// the same connection spans many capture windows.
+type Model []Example
+
+func (m *Model) Prune(now int64) bool {
+	before := len(*m)
+	*m = slices.DeleteFunc(*m, func(e Example) bool { return e.At <= now-RetentionSeconds || e.At > now })
+	return before != len(*m)
+}
+
+func (m *Model) Learn(e Example) bool {
+	if e.Generation == "" || e.Scope == "" || e.Label == "" || !e.Features.Valid() {
+		return false
+	}
+	count, oldest := 0, -1
+	for i, p := range *m {
+		if p.Generation == e.Generation {
+			return false
+		}
+		if p.Scope == e.Scope && p.Label == e.Label {
+			count++
+			if oldest < 0 {
+				oldest = i
+			}
+		}
+	}
+	if count >= MaxPerClass {
+		*m = slices.Delete(*m, oldest, oldest+1)
+	} else if len(*m) >= MaxExamples {
+		*m = slices.Delete(*m, 0, 1)
+	}
+	*m = append(*m, e)
+	return true
+}
+
+func Ready(counts map[string]int) bool {
+	n := 0
+	for _, count := range counts {
+		if count >= Neighbors {
+			n++
+		}
+	}
+	return n >= 2
+}
+
+// An absolute radius rejects unfamiliar patterns even when only one
+// class is nearby. Sparse competing classes can veto a prediction.
+func (m Model) Predict(scope, generation string, f Features) string {
+	if !f.Valid() {
+		return ""
+	}
+	counts := map[string]int{}
+	best := math.Inf(1)
+	label := ""
+	for _, p := range m {
+		if p.Scope != scope || p.Generation == generation {
+			continue
+		}
+		counts[p.Label]++
+		if d := distance(p.Features, f); d < best {
+			best, label = d, p.Label
+		}
+	}
+	if !Ready(counts) || best > 0.12 || counts[label] < Neighbors {
+		return ""
+	}
+	other := math.Inf(1)
+	nearest := [Neighbors]float64{math.Inf(1), math.Inf(1), math.Inf(1)}
+	for _, p := range m {
+		if p.Scope != scope || p.Generation == generation {
+			continue
+		}
+		d := distance(p.Features, f)
+		if p.Label != label {
+			other = min(other, d)
+			continue
+		}
+		for i := range nearest {
+			if d < nearest[i] {
+				nearest[i], d = d, nearest[i]
+			}
+		}
+	}
+	radius := nearest[Neighbors-1]
+	if radius > 0.12 || other <= radius*1.3+0.025 {
+		return ""
+	}
+	return label
+}
