@@ -22,7 +22,7 @@ func (r *rateRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestScreenPlanOptions(t *testing.T) {
 	setup(t)
 	lab := mod("strategies").(*strategyLab)
-	if currentScreenPlan() != screenAll || scheduledNetwork() != 0 {
+	if currentScreenPlan() != (screenAll&^screenWeb) || scheduledNetwork() != 0 {
 		t.Fatal("unexpected defaults")
 	}
 	set := func(key, value string) {
@@ -83,7 +83,7 @@ func TestScreenQueueAndCancellation(t *testing.T) {
 	defer cancel()
 	l.cancel = cancel
 	started := make(chan bool, 1)
-	go func() { started <- l.awaitSlot(ctx, z, network, screenAll) }()
+	go func() { started <- l.awaitSlot(ctx, z, network, (screenAll &^ screenWeb)) }()
 	deadline := time.Now().Add(4 * time.Second)
 	for !strings.Contains(l.Status().Why, "резерва") && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -109,7 +109,7 @@ func TestScreenQueueAndCancellation(t *testing.T) {
 	zapretTrialMu.Unlock()
 	cancel()
 	z.screenWaiting = true
-	if l.awaitSlot(ctx, z, network, screenAll) || !z.poolBusy || z.screenWaiting || l.cancel != nil {
+	if l.awaitSlot(ctx, z, network, (screenAll&^screenWeb)) || !z.poolBusy || z.screenWaiting || l.cancel != nil {
 		t.Fatal("cancel released another worker")
 	}
 }

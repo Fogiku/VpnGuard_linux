@@ -28,7 +28,7 @@ func TestLabSampleRequirements(t *testing.T) {
 			t.Fatal(bad)
 		}
 	}
-	good := strategySample{Plan: screenNetwork, Hello: true, Windows: 12, Replies: 12, Light: 6, Video: 6, RTT: 70, Jitter: 15}
+	good := strategySample{Plan: (screenNetwork &^ screenWeb), Hello: true, Windows: 12, Replies: 12, Light: 6, Video: 6, RTT: 70, Jitter: 15}
 	if !good.good() {
 		t.Fatal(good)
 	}
@@ -107,7 +107,7 @@ func TestLabLoopback(t *testing.T) {
 	if os.Getenv("VPNGUARD_FULL_SCREEN") == "1" {
 		step = 5 * time.Second
 	}
-	sample := sampleNetwork(t.Context(), step, socket, tr, screenNetwork)
+	sample := sampleNetwork(t.Context(), step, socket, tr, (screenNetwork &^ screenWeb))
 	t.Log(sample.description())
 	if sample.Hello || sample.good() {
 		t.Fatal("synthetic traffic was counted as a Discord Hello")
@@ -178,9 +178,9 @@ func TestStrategyLabWithoutBaseline(t *testing.T) {
 	zapretTrialMu.Lock()
 	network := z.mediaNetwork()
 	calls := 0
-	l.screen(ctx, z, list, network, screenNetwork, false, func(_ context.Context, p zStrategy, _ screenPlan) isolatedResult {
+	l.screen(ctx, z, list, network, (screenNetwork &^ screenWeb), false, func(_ context.Context, p zStrategy, _ screenPlan) isolatedResult {
 		calls++
-		sample := &strategySample{Plan: screenNetwork, Hello: true, Windows: 12, Replies: 12, Light: 6, Video: 6, RTT: 40, Jitter: 1}
+		sample := &strategySample{Plan: (screenNetwork &^ screenWeb), Hello: true, Windows: 12, Replies: 12, Light: 6, Video: 6, RTT: 40, Jitter: 1}
 		if calls == 2 {
 			sample.Replies--
 		}
@@ -205,11 +205,11 @@ func TestStrategyLabWithoutBaseline(t *testing.T) {
 		t.Fatal("bad outcome")
 	}
 	previous := z.strat[0].Screen
-	if z.storeScreen(ctx, first, "other", screenNetwork, isolatedResult{}) == nil {
+	if l.storeScreen(ctx, z, first, "other", (screenNetwork&^screenWeb), isolatedResult{}) == nil {
 		t.Fatal("different network")
 	}
 	cancel()
-	if z.storeScreen(ctx, first, network, screenNetwork, isolatedResult{}) == nil || z.strat[0].Screen != previous {
+	if l.storeScreen(ctx, z, first, network, (screenNetwork&^screenWeb), isolatedResult{}) == nil || z.strat[0].Screen != previous {
 		t.Fatal("cancelled result saved")
 	}
 }

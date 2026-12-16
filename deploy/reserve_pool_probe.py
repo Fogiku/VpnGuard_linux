@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 
 def result(passed, measured, detail):
@@ -121,7 +122,7 @@ def endurance_probe(job, python, client, proc, initial):
 def network_check(job, client, proc, previous, score=None):
     """Reuse the candidate namespace. Site measurements retain their own outcome."""
     plan = int(job['networkPlan'])
-    if not 1 <= plan <= 15:
+    if plan <= 0 or plan & ~47:
         raise ValueError('Не выбраны сетевые тесты')
     progress(job, 'Проверка выбранных сетевых этапов')
     run = client([job['exe'], '--reserve-network-screen'], str(plan), 95)
@@ -421,6 +422,21 @@ def qualify_application(job, probe, wait):
     return paired(blocked and sustained, True, 'Две прямые пробы и три пробы профиля за 30 секунд')
 
 
+def service_target(target):
+    if target in ('ytvideo', 'ytspeed'):
+        return 'video'
+    try:
+        url = urlsplit(target)
+        host = (url.hostname or '').lower().rstrip('.')
+    except ValueError:
+        return ''
+    if url.scheme == 'https' and any(host == domain or host.endswith('.' + domain)
+                                     for domain in ('discord.com', 'discord.gg', 'discordapp.com',
+                                                    'discordapp.net', 'discord.media')):
+        return 'discord'
+    return ''
+
+
 def qualify(job, probe=verify):
     started = time.monotonic()
     if job.get('networkScreen'):
@@ -473,6 +489,17 @@ def qualify(job, probe=verify):
             if not repeat['Passed']:
                 return dict(result(False, True, 'Короткая проверка: ' + focus + ' дважды не прошёл у кандидата, у действующего профиля прошёл'), Focus=focus)
     first = probe(job)
+    if (first.get('Focus') == 'discord' and first.get('Measured') and not first['Passed']
+            and not job.get('compare') and not first.get('Outcomes')):
+        # Discord Hello can fail transiently even after a successful short test.
+        # Compare only the affected service. A common outage is inconclusive.
+        if not job.get('baseline') or job['baseline'] == job['args']:
+            return result(False, False, first['Detail'] + ' · Нет сравнения Gateway')
+        for label, args in [('Действующий профиль', job['baseline']), ('Повтор кандидата', job['args'])]:
+            sample = probe(dict(job, screen='discord', args=args, phase=label))
+            if not sample['Measured'] or sample['Passed'] != (args == job['baseline']):
+                return result(False, False, first['Detail'] + ' · Различие Gateway не подтверждено')
+        return dict(first, Detail=first['Detail'] + ' · Сбой Gateway повторился только у кандидата')
     finding = first.get('EnduranceFinding')
     if (finding and job.get('baseline') and job['baseline'] != job['args']
             and not job.get('compare') and not job.get('enduranceOnly')):
@@ -499,7 +526,8 @@ def qualify(job, probe=verify):
     failed = [(target, reason) for target, ok, reason in
               zip(job['targets'], first['Outcomes'], first['Reasons']) if not ok]
     detail = 'Кандидат: ' + '; '.join(reason for _, reason in failed)
-    targets = [target for target, _ in failed if target in ('ytvideo', 'ytspeed')]
+    services = [(target, reason) for target, reason in failed if service_target(target)]
+    targets = [target for target, _ in services]
     if not targets:
         return result(False, not any('DNS' in reason for _, reason in failed), detail)
     if not job.get('baseline'):
@@ -513,12 +541,21 @@ def qualify(job, probe=verify):
     repeat = probe(dict(paired, phase='Повтор кандидата'))
     if not repeat.get('Outcomes'):
         return result(False, False, detail + '. Нет повторного измерения кандидата.')
-    detail += '. Активный: ' + '; '.join(base['Reasons']) + '. Повтор кандидата: ' + '; '.join(repeat['Reasons'])
-    negative = any(b and not c and 'DNS' not in reason for b, c, reason in
-                   zip(base['Outcomes'], repeat['Outcomes'], repeat['Reasons']))
-    if not negative:
-        detail += '. Различие не подтверждено; требуется повторное испытание.'
-    return dict(result(False, negative, detail), Focus='video' if negative and len(failed) == 1 and failed[0][0] == 'ytvideo' else '')
+    if any(len(report.get(field, [])) != len(targets) for report in (base, repeat)
+           for field in ('Outcomes', 'Reasons')):
+        return result(False, False, detail + '. Неполное парное измерение.')
+    detail += '. Активный · ' + ', '.join(base['Reasons']) + '. Повтор кандидата · ' + ', '.join(repeat['Reasons'])
+    confirmed = [service_target(target) for (target, initial), b, c, reason in
+                 zip(services, base['Outcomes'], repeat['Outcomes'], repeat['Reasons'])
+                 if b and not c and 'DNS' not in reason and 'DNS' not in initial]
+    if not confirmed:
+        detail += '. Различие не подтверждено, требуется повторное испытание.'
+    focus = ''
+    if len(confirmed) == len(failed) and set(confirmed) == {'discord'}:
+        focus = 'discord'
+    elif confirmed and len(failed) == 1 and failed[0][0] == 'ytvideo':
+        focus = 'video'
+    return dict(result(False, bool(confirmed), detail), Focus=focus)
 
 
 if __name__ == '__main__':

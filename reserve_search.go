@@ -77,18 +77,36 @@ func (s *reserveSearchState) record(family string, passed, measured bool, now ti
 	}
 }
 
-// These profiles test independent TLS choices for the video CDN and other sites.
-func serviceReserveCatalog() []zStrategy {
+const discordFamily = "Discord · "
+const videoFamily = "Видео CDN · "
+const otherTLS = " / остальной TLS · "
+
+// The same catalogue drives admission, learning, and the isolated search.
+// Keep the original video names and arguments stable across upgrades.
+var serviceProfiles = buildServiceProfiles()
+var serviceNames = func() map[string]string {
+	names := make(map[string]string, len(serviceProfiles))
+	for _, p := range serviceProfiles {
+		names[p.Args] = p.Name
+	}
+	return names
+}()
+
+func buildServiceProfiles() []zStrategy {
 	var profiles []zStrategy
-	for _, video := range []string{"fakedsplit", "fakeddisorder", "multisplit", "hostfakesplit", "fake", "multidisorder"} {
+	for _, method := range []string{"fakedsplit", "fakeddisorder", "multisplit", "hostfakesplit", "fake", "multidisorder"} {
 		for _, other := range []string{"fakedsplit", "fake", "multisplit", "multidisorder", "hostfakesplit", "fakeddisorder"} {
-			if video == other {
+			if method == other {
 				continue
 			}
-			base := strings.TrimSuffix(zapretBaseArgs, " --payload=tls_client_hello")
-			args := base + " --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=tls_client_hello " + zapretStepArgs[video] +
-				" --new --filter-tcp=443 --payload=tls_client_hello " + zapretStepArgs[other] + " " + quicStepArgs
-			profiles = append(profiles, zStrategy{Name: "Видео CDN · " + video + " / остальной TLS · " + other, Args: args})
+			for _, service := range []struct{ label, domains string }{
+				{videoFamily, "googlevideo.com"},
+				{discordFamily, "discord.com,discord.gg,discordapp.com,discordapp.net,discord.media"},
+			} {
+				args := zapretProfileHeader + " --filter-tcp=443 --hostlist-domains=" + service.domains + " --payload=tls_client_hello " + zapretStepArgs[method] +
+					" --new --filter-tcp=443 --payload=tls_client_hello " + zapretStepArgs[other] + " " + quicStepArgs
+				profiles = append(profiles, zStrategy{Name: service.label + method + otherTLS + other, Args: args})
+			}
 		}
 	}
 	return profiles
@@ -118,7 +136,7 @@ func searchCatalog(saved []zStrategy) []zStrategy {
 			}
 		}
 	}
-	return append(list, serviceReserveCatalog()...)
+	return append(list, serviceProfiles...)
 }
 
 // Match a service-specific profile to a previous trial while changing one arm.
@@ -126,30 +144,44 @@ func controlledTrial(candidate string, trials []strategyObservation) bool {
 	return previousFailure(candidate, trials) != ""
 }
 
+// A controlled alternative must preserve the other service and QUIC.
+// Single-method TLS with QUIC is the common starting point for both catalogues.
+func serviceMethods(name string) (video, discord, other string, ok bool) {
+	for _, prefix := range []string{videoFamily, discordFamily} {
+		if tail, found := strings.CutPrefix(name, prefix); found {
+			method, rest, split := strings.Cut(tail, otherTLS)
+			if prefix == discordFamily {
+				return rest, method, rest, split
+			}
+			return method, rest, rest, split
+		}
+	}
+	base, quic := strings.CutSuffix(name, "+quic_initial")
+	return base, base, base, quic && slices.Contains(tlsOptions, base)
+}
+
 func previousFailure(candidate string, trials []strategyObservation) string {
-	video, other, ok := strings.Cut(strings.TrimPrefix(candidate, "Видео CDN · "), " / остальной TLS · ")
+	video, discord, other, ok := serviceMethods(candidate)
 	for i := len(trials) - 1; i >= 0; i-- {
 		t := trials[i]
 		if t.Test != "reserve_browser_90s" {
 			continue
 		}
 		if t.Steps == candidate {
+			if t.Passed >= t.Total {
+				return ""
+			}
 			return t.Focus
 		}
-		if !ok || t.Passed == t.Total {
+		if !ok || t.Passed >= t.Total {
 			continue
 		}
-		v, o, split := strings.Cut(strings.TrimPrefix(t.Steps, "Видео CDN · "), " / остальной TLS · ")
+		v, d, rest, split := serviceMethods(t.Steps)
 		if !split {
-			// A single TLS method followed by QUIC was used for both services.
-			v, split = strings.CutSuffix(t.Steps, "+quic_initial")
-			if !split || strings.Contains(v, "+") {
-				continue
-			}
-			o = v
+			continue
 		}
-		if (t.Focus == "video" && other == o && video != v) ||
-			(t.Focus == "discord" && video == v && other != o) {
+		if t.Focus == "video" && discord == d && video != v && other == rest ||
+			t.Focus == "discord" && video == v && discord != d && (other == rest || strings.HasPrefix(candidate, videoFamily)) {
 			return t.Focus
 		}
 	}
@@ -161,6 +193,7 @@ type searchChoice struct {
 	renewal, failures, runs, distance int
 	controlled                        bool
 	retryEndurance                    bool
+	discordRank                       int
 }
 
 func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchState, assembled ...zStrategy) []searchChoice {
@@ -184,6 +217,8 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 			}
 		}
 	}
+	network := m.mediaNetwork()
+	key := m.poolKey("")
 	var choices []searchChoice
 	seen := map[string]bool{}
 	for _, s := range append(assembled, searchCatalog(m.strat)...) {
@@ -217,7 +252,18 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 				distance++
 			}
 		}
-		choices = append(choices, searchChoice{s, renewal, max(a.Failures, history[family]), a.Runs, distance, experience.Key == m.poolKey("") && controlledTrial(family, experience.Trials), a.RetryEndurance})
+		focus := ""
+		if experience.Key == key {
+			focus = previousFailure(family, experience.Trials)
+		}
+		rank := 0
+		if report := s.screenResult(network, now); report != nil {
+			rank = report.discordRank()
+		}
+		if focus == "discord" && strings.HasPrefix(family, discordFamily) && rank == 0 {
+			rank = 1
+		}
+		choices = append(choices, searchChoice{profile: s, renewal: renewal, failures: max(a.Failures, history[family]), runs: a.Runs, distance: distance, controlled: focus != "", retryEndurance: a.RetryEndurance, discordRank: rank})
 	}
 	sort.SliceStable(choices, func(i, j int) bool {
 		a, b := choices[i], choices[j]
@@ -229,6 +275,9 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 		}
 		if a.runs != b.runs {
 			return a.runs < b.runs
+		}
+		if a.discordRank != b.discordRank {
+			return a.discordRank > b.discordRank
 		}
 		if a.controlled != b.controlled {
 			return a.controlled

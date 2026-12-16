@@ -480,6 +480,18 @@ def replay(binary, executable):
 
                     visit("Поиск стратегий")
                     expect(content.get_by_text("Допуск Discord · две проверки", exact=True)).to_be_visible()
+                    content.get_by_role("button", name="Поиск для Discord", exact=True).click()
+                    basis = page.locator("#mbody").get_by_label("Основа поиска", exact=True)
+                    expect(basis).to_have_value("fakedsplit")
+                    expect(basis.locator("option")).to_have_count(7)
+                    basis.select_option("saved")
+                    page.keyboard.press("Escape")
+                    web = content.get_by_label("Discord · API и файл CDN", exact=True)
+                    expect(web).to_have_value("false")
+                    for value in ("true", "false"):
+                        with page.expect_response("**/api/set"):
+                            web.select_option(value)
+                        expect(web).to_have_value(value)
                     video = content.get_by_label("HTTP/3 · видеонагрузка", exact=True)
                     video.select_option("false")
                     expect(content.get_by_text("замер 30 с", exact=False).first).to_be_visible()

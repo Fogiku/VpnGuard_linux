@@ -155,7 +155,7 @@ func (m *zapret2) maintainPool(current int) {
 	if candidate.Args == "" && len(queue) > 0 {
 		best := queue[0]
 		for _, q := range queue {
-			if q.retryEndurance == best.retryEndurance && q.controlled == best.controlled && q.renewal == best.renewal && q.failures == best.failures && q.runs == best.runs && q.distance <= best.distance+1 && reserveFamily(q.profile.Args) == m.poolAdvice {
+			if q.retryEndurance == best.retryEndurance && q.discordRank == best.discordRank && q.controlled == best.controlled && q.renewal == best.renewal && q.failures == best.failures && q.runs == best.runs && q.distance <= best.distance+1 && reserveFamily(q.profile.Args) == m.poolAdvice {
 				best = q
 				break
 			}
@@ -208,9 +208,23 @@ func (m *zapret2) replenishPool(current int, now time.Time, model, activeName, a
 		!strings.HasSuffix(strings.ToLower(model), ":cloud") && !strings.HasSuffix(strings.ToLower(model), "-cloud") &&
 		!now.Before(m.poolGenerateAfter) {
 		m.poolGenerateAfter = now.Add(15 * time.Minute)
-		m.poolStatus = "Каталог исчерпан: запрошен новый кандидат у локального ИИ"
+		scenario := "youtube"
+		var history strategyExperience
+		if loadJSON(experienceFile, &history) && history.Key == m.poolKey("") {
+			for i := len(history.Trials) - 1; i >= 0; i-- {
+				t := history.Trials[i]
+				if t.Test != "reserve_browser_90s" || t.Passed >= t.Total || t.Focus == "" {
+					continue
+				}
+				if t.Focus == "discord" {
+					scenario = "discord"
+				}
+				break
+			}
+		}
+		m.poolStatus = "Каталог исчерпан · запрос к локальному ИИ для " + scenario
 		workers.Go(func() {
-			draft, err := generateZapretDraft(activeName, "youtube", "reserve_capacity", model, "http://127.0.0.1:11434/api/chat")
+			draft, err := generateZapretDraft(activeName, scenario, "reserve_capacity", model, "http://127.0.0.1:11434/api/chat")
 			m.tk.Lock()
 			defer m.tk.Unlock()
 			if m.stopping.Load() || m.running != activeName || m.poolKey(activeArgs) != searchKey || m.poolBusy {

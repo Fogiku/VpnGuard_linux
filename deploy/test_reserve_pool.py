@@ -206,3 +206,38 @@ class ReservePlaybackTests(unittest.TestCase):
             self.assertFalse(outcome['Passed'])
             self.assertEqual([j['args'] for j in calls], [['candidate'], ['active'], ['candidate']])
             self.assertEqual(calls[1]['cdn'], calls[2]['cdn'])
+
+    def test_discord_site_failure_must_repeat_only_on_candidate(self):
+        for target in ['https://gateway.discord.gg', 'https://discord.com', 'https://cdn.discordapp.com/image']:
+            for base, repeat, dns, expected in [(True, False, False, True), (False, False, False, False),
+                                                (True, True, False, False), (True, False, True, False)]:
+                calls = []
+                def probe(j):
+                    ok = [False, base, repeat][len(calls)]
+                    calls.append(j)
+                    return dict(Outcomes=[ok], Reasons=['DNS' if dns else 'probe'], Passed=ok)
+                outcome = qualify(dict(targets=[target], args=['new'], baseline=['active']), probe)
+                self.assertEqual(outcome['Measured'], expected)
+                self.assertEqual(outcome.get('Focus'), 'discord' if expected else '')
+                self.assertEqual([j['args'] for j in calls], [['new'], ['active'], ['new']])
+                self.assertTrue(all(j['targets'] == [target] for j in calls))
+
+    def test_unrelated_site_does_not_trigger_discord_recheck(self):
+        calls = []
+        def probe(j):
+            calls.append(j)
+            return dict(Outcomes=[False], Reasons=['failure'], Passed=False)
+        qualify(dict(targets=['https://discord.com.example.org'], args=['new'], baseline=['active']), probe)
+        self.assertEqual(len(calls), 1)
+
+    def test_discord_browser_failure_needs_reference(self):
+        for base, repeat, expected in [(False, False, False), (True, False, True), (True, True, False)]:
+            def probe(j):
+                if not j.get('screen'):
+                    return dict(Focus='discord', Measured=True, Passed=False, Detail='Hello')
+                self.assertEqual(j['screen'], 'discord')
+                return dict(Measured=True, Passed=base if j['args'] == ['active'] else repeat)
+            outcome = qualify(dict(args=['new'], baseline=['active']), probe)
+            self.assertEqual(outcome['Measured'], expected)
+            self.assertFalse(outcome['Passed'])
+            self.assertEqual(outcome.get('Focus') == 'discord', expected)

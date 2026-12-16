@@ -19,9 +19,11 @@ const (
 	screenLight
 	screenVideo
 	screenSites
-	screenNetwork = screenGateway | screenSTUN | screenLight | screenVideo
-	screenAll     = screenNetwork | screenSites
-	screenAutoKey = "strategies.autoNetwork"
+	screenWeb
+	screenNetwork     = screenGateway | screenSTUN | screenLight | screenVideo | screenWeb
+	discordSearchPlan = screenSites | screenGateway | screenWeb | screenSTUN
+	screenAll         = screenNetwork | screenSites
+	screenAutoKey     = "strategies.autoNetwork"
 )
 
 type screenPart struct {
@@ -35,12 +37,13 @@ var screenParts = []screenPart{
 	{screenSTUN, "strategies.stun", "STUN · потери, задержка и джиттер"},
 	{screenLight, "strategies.light", "HTTP/3 · малая нагрузка"},
 	{screenVideo, "strategies.video", "HTTP/3 · видеонагрузка"},
+	{screenWeb, "strategies.discordWeb", "Discord · API и файл CDN"},
 }
 
 func currentScreenPlan() screenPlan {
 	var plan screenPlan
 	for _, part := range screenParts {
-		if cfgBool(part.key, true) {
+		if cfgBool(part.key, part.bit != screenWeb) {
 			plan |= part.bit
 		}
 	}
@@ -85,6 +88,9 @@ func (p screenPlan) estimate() string {
 	if p&screenGateway != 0 {
 		parts = append(parts, "подключение к Gateway")
 	}
+	if p&screenWeb != 0 {
+		parts = append(parts, "Discord API и CDN")
+	}
 	if p.windows() != 0 {
 		parts = append(parts, fmt.Sprintf("замер %d с", 5*p.windows()))
 	}
@@ -96,7 +102,7 @@ func (p screenPlan) estimate() string {
 func (l *strategyLab) Fields() []Field {
 	var fields []Field
 	for _, part := range screenParts {
-		fields = append(fields, fb(part.key, part.label, "bool", "true", ""))
+		fields = append(fields, fb(part.key, part.label, "bool", strconv.FormatBool(part.bit != screenWeb), ""))
 	}
 	return append(fields, fb(screenAutoKey, "Сетевые тесты при автоподборе и проверке резервов", "bool", "false", "Включённые сетевые этапы станут обязательными и для фонового выбора кандидатов. Проверки сайтов и реальных сеансов сохраняются."))
 }

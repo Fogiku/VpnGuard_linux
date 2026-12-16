@@ -20,7 +20,10 @@ func strategyEnabled() bool { return cfgBool(strategyModuleKey, true) }
 // workers. Its state and the strategy catalogue are protected by zapret2.tk.
 type strategyLab struct {
 	base
-	cancel context.CancelFunc
+	cancel      context.CancelFunc
+	discordMode bool
+	generated   map[string]string
+	rejected    map[string]zStrategy
 }
 
 func init()                        { Register(&strategyLab{}) }
@@ -131,7 +134,7 @@ func (l *strategyLab) Actions() []Action {
 	}
 	return []Action{{ID: "screen", Title: "Общая проверка кандидатов",
 		Confirm: currentScreenPlan().estimate() + " Рабочий маршрут не изменится.",
-		Args:    []Field{{Key: "candidate", Title: "Кандидат", Type: "select", Options: options}, {Key: "force", Title: "Повторить успешные замеры за последние 10 минут", Type: "bool", Value: "false"}}}}
+		Args:    []Field{{Key: "candidate", Title: "Кандидат", Type: "select", Options: options}, {Key: "force", Title: "Повторить успешные замеры за последние 10 минут", Type: "bool", Value: "false"}}}, discordSearchAction()}
 }
 
 func (l *strategyLab) Do(id string, args map[string]string) (string, error) {
@@ -148,11 +151,18 @@ func (l *strategyLab) Do(id string, args map[string]string) (string, error) {
 		}
 		return "Запрошена остановка проверки", nil
 	}
-	if id != "screen" {
+	if id != "screen" && id != "discord-search" {
 		return "", errors.New("неизвестное действие")
 	}
 	if !cfgBool("zapret.enabled", true) {
 		return "", errors.New("сначала включите zapret2")
+	}
+	if id == "discord-search" {
+		other := args["other"]
+		if other != "saved" && !slices.Contains(tlsOptions, other) {
+			return "", errors.New("выберите основу поиска")
+		}
+		return l.queueSearch(z, "", args["force"] == "true", other)
 	}
 	return l.enqueueLocked(z, args["candidate"], args["force"] == "true")
 }
@@ -160,11 +170,15 @@ func (l *strategyLab) Do(id string, args map[string]string) (string, error) {
 // Admission and reservation are separate. A waiting request has priority
 // over new pool jobs but never owns or releases another worker's slot.
 func (l *strategyLab) enqueueLocked(z *zapret2, name string, force bool) (string, error) {
+	return l.queueSearch(z, name, force, "")
+}
+
+func (l *strategyLab) queueSearch(z *zapret2, name string, force bool, other string) (string, error) {
 	if Sim {
 		return "", errors.New("сетевая проверка доступна на шлюзе Linux")
 	}
 	if l.cancel != nil {
-		return "Уже запрошена общая проверка · " + l.Status().State, nil
+		return "Уже выполняется проверка · " + l.Status().State, nil
 	}
 	if z.stopping.Load() {
 		return "", errors.New("агент останавливается")
@@ -177,18 +191,24 @@ func (l *strategyLab) enqueueLocked(z *zapret2, name string, force bool) (string
 	}
 	z.load()
 	plan := currentScreenPlan()
+	profiles := screenCandidates(z.strat, name)
+	var generated map[string]string
+	if other != "" {
+		plan = discordSearchPlan
+		profiles, generated = discordCandidates(z.strat, other)
+	}
 	if plan == 0 {
 		return "", errors.New("выберите этапы общей проверки")
 	}
 	if plan&screenSites != 0 && len(z.targets()) == 0 {
 		return "", errors.New("укажите сайты в настройках zapret2")
 	}
-	profiles := screenCandidates(z.strat, name)
 	if len(profiles) == 0 {
 		return "", errors.New("нет совместимых кандидатов для изолированной проверки")
 	}
 	ctx, cancel := context.WithCancel(workers.Context())
 	l.cancel = cancel
+	l.discordMode, l.generated = other != "", generated
 	z.screenWaiting = true
 	network := z.mediaNetwork()
 	l.setSt(0, false, "Запрос в очереди", "Профилей · "+fmt.Sprint(len(profiles)))
@@ -205,7 +225,21 @@ func (l *strategyLab) enqueueLocked(z *zapret2, name string, force bool) (string
 		l.setSt(1, false, "Проверка отменена", "Агент останавливается")
 		return "", errors.New("агент останавливается")
 	}
-	return fmt.Sprintf("Общая проверка добавлена в очередь · профилей %d", len(profiles)), nil
+	return fmt.Sprintf("%s · в очереди профилей %d", l.searchTitle(), len(profiles)), nil
+}
+
+func (l *strategyLab) searchTitle() string {
+	if l.discordMode {
+		return "Поиск для Discord"
+	}
+	return "Общая проверка"
+}
+
+func (l *strategyLab) matchesPlan(plan screenPlan) bool {
+	if l.discordMode {
+		return plan == discordSearchPlan
+	}
+	return plan == currentScreenPlan()
 }
 
 func (l *strategyLab) awaitSlot(ctx context.Context, z *zapret2, network string, plan screenPlan) bool {
@@ -213,7 +247,7 @@ func (l *strategyLab) awaitSlot(ctx context.Context, z *zapret2, network string,
 	defer ticker.Stop()
 	for {
 		z.tk.Lock()
-		if ctx.Err() != nil || z.stopping.Load() || !strategyEnabled() || !cfgBool("zapret.enabled", true) || network != z.mediaNetwork() || plan != currentScreenPlan() || requireNoNetplanChange() != nil || requireNoRelease() != nil {
+		if ctx.Err() != nil || z.stopping.Load() || !strategyEnabled() || !cfgBool("zapret.enabled", true) || network != z.mediaNetwork() || !l.matchesPlan(plan) || requireNoNetplanChange() != nil || requireNoRelease() != nil {
 			l.cancel = nil
 			z.screenWaiting = false
 			l.setSt(1, false, "Запрос снят с очереди", "Отмена или изменение условий проверки")
@@ -236,7 +270,7 @@ func (l *strategyLab) awaitSlot(ctx context.Context, z *zapret2, network string,
 			z.tk.Unlock()
 			return true
 		}
-		l.setSt(0, false, "Общая проверка в очереди", why+". Запуск после её завершения.")
+		l.setSt(0, false, l.searchTitle()+" в очереди", why+". Запуск после её завершения.")
 		z.tk.Unlock()
 		select {
 		case <-ctx.Done():
@@ -274,23 +308,23 @@ func (l *strategyLab) screen(ctx context.Context, z *zapret2, profiles []zStrate
 	for n, p := range profiles {
 		z.tk.Lock()
 		i := z.index(p.Name)
-		if ctx.Err() != nil || !strategyEnabled() || !cfgBool("zapret.enabled", true) || z.stopping.Load() || i < 0 || z.strat[i].Args != p.Args || network != z.mediaNetwork() || requireNoNetplanChange() != nil || requireNoRelease() != nil {
+		if ctx.Err() != nil || !strategyEnabled() || !cfgBool("zapret.enabled", true) || z.stopping.Load() || !l.matchesCandidate(z, p, i) || network != z.mediaNetwork() || requireNoNetplanChange() != nil || requireNoRelease() != nil {
 			z.tk.Unlock()
 			l.setSt(1, false, "Проверка остановлена", "Изменились условия или запрошена остановка")
 			return
 		}
-		if !force && z.strat[i].cachedScreen(network, plan, time.Now()) {
+		if !force && i >= 0 && z.strat[i].cachedScreen(network, plan, time.Now()) {
 			passed++
 			cached++
 			z.tk.Unlock()
 			continue
 		}
-		l.setSt(0, false, fmt.Sprintf("Проверка %d из %d", n+1, len(profiles)), p.Name)
+		l.setSt(0, false, fmt.Sprintf("%s · %d из %d", l.searchTitle(), n+1, len(profiles)), p.Name)
 		z.tk.Unlock()
 		result := probe(ctx, p, plan)
 		z.tk.Lock()
-		err := z.storeScreen(ctx, p, network, plan, result)
-		if err == nil && z.strat[z.index(p.Name)].Screen.good() {
+		err := l.storeScreen(ctx, z, p, network, plan, result)
+		if index := z.index(p.Name); err == nil && index >= 0 && z.strat[index].Screen.good() {
 			passed++
 		}
 		z.tk.Unlock()
@@ -304,20 +338,43 @@ func (l *strategyLab) screen(ctx context.Context, z *zapret2, profiles []zStrate
 		}
 
 	}
-	l.setSt(0, false, "Общая проверка завершена", fmt.Sprintf("Выбранные этапы прошли %d из %d. Повторно использовано замеров · %d. Голос и стрим подтверждаются отдельно.", passed, len(profiles), cached))
+	l.setSt(0, false, l.searchTitle()+" · завершено", fmt.Sprintf("Выбранные этапы прошли %d из %d. Повторно использовано замеров · %d. Голос и стрим подтверждаются отдельно.", passed, len(profiles), cached))
 }
 
-func (z *zapret2) storeScreen(ctx context.Context, p zStrategy, network string, plan screenPlan, result isolatedResult) error {
+func (l *strategyLab) matchesCandidate(z *zapret2, p zStrategy, i int) bool {
+	if i >= 0 {
+		return z.strat[i].Args == p.Args
+	}
+	return l.discordMode && p.Args != "" && l.generated[p.Name] == p.Args && serviceNames[p.Args] == p.Name
+}
+
+func (l *strategyLab) storeScreen(ctx context.Context, z *zapret2, p zStrategy, network string, plan screenPlan, result isolatedResult) error {
 	i := z.index(p.Name)
-	if ctx.Err() != nil || !strategyEnabled() || !cfgBool("zapret.enabled", true) || z.stopping.Load() || plan != currentScreenPlan() || i < 0 || z.strat[i].Args != p.Args || network != z.mediaNetwork() || requireNoNetplanChange() != nil || requireNoRelease() != nil {
+	if ctx.Err() != nil || !strategyEnabled() || !cfgBool("zapret.enabled", true) || z.stopping.Load() || !l.matchesPlan(plan) || !l.matchesCandidate(z, p, i) || network != z.mediaNetwork() || requireNoNetplanChange() != nil || requireNoRelease() != nil {
 		return errors.New("результат отменён или изменились условия проверки")
 	}
 	report := newScreenReport(p, network, plan, result, z.targets())
 	next := slices.Clone(z.strat)
+	if i < 0 {
+		if !report.good() {
+			if l.rejected == nil {
+				l.rejected = map[string]zStrategy{}
+			}
+			p.Screen = report
+			l.rejected[p.Name] = p
+			return nil
+		}
+		if slices.ContainsFunc(next, func(s zStrategy) bool { return s.Args == p.Args }) {
+			return errors.New("вариант уже сохранён под другим именем")
+		}
+		i = len(next)
+		next = append(next, zStrategy{Name: p.Name, Args: p.Args})
+	}
 	next[i].Screen = report
 	if err := saveJSON("zapret2.json", next); err != nil {
 		return err
 	}
+	delete(l.rejected, p.Name)
 	z.strat = next
 	return nil
 }
@@ -364,9 +421,16 @@ func (l *strategyLab) Tables() []Table {
 	defer z.tk.Unlock()
 	z.load()
 	network, now := z.mediaNetwork(), time.Now()
-	table := Table{Title: "Предварительные результаты", Note: note, Cols: []string{"Стратегия", "Итог", "Замер UTC", "Сеть"}, Empty: "Проверки ещё не запускались или результаты старше 24 часов."}
+	table := Table{Title: "Предварительные результаты", Cols: []string{"Стратегия", "Итог", "Discord без входа", "Замер UTC", "Сеть"}, Empty: "Проверки ещё не запускались или результаты старше 24 часов."}
 	selected := currentScreenPlan()
-	for _, p := range z.strat {
+	profiles := slices.Clone(z.strat)
+	for _, p := range l.rejected {
+		if z.index(p.Name) < 0 {
+			profiles = append(profiles, p)
+		}
+	}
+	table.Note = strings.TrimSpace(screenSummary(profiles, network, now) + " " + note)
+	for _, p := range profiles {
 		r := p.screenResult(network, now)
 		if r == nil || r.Plan == 0 {
 			continue
@@ -378,11 +442,18 @@ func (l *strategyLab) Tables() []Table {
 				state = "Готова к ручной проверке"
 			}
 		}
-		if r.Plan != selected {
+		if r.Plan == discordSearchPlan {
+			state += " · Discord"
+		} else if r.Plan != selected {
 			state += " · другой состав"
 		}
-		table.Rows = append(table.Rows, []string{p.Name, state, r.At.Format("02.01 15:04"), r.Detail})
+		table.Rows = append(table.Rows, []string{p.Name, state, r.discordLabel(), r.At.Format("02.01 15:04"), r.Detail})
 	}
-	slices.SortStableFunc(table.Rows, func(a, b []string) int { return strings.Compare(a[1], b[1]) })
+	slices.SortStableFunc(table.Rows, func(a, b []string) int {
+		if a[1] != b[1] {
+			return strings.Compare(a[1], b[1])
+		}
+		return strings.Compare(a[0], b[0])
+	})
 	return []Table{table}
 }

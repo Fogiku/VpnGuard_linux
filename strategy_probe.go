@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -28,11 +29,17 @@ type strategySample struct {
 	GatewayRetry                   bool
 	Issue                          string
 	Hello                          bool
+	API, CDN                       bool
+	WebIssue, LoadIssue            string `json:",omitempty"`
 	Windows, Replies, Light, Video int
 	RTT, Jitter                    float64
 }
 
 const labWindows = 12
+
+func (s strategySample) stunOK() bool {
+	return s.Windows > 0 && s.Replies == s.Windows && s.RTT > 0 && s.RTT <= 250 && s.Jitter >= 0 && s.Jitter <= 60
+}
 
 func (s strategySample) good() bool {
 	p := s.Plan
@@ -40,7 +47,8 @@ func (s strategySample) good() bool {
 		return false
 	}
 	return (p&screenGateway == 0 || s.Hello) &&
-		(p&screenSTUN == 0 || s.Replies == s.Windows && s.RTT > 0 && s.RTT <= 250 && s.Jitter >= 0 && s.Jitter <= 60) &&
+		(p&screenWeb == 0 || s.API && s.CDN && s.WebIssue == "") &&
+		(p&screenSTUN == 0 || s.stunOK()) &&
 		(p&screenLight == 0 || s.Light == labWindows/2) && (p&screenVideo == 0 || s.Video == labWindows/2)
 }
 
@@ -55,6 +63,17 @@ func (s strategySample) description() string {
 			gateway += " (повтор)"
 		}
 		lines = append(lines, gateway)
+	}
+	if s.Plan&screenWeb != 0 {
+		if s.API {
+			lines = append(lines, "Discord API ✓")
+		}
+		if s.CDN {
+			lines = append(lines, "Discord CDN ✓")
+		}
+		if s.WebIssue != "" {
+			lines = append(lines, s.WebIssue)
+		}
 	}
 	if s.Plan&screenSTUN != 0 {
 		timing := fmt.Sprintf("STUN %d/%d, без ответа %d", s.Replies, s.Windows, s.Windows-s.Replies)
@@ -80,6 +99,9 @@ func (s strategySample) description() string {
 	}
 	if s.Plan&screenVideo != 0 {
 		lines = append(lines, fmt.Sprintf("HTTP/3 видео %d/6", s.Video))
+	}
+	if s.LoadIssue != "" {
+		lines = append(lines, "Cloudflare HTTP/3 · "+s.LoadIssue)
 	}
 	if s.Issue != "" {
 		lines = append(lines, s.Issue)
@@ -163,23 +185,100 @@ func labBinding(conn net.Conn, deadline time.Time) time.Duration {
 	}
 }
 
+// Two public resources only. Neither redirect targets nor the address
+// in the JSON reply are dialled. Verify the body to exclude captive portals.
+func discordResource(ctx context.Context, tr http.RoundTripper, api bool) string {
+	url := "https://cdn.discordapp.com/embed/avatars/0.png"
+	if api {
+		url = "https://discord.com/api/v10/gateway"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "ошибка запроса"
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return probeError(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Sprintf("HTTP %d", resp.StatusCode)
+	}
+	const limit = 128 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(body) > limit {
+		return "ошибка чтения"
+	}
+	if api {
+		var data struct{ URL string }
+		if json.Unmarshal(body, &data) != nil || strings.TrimSuffix(data.URL, "/") != "wss://gateway.discord.gg" {
+			return "неверный ответ Gateway"
+		}
+	} else if len(body) < 45 || !bytes.HasPrefix(body, []byte("\x89PNG\r\n\x1a\n")) || !bytes.HasSuffix(body, []byte("IEND\xaeB\x60\x82")) {
+		return "неполный или неверный PNG"
+	}
+	return ""
+}
+
+func discordWeb(ctx context.Context) (bool, bool, string) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tr := &http.Transport{MaxResponseHeaderBytes: 32 << 10, DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ip, err := labAddress(ctx, host, 443)
+		if err != nil {
+			return nil, err
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp4", ip)
+	}}
+	defer tr.CloseIdleConnections()
+	apiResult := make(chan string, 1)
+	go func() { apiResult <- discordResource(ctx, tr, true) }()
+	cdn := discordResource(ctx, tr, false)
+	api := <-apiResult
+	var details []string
+	if api != "" {
+		details = append(details, "Discord API · "+api)
+	}
+	if cdn != "" {
+		details = append(details, "Discord CDN · "+cdn)
+	}
+	return api == "", cdn == "", strings.Join(details, " · ")
+}
+
+func probeError(err error) string {
+	if e, ok := err.(net.Error); ok && e.Timeout() {
+		return "тайм-аут"
+	}
+	return "ошибка соединения"
+}
+
 // Only HTTP/3 over UDP, with no redirects, fallback to TCP or unbounded reads.
-func labDownload(ctx context.Context, transport http.RoundTripper, size int64) bool {
+func labDownload(ctx context.Context, transport http.RoundTripper, size int64) string {
 	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", size), nil)
 	if err != nil {
-		return false
+		return "ошибка запроса"
 	}
 	req.Header.Set("Accept-Encoding", "identity")
 	response, err := transport.RoundTrip(req)
 	if err != nil {
-		return false
+		return probeError(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != 200 || response.ProtoMajor != 3 {
-		return false
+	if response.StatusCode != 200 {
+		return fmt.Sprintf("HTTP %d", response.StatusCode)
+	}
+	if response.ProtoMajor != 3 {
+		return "нет HTTP/3"
 	}
 	n, err := io.Copy(io.Discard, io.LimitReader(response.Body, size+1))
-	return err == nil && n == size
+	if err != nil || n != size {
+		return fmt.Sprintf("получено %d из %d байт", n, size)
+	}
+	return ""
 }
 
 func sampleNetwork(ctx context.Context, step time.Duration, conn net.Conn, transport http.RoundTripper, plan screenPlan) strategySample {
@@ -193,13 +292,13 @@ func sampleNetwork(ctx context.Context, step time.Duration, conn net.Conn, trans
 		}
 		part, cancel := context.WithDeadline(ctx, end)
 		video := plan&screenLight == 0 || i >= labWindows/2
-		var downloaded chan bool
+		var downloaded chan string
 		if plan&(screenVideo|screenLight) != 0 && transport != nil {
 			size := int64(40000)
 			if video {
 				size = 625000
 			}
-			downloaded = make(chan bool, 1)
+			downloaded = make(chan string, 1)
 			go func() { downloaded <- labDownload(part, transport, size) }()
 		}
 		var rtt time.Duration
@@ -216,8 +315,12 @@ func sampleNetwork(ctx context.Context, step time.Duration, conn net.Conn, trans
 			sum += ms
 			s.Replies++
 		}
-		if downloaded != nil && <-downloaded {
-			if !video {
+		if downloaded != nil {
+			if issue := <-downloaded; issue != "" {
+				if s.LoadIssue == "" {
+					s.LoadIssue = issue
+				}
+			} else if !video {
 				s.Light++
 			} else {
 				s.Video++
@@ -245,6 +348,16 @@ func probeStrategy(plan screenPlan) isolatedResult {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	var web strategySample
+	webDone := make(chan struct{})
+	if plan&screenWeb != 0 {
+		go func() {
+			defer close(webDone)
+			web.API, web.CDN, web.WebIssue = discordWeb(ctx)
+		}()
+	} else {
+		close(webDone)
+	}
 	var hello, retry bool
 	if plan&screenGateway != 0 {
 		hello = labHello(ctx)
@@ -253,6 +366,7 @@ func probeStrategy(plan screenPlan) isolatedResult {
 			hello = labHello(ctx)
 		}
 	}
+	<-webDone
 	resolve, stop := context.WithTimeout(ctx, 8*time.Second)
 	defer stop()
 	var conn net.Conn
@@ -280,10 +394,11 @@ func probeStrategy(plan screenPlan) isolatedResult {
 			transport = tr
 		}
 	}
-	if len(issues) > 0 && conn == nil && transport == nil {
+	if len(issues) > 0 && conn == nil && transport == nil && plan&(screenGateway|screenWeb) == 0 {
 		return isolatedResult{Detail: strings.Join(issues, " · ")}
 	}
 	s := sampleNetwork(ctx, 5*time.Second, conn, transport, plan)
+	s.API, s.CDN, s.WebIssue = web.API, web.CDN, web.WebIssue
 	s.Hello, s.GatewayRetry, s.Issue = hello, retry, strings.Join(issues, " · ")
 	return isolatedResult{Measured: s.Windows == plan.windows(), Passed: s.good(), Detail: s.description(), Screen: &s}
 }

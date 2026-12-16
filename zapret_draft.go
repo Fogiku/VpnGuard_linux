@@ -236,7 +236,7 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 		}
 		state := loadSearch((&zapret2{}).poolKey(draft.Original), time.Now())
 		for family := range state.Families {
-			if !existing[family] && !strings.HasPrefix(family, "Видео CDN · ") {
+			if !existing[family] && !strings.HasPrefix(family, videoFamily) && !strings.HasPrefix(family, discordFamily) {
 				used = append(used, family)
 				existing[family] = true
 			}

@@ -27,12 +27,7 @@ func strategySteps(args string) string {
 		return r.profile().Name
 	}
 	if strings.Contains(args, "--hostlist-domains=") {
-		for _, profile := range serviceReserveCatalog() {
-			if args == profile.Args {
-				return profile.Name
-			}
-		}
-		return ""
+		return serviceNames[args]
 	}
 	tls, quic := strings.CutSuffix(args, " "+quicStepArgs)
 	if quic {
