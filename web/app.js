@@ -738,11 +738,11 @@ function bindOptimizerControls() {
 }
 let strategyView = 'controller';
 function strategyLabViews(lab) {
-  const tabs = [['controller','Обзор'],['lifecycle','Резерв'],['measurements','Измерения'],['events','Переходы'],['search-diagnosis','Диагностика'],['search-reasons','Выбор кандидата'],['search-history','История испытаний'],['search-changes','Сравнение'],['results','Кандидаты']];
+  const tabs = [['controller','Обзор'],['rtc','Discord RTC'],['lifecycle','Резерв'],['measurements','Измерения'],['events','Переходы'],['search-diagnosis','Диагностика'],['search-reasons','Выбор кандидата'],['search-history','История испытаний'],['search-changes','Сравнение'],['results','Кандидаты']];
   const bar = tabs.map(([id,text])=>`<button type="button" aria-pressed="${strategyView===id}" data-strategy-view="${id}" class="${strategyView===id?'primary':''}">${text}</button>`).join('');
   return `<section class="card"><div class="row" role="group" aria-label="Анализ стратегий">${bar}</div>
     <p class="sub">В совместном профиле методы указаны в порядке «видео YouTube / плеер / Discord». <a href="#ai">Гипотезы ИИ</a> · <a href="#experience">База опыта</a></p></section>` +
-    selectModuleTables(lab,t=>(t.id||'results')===strategyView);
+    selectModuleTables(lab,t=>(t.id||'results')===strategyView || (strategyView==='rtc' && t.id?.startsWith('rtc-')));
 }
 function pStrategies() {
   const m = M('zapret');
@@ -757,7 +757,10 @@ function pStrategies() {
     <p class="sub">Сайты, видео и плеер YouTube, Discord Gateway и выбранные сетевые этапы проверяются в отдельной сети. Резерв проходит полное воспроизведение YouTube и повторное испытание. Проверка не меняет действующую стратегию.</p>
     ${moduleActionsHtml(lab,a=>a.id==='joint'||a.id==='cancel')}
     <p role="status"><b>${esc(lab.status.state)}</b> · ${esc(lab.status.why)}</p>
-    <p class="sub">Проверяются публичные API, CDN и Gateway Discord. Голосовая связь и демонстрация экрана не проверяются.</p>
+    <p class="sub">Для Discord Web достаточно публичных API, CDN и Gateway. Голосовое подключение проверяется отдельным плагином.</p>
+    <h4>Discord RTC · экспериментальный</h4>
+    <p class="sub">После настройки бот сам подключается к пустому голосовому каналу. Результаты доступны на вкладке «Discord RTC». Звук и демонстрация экрана не проверяются.</p>
+    ${moduleActionsHtml(lab,a=>a.id.startsWith('rtc-'))}
     <h4>Автоматизация и расписание</h4><div class="form">${(lab.fields || []).slice(6).map((f,i)=>fieldHtml(f,'lab-'+(i+6))).join('')}</div><h4>Этапы дополнительных проверок</h4>
     <fieldset style="border:0;padding:0;margin:0" ${lab.actions?.some(a=>a.id==='cancel')?'disabled':''}><div class="form">${(lab.fields || []).slice(0,6).map((f,i)=>fieldHtml(f,'lab-'+i)).join('')}</div></fieldset>
     <p class="sub">Сайты и Gateway обязательны для новых кандидатов. Их можно отключить только для диагностики сохранённых профилей. STUN проверяет UDP через Cloudflare и Google. Нагрузки HTTP/3 используют Cloudflare.</p>

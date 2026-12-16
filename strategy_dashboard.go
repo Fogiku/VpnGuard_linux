@@ -24,7 +24,7 @@ var controllerOptions = []strategyOption{
 	{"strategies.hours", "Проверка каждые N часов", 24, 1, 24},
 	{"strategies.retries", "Количество повторов", 3, 1, 6},
 	{"strategies.minutes", "Интервал повторов, мин", 10, 1, 120},
-	{"strategies.budget", "Новых кандидатов в час", 6, 1, 20},
+	{candidateBudgetKey, "Новых кандидатов в час", maxHourlyCandidates, 1, maxHourlyCandidates},
 }
 
 func controllerFields() []Field {
@@ -80,6 +80,7 @@ func strategyTime(at time.Time) string {
 }
 func (m *zapret2) controllerTables(now time.Time) []Table {
 	c := &m.controller
+	rtc := rtcConfig()
 	state := "Включена"
 	if !automationEnabled() {
 		state = "Выключена"
@@ -97,7 +98,7 @@ func (m *zapret2) controllerTables(now time.Time) []Table {
 	status := Table{ID: "controller", Title: "Автоматизация", Cols: []string{"Показатель", "Значение"}, Rows: [][]string{
 		{"Автоматизация", state}, {"Сейчас", task}, {"Действующая стратегия", m.running}, {"Доступно резервов", fmt.Sprintf("%d из %d", len(m.poolSlots(m.index(m.running), now)), reserveTarget())},
 		{"Очередь новых вариантов", strconv.Itoa(c.depth)}, {"Последняя проверка", m.poolLastTrial}}}
-	life := Table{ID: "lifecycle", Title: "Состояние стратегий", Cols: []string{"ID", "Стратегия", "Статус", "Источник", "Создана", "Последний успех", "Последний отказ", "Успехи / отказы", "Повторы", "Проверено", "Далее", "Результат", "Параметры nfqws2", "Инструменты"}, Empty: "Пока нет испытаний"}
+	life := Table{ID: "lifecycle", Title: "Состояние стратегий", Cols: []string{"ID", "Стратегия", "Статус", "Источник", "Создана", "Последний успех", "Последний отказ", "Успехи / отказы", "Повторы", "Проверено", "Далее", "Результат", "Параметры nfqws2", "Инструменты", "Область подтверждения"}, Empty: "Пока нет испытаний"}
 	diag := Table{ID: "measurements", Title: "Последние измерения", Cols: []string{"Профиль", "Время", "Этап", "Результат", "Код и фаза", "Адрес", "DNS / TCP / TLS, мс", "SNI · TLS", "Протокол", "HTTP", "Первый байт / всего, мс", "Байт"}, Empty: "Нет измерений"}
 	events := Table{ID: "events", Title: "Журнал переходов", Cols: []string{"Время", "Стратегия", "Было", "Стало", "Причина"}, Empty: "Нет событий"}
 	trace := func(name string, traces []serviceTrace) {
@@ -120,7 +121,7 @@ func (m *zapret2) controllerTables(now time.Time) []Table {
 				tested++
 			}
 			if r.Status == verifiedState || r.Status == activeState || r.Status == reserveState {
-				if !r.Success.After(now) && now.Sub(r.Success) < verificationPeriod() {
+				if !r.Success.After(now) && now.Sub(r.Success) < verificationPeriod() && (!rtc.mandatory() || r.RTCVerified && r.RTCScope == rtc.scope()) {
 					verified++
 				}
 			}
@@ -131,7 +132,11 @@ func (m *zapret2) controllerTables(now time.Time) []Table {
 			if r.Parent != "" {
 				source += " · от " + r.Parent
 			}
-			life.Rows = append(life.Rows, []string{draftHash(r.Args)[:12], r.Name, r.Status, source, strategyTime(r.Created), strategyTime(r.Success), strategyTime(r.LastFailure), fmt.Sprintf("%d / %d", r.Passes, r.Failures), strconv.Itoa(r.Retries), strategyTime(r.Last), strategyTime(r.Next), r.Result + " " + r.Detail, r.Args, r.Tools})
+			label := r.Status
+			if rtc.mandatory() && (!r.RTCVerified || r.RTCScope != rtc.scope()) && (label == verifiedState || label == reserveState) {
+				label = "PARTIALLY_VERIFIED"
+			}
+			life.Rows = append(life.Rows, []string{draftHash(r.Args)[:12], r.Name, label, source, strategyTime(r.Created), strategyTime(r.Success), strategyTime(r.LastFailure), fmt.Sprintf("%d / %d", r.Passes, r.Failures), strconv.Itoa(r.Retries), strategyTime(r.Last), strategyTime(r.Next), r.Result + " " + r.Detail, r.Args, r.Tools, r.coverage(rtc)})
 
 		}
 		if cfgBool("strategies.details", true) {
@@ -144,11 +149,11 @@ func (m *zapret2) controllerTables(now time.Time) []Table {
 				trace(r.Name, r.Traces)
 			}
 		}
-		status.Rows = append(status.Rows, []string{"Проверено / подтверждено / проблемных", fmt.Sprintf("%d / %d / %d", tested, verified, problematic)}, []string{"Плановая проверка", strategyTime(next)}, []string{"Следующий контроль сети", strategyTime(b.NextBaseline)}, []string{"Базовый замер", b.Control}, []string{"Изменения сети", b.Pending}, []string{"blockcheck2", b.Discovery}, []string{"Прямой доступ", strings.Join(b.Direct, ", ")}, []string{"Инструменты", b.Tools}, []string{"Потрачено из часового лимита", fmt.Sprintf("%d / %d", b.Used, cfgInt("strategies.budget", 6))})
+		status.Rows = append(status.Rows, []string{"Проверено / подтверждено / проблемных", fmt.Sprintf("%d / %d / %d", tested, verified, problematic)}, []string{"Плановая проверка", strategyTime(next)}, []string{"Следующий контроль сети", strategyTime(b.NextBaseline)}, []string{"Базовый замер", b.Control}, []string{"Изменения сети", b.Pending}, []string{"blockcheck2", b.Discovery}, []string{"Прямой доступ", strings.Join(b.Direct, ", ")}, []string{"Инструменты", b.Tools}, []string{"Потрачено из часового лимита", fmt.Sprintf("%d / %d", b.Used, hourlyCandidateBudget())})
 		for i := len(b.Events) - 1; i >= 0 && len(events.Rows) < 100; i-- {
 			e := b.Events[i]
 			events.Rows = append(events.Rows, []string{strategyTime(e.At), e.Name, e.From, e.To, e.Why})
 		}
 	}
-	return []Table{status, life, diag, events}
+	return append([]Table{status, life, diag, events}, m.rtcTables(now)...)
 }

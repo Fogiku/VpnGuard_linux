@@ -86,6 +86,7 @@ func TestZapretTrialLinux(t *testing.T) {
 	t.Run("bound-UDP-queue-window", testBoundApplicationQueueWindow)
 	t.Run("restart-and-throughput", func(t *testing.T) { testNFQueueRestartAndThroughput(t, stop) })
 	t.Run("qualification-live-address-reload", testNFQueueLiveAddressReload)
+	t.Run("discord-discovery", func(t *testing.T) { testRTCQueue(t, initial) })
 
 }
 

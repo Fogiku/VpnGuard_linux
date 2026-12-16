@@ -450,13 +450,19 @@ func zapretCounterChain(match, incoming string) string {
 	if cfgBool(strictQueueKey, false) {
 		bypass = ""
 	}
+	// Match only IP Discovery on an installed RTC profile. Trial profiles
+	// never write the production arguments file.
+	extra := ""
+	if args, err := S.ReadFile(zArgs); err == nil && strings.Contains(args, "--payload=discord_ip_discovery ") {
+		extra = fmt.Sprintf("    %s udp dport != 443 udp length 82 @th,64,32 0x00010046 ct direction original counter queue num 200%s comment \"zapret.queue.rtc\"\n", match, bypass)
+	}
 	return fmt.Sprintf(`  chain zapret {
     type filter hook postrouting priority mangle; policy accept;
 %[2]s    %[1]s counter comment "zapret.out"
     %[1]s tcp dport { 80, 443 } ct direction original ct original packets 1-9 counter queue num 200%[3]s comment "zapret.queue.tcp"
     %[1]s udp dport 443 ct direction original ct original packets 1-9 counter queue num 200%[3]s comment "zapret.queue.udp"
   }
-`, match, incoming, bypass)
+`, match, incoming+extra, bypass)
 }
 
 func compileRoutes(reg routeRegistry) compiledRoutes {

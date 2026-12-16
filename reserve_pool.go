@@ -43,6 +43,9 @@ func (m *zapret2) poolKey(args string) string {
 	if args != "" {
 		data = append(data, m.mediaNetwork()...)
 		data = append(data, strategyTools()...)
+		if c := rtcConfig(); c.mandatory() {
+			data = append(data, c.scope()...)
+		}
 		if plan := scheduledNetwork(); plan != 0 {
 			data = append(data, byte(plan))
 		}
@@ -107,6 +110,7 @@ func eligiblePoolArgs(args string) bool {
 }
 
 type isolatedResult struct {
+	RTC                             *rtcReport `json:",omitempty"`
 	BrowserIssue                    string
 	MediaBytes, PlaybackMS          int64
 	Suggestions                     map[string][]string `json:",omitempty"`

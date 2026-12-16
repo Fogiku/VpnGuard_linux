@@ -138,9 +138,9 @@ func (l *strategyLab) Actions() []Action {
 	for _, p := range screenCandidates(z.strat, "") {
 		options = append(options, Opt{p.Name, p.Name})
 	}
-	return []Action{{ID: "screen", Title: "Общая проверка кандидатов",
+	return append([]Action{{ID: "screen", Title: "Общая проверка кандидатов",
 		Confirm: currentScreenPlan().estimate() + " Рабочий маршрут не изменится.",
-		Args:    []Field{{Key: "candidate", Title: "Кандидат", Type: "select", Options: options}, {Key: "force", Title: "Повторить свежие замеры и продолжить при общей ошибке HTTP/3", Type: "bool", Value: "false"}}}, discordSearchAction(), jointAction()}
+		Args:    []Field{{Key: "candidate", Title: "Кандидат", Type: "select", Options: options}, {Key: "force", Title: "Повторить свежие замеры и продолжить при общей ошибке HTTP/3", Type: "bool", Value: "false"}}}, discordSearchAction(), jointAction()}, rtcActions()...)
 }
 
 func (l *strategyLab) Do(id string, args map[string]string) (string, error) {
@@ -149,6 +149,9 @@ func (l *strategyLab) Do(id string, args map[string]string) (string, error) {
 	defer z.tk.Unlock()
 	if !strategyEnabled() {
 		return "", errStrategyModule
+	}
+	if strings.HasPrefix(id, "rtc-") {
+		return z.configureRTC(id, args)
 	}
 	if id == "cancel" {
 		if l.cancel != nil {
@@ -456,7 +459,7 @@ func (l *strategyLab) Tables() []Table {
 			profiles = append(profiles, p)
 		}
 	}
-	table.Note = strings.TrimSpace(screenSummary(profiles, network, now) + " Голосовая связь и демонстрация экрана Discord не проверяются.")
+	table.Note = strings.TrimSpace(screenSummary(profiles, network, now) + " В предварительной проверке нет голосовой сессии. Результаты плагина вынесены на вкладку Discord RTC.")
 	for _, p := range profiles {
 		r := p.screenResult(network, now)
 		if r == nil || r.Plan == 0 {

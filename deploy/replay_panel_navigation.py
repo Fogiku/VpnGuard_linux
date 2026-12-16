@@ -480,6 +480,24 @@ def replay(binary, executable):
 
                     visit("Поиск стратегий")
                     expect(content.get_by_text("Проверка новых кандидатов", exact=True)).to_be_visible()
+                    content.get_by_role("button", name="Настроить Discord RTC", exact=True).click()
+                    dialog = page.locator("#mbody")
+                    expect(dialog.get_by_label("Токен официального бота")).to_have_attribute("type", "password")
+                    expect(dialog.get_by_label("Включить Discord RTC")).to_have_value("false")
+                    expect(dialog.get_by_label("Требовать RTC для допуска в резерв")).to_have_value("true")
+                    page.keyboard.press("Escape")
+                    content.get_by_role("button", name="Discord RTC", exact=True).click()
+                    expect(content.get_by_text("DISABLED", exact=True).first).to_be_visible()
+                    expect(content.get_by_text("История Discord RTC", exact=True)).to_be_visible()
+                    content.get_by_role("button", name="Обзор", exact=True).click()
+                    budget = content.get_by_label("Новых кандидатов в час", exact=True)
+                    expect(budget).to_have_value("120")
+                    for limit in ("6", "120"):
+                        with page.expect_response("**/api/set") as saved:
+                            budget.fill(limit)
+                            budget.blur()
+                        assert saved.value.json()["ok"]
+                        expect(budget).to_have_value(limit)
                     expect(content.get_by_text("Включён строгий режим Discord", exact=True)).to_have_count(0)
                     content.get_by_role("button", name="Найти и проверить стратегию", exact=True).click()
                     expect(page.locator("#mbody").get_by_label("Проверять просмотр YouTube", exact=False)).to_have_value("false")

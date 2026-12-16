@@ -51,6 +51,8 @@ type qualificationHistory struct {
 	Stages        map[string]string
 }
 type strategyRecord struct {
+	Web, RTCVerified                                           bool
+	RTCID, RTCScope, RTCResult                                 string
 	History                                                    []qualificationHistory
 	Tools, Parent                                              string
 	Name, Args, Source, Reason, Status, Before, Result, Detail string
@@ -63,6 +65,9 @@ type lifecycleEvent struct {
 	Name, From, To, Why string
 }
 type strategyLedger struct {
+	RTC                                                  []rtcReport
+	RTCBase                                              rtcReport
+	RTCNext, RTCHold, RateUntil                          time.Time
 	Schema                                               int
 	Scope, Tools, Signature, Pending, Discovery, Control string
 	Epoch, Used                                          int

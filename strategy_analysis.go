@@ -22,8 +22,9 @@ type searchObservation struct {
 
 type searchHistory []searchObservation
 
-var searchStages = []string{"yt_tcp", "yt_quic", "yt_home", "yt_cdn", "yt_player", "yt_short", "yt_playback", "dc_site", "dc_gateway_http", "dc_cdn_http", "dc_gateway", "dc_api", "dc_cdn", "sites", "stun", "h3_light", "h3_video", "control"}
+var searchStages = []string{"yt_tcp", "yt_quic", "yt_home", "yt_cdn", "yt_player", "yt_short", "yt_playback", "dc_rtc", "dc_site", "dc_gateway_http", "dc_cdn_http", "dc_gateway", "dc_api", "dc_cdn", "sites", "stun", "h3_light", "h3_video", "control"}
 var stageLabels = map[string]string{
+	"dc_rtc": "Discord · RTC",
 	"yt_tcp": "YouTube · TCP 30 с", "yt_quic": "YouTube · QUIC 30 с", "yt_home": "YouTube · сайт", "yt_cdn": "YouTube · CDN", "yt_player": "YouTube · плеер", "yt_short": "YouTube · старт", "yt_playback": "YouTube · 90 с",
 	"dc_site": "Discord · сайт", "dc_gateway_http": "Discord · сайт Gateway", "dc_cdn_http": "Discord · сайт CDN", "dc_gateway": "Discord · Gateway", "dc_api": "Discord · API", "dc_cdn": "Discord · CDN",
 	"sites": "Другие сайты", "stun": "STUN", "h3_light": "HTTP/3 · малая нагрузка", "h3_video": "HTTP/3 · видео", "control": "Контроль HTTPS",
@@ -286,7 +287,7 @@ func searchFeedback(network string) []searchObservation {
 }
 
 func analysisTables(h searchHistory) []Table {
-	diag := Table{ID: "search-diagnosis", Title: "Диагностика сервисов", Cols: []string{"Этап", "Успех / сбой", "Последний замер", "Метод", "UTC"}, Empty: "Запустите проверку нового кандидата. Здесь появятся результаты отдельных этапов.", Note: "Учитываются замеры этой сети за 24 часа. Пропущенные этапы не получают оценку. STUN проверяет Cloudflare и Google. HTTP/3 проверяет Cloudflare. Голос и стрим Discord не проверяются."}
+	diag := Table{ID: "search-diagnosis", Title: "Диагностика сервисов", Cols: []string{"Этап", "Успех / сбой", "Последний замер", "Метод", "UTC"}, Empty: "Запустите проверку нового кандидата. Здесь появятся результаты отдельных этапов.", Note: "Учитываются замеры этой сети за 24 часа. Пропущенные этапы не получают оценку. STUN проверяет Cloudflare и Google. HTTP/3 проверяет Cloudflare. Подключение RTC проверяет дополнительный плагин. Звук и стрим не проверяются."}
 	hist := Table{ID: "search-history", Title: "История испытаний", Cols: []string{"UTC", "Режим", "Метод", "Результат", "Сбои", "Метрики"}, Empty: "Нет испытаний за сутки."}
 	changes := Table{ID: "search-changes", Title: "Сравнение результатов", Cols: []string{"UTC", "Базовый метод", "Проверенный метод", "Изменения"}, Empty: "Нет двух сопоставимых замеров."}
 	why := Table{ID: "search-reasons", Title: "Цель испытания", Cols: []string{"UTC", "Метод", "Почему выбран", "Оценка"}, Empty: "Ещё нет решений.", Note: "Сравнение показывает наблюдаемые различия. Подтверждение на повторе требует успешного контрольного профиля и двух сбоев у кандидата."}

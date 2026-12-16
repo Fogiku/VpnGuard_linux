@@ -23,6 +23,9 @@ type strategyExperience struct {
 const experienceFile = "zapret-experience.json"
 
 func strategySteps(args string) string {
+	if v, ok := parseRTC(args); ok {
+		return v.profile().Name
+	}
 	if r, ok := readRecipe(args); ok {
 		return r.profile().Name
 	}

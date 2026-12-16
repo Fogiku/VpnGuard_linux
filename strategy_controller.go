@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,9 +11,19 @@ import (
 	"time"
 )
 
+const (
+	candidateBudgetKey  = "strategies.budget"
+	maxHourlyCandidates = 120
+)
+
+func hourlyCandidateBudget() int {
+	return min(maxHourlyCandidates, max(1, cfgInt(candidateBudgetKey, maxHourlyCandidates)))
+}
+
 // All scheduler state, the catalogue and proof invalidation share zapret2.tk.
 // Workers receive immutable snapshots and never apply the profile under test.
 type strategyController struct {
+	checkRTC             bool
 	book                 *strategyLedger
 	cancel               context.CancelFunc
 	started, prepareNext time.Time
@@ -61,6 +72,7 @@ func strategyPrerequisites() bool {
 }
 func (m *zapret2) syncLedger(b *strategyLedger, now time.Time) bool {
 	changed := false
+	rtc := rtcConfig()
 	current := m.index(m.running)
 	slots := m.poolSlots(current, now)
 	for i, p := range m.strat {
@@ -78,7 +90,7 @@ func (m *zapret2) syncLedger(b *strategyLedger, now time.Time) bool {
 		if r.Status != activeState && r.Status != verifiedState && r.Status != reserveState {
 			continue
 		}
-		if r.Result == testPass && (p.Proof == nil || !p.Proof.Passed || p.Proof.Key != m.poolKey(p.Args)) && r.Next.After(now) {
+		if r.Result == testPass && (rtc.Enabled && r.RTCScope != rtc.scope() || p.Proof == nil || !p.Proof.Passed || p.Proof.Key != m.poolKey(p.Args)) && r.Next.After(now) {
 			r.Next = now
 			changed = true
 		}
@@ -98,6 +110,9 @@ func (m *zapret2) syncLedger(b *strategyLedger, now time.Time) bool {
 func (m *zapret2) schedule(b *strategyLedger, now time.Time) strategyTask {
 	c := &m.controller
 	c.depth = 0
+	if task := b.rtcTask(rtcConfig(), now, c.checkRTC); task.kind != "" || task.why != "" {
+		return task
+	}
 	if b.Signature == "" || (cfgBool("strategies.monitor", true) && !now.Before(b.NextBaseline)) {
 		return strategyTask{"Диагностика", "Проверка доступности без обработки", nil}
 	}
@@ -112,6 +127,16 @@ func (m *zapret2) schedule(b *strategyLedger, now time.Time) strategyTask {
 	}
 	rows := b.ordered()
 	if cfgBool("strategies.recheck", true) {
+		if rtcConfig().Enabled {
+			for _, r := range rows {
+				if now.Before(r.Next) {
+					continue
+				}
+				if (r.Source == "Сохранённая" && r.Status == candidateState) || (r.Status == activeState && r.RTCScope != rtcConfig().scope()) {
+					return strategyTask{"Перепроверка", "Проверка существующего профиля", r}
+				}
+			}
+		}
 		for _, r := range rows {
 			if r.Status == archivedState || r.Status == rejectedState || r.Status == candidateState || r.Status == testingState {
 				continue
@@ -132,7 +157,7 @@ func (m *zapret2) schedule(b *strategyLedger, now time.Time) strategyTask {
 	if now.Before(m.poolNext) {
 		return strategyTask{why: "Ожидание следующего цикла поиска"}
 	}
-	if b.Used >= cfgInt("strategies.budget", 6) {
+	if b.Used >= hourlyCandidateBudget() {
 		m.poolNext = b.Reset
 		return strategyTask{why: "Часовой лимит новых кандидатов"}
 	}
@@ -159,6 +184,7 @@ func (m *zapret2) schedule(b *strategyLedger, now time.Time) strategyTask {
 		seen[p.Args] = true
 		candidates = append(candidates, searchChoice{profile: p, reason: why})
 	}
+	b.rtcChoices(rtcConfig(), add, now)
 	h := readSearchHistory(m.mediaNetwork(), now)
 	tried := map[string]bool{}
 	for _, r := range rows {
@@ -194,12 +220,18 @@ func (m *zapret2) schedule(b *strategyLedger, now time.Time) strategyTask {
 		pick.reason = "Другой набор механизмов обработки"
 	}
 	source := "Каталог и опыт"
-	if strings.Contains(pick.reason, "blockcheck2") {
+	if strings.HasPrefix(pick.reason, "Discord RTC") {
+		source = "Discord RTC"
+	} else if strings.Contains(pick.reason, "blockcheck2") {
 		source = "blockcheck2"
 	} else if strings.Contains(pick.reason, "ИИ") {
 		source = "ИИ"
 	}
 	r := b.add(pick.profile, source, pick.reason, now)
+	if source == "Discord RTC" {
+		v, _ := parseRTC(pick.profile.Args)
+		r.Parent = draftHash(v.base)[:12]
+	}
 	if parent != "" && source == "Каталог и опыт" {
 		if _, ok := readJoint(pick.profile.Name); ok {
 			r.Parent = parent
@@ -215,7 +247,8 @@ func (m *zapret2) schedule(b *strategyLedger, now time.Time) strategyTask {
 
 func (m *zapret2) runController(l *strategyLab, now time.Time) {
 	c := &m.controller
-	if Sim || !automationEnabled() || !optimizerAllowsAutomatic() || m.stopping.Load() || !cfgBool("zapret.enabled", true) {
+	manual := (c.checkRTC || c.task == rtcBaseline) && rtcConfig().Enabled
+	if Sim || (!manual && (!automationEnabled() || !optimizerAllowsAutomatic())) || m.stopping.Load() || !cfgBool("zapret.enabled", true) {
 		c.stop()
 		return
 	}
@@ -251,6 +284,7 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 		b.Signature, b.Pending, b.Tools = "", "", ""
 		b.NextDiscovery = time.Time{}
 		b.Epoch++
+		b.RTCNext = time.Time{}
 		for _, r := range b.Rows {
 			if r.Status == verifiedState || r.Status == reserveState || r.Status == activeState {
 				r.Next = now
@@ -263,13 +297,18 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 			return
 		}
 	}
-	if now.Before(b.Pause) {
+	if now.Before(b.Pause) && (!manual || now.Sub(c.started) < 30*time.Second) {
 		return
 	}
 	if !zapretTrialMu.TryLock() {
 		return
 	}
 	task := m.schedule(b, now)
+	rtc := rtcConfig()
+	held := now.Before(b.RTCHold) || now.Before(b.RateUntil)
+	if task.kind == rtcBaseline {
+		c.checkRTC = false
+	}
 	if task.kind == "" {
 		zapretTrialMu.Unlock()
 		m.poolStatus = task.why
@@ -319,6 +358,13 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 		var q qualification
 		tools := b.Tools
 		switch task.kind {
+		case rtcBaseline:
+			r := rtcReport{Status: testError, Code: "TEST_ENVIRONMENT_ERROR"}
+			if ensureRTC(ctx) {
+				r = rtc.run(ctx, zStrategy{}, true)
+			}
+			r.Scope, r.Name, r.Kind, r.ID = rtc.scope(), rtcBaseline, "baseline", rand.Text()
+			report.RTC = &r
 		case "Диагностика":
 			nf, code := S.Run(4*time.Second, "", "/opt/zapret2/nfq2/nfqws2", "--version")
 			curl, _ := S.Run(4*time.Second, "", "curl", "--version")
@@ -347,19 +393,29 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 				m.tk.Unlock()
 				return candidateProbe(ctx, args, t, v, base, plan)
 			})
+			if rtc.Enabled && !held && q.result == testPass {
+				m.tk.Lock()
+				c.reason = "Discord RTC · " + p.Name
+				m.tk.Unlock()
+				rtc.qualify(ctx, p, &q, rtc)
+			}
 		}
 		m.tk.Lock()
 		defer m.tk.Unlock()
 		defer cleanup()
 		at := time.Now().UTC()
 		b.Pause = at.Add(30 * time.Second)
-		if ctx.Err() != nil || !automationEnabled() || !optimizerAllowsAutomatic() || !cfgBool("zapret.enabled", true) || m.stopping.Load() || scope != m.mediaNetwork() || stamp != strategyTools() || m.running != running {
+		if ctx.Err() != nil || (!manual && (!automationEnabled() || !optimizerAllowsAutomatic())) || rtc != rtcConfig() || !cfgBool("zapret.enabled", true) || m.stopping.Load() || scope != m.mediaNetwork() || stamp != strategyTools() || m.running != running {
 			m.poolStatus = "Задача остановлена без изменения допуска"
 			if r := task.record; r != nil {
 				b.move(r, r.Before, m.poolStatus, at)
 				r.Next = at
 			}
 			b.note(at, c.task, testingState, testSkipped, m.poolStatus)
+		} else if task.kind == rtcBaseline {
+			b.keepRTC(*report.RTC, at)
+			m.poolStatus = rtcBaseline + " · " + report.RTC.Status + " " + report.RTC.Code
+			b.note(at, rtcBaseline, testingState, report.RTC.Status, report.RTC.Code)
 		} else if task.kind == "Диагностика" {
 			b.Tools = tools
 			b.Control = report.Detail
@@ -407,11 +463,38 @@ func (m *zapret2) recordQualification(b *strategyLedger, r *strategyRecord, p zS
 	if q.result == testPass && (len(q.samples) != 2 || verdict(q.samples[0], targets) != testPass || verdict(q.samples[1], targets) != testPass) {
 		q.result, q.detail = testError, "Отсутствуют две независимые полные проверки"
 	}
-	for _, sample := range q.samples {
+	rtc := rtcConfig()
+	r.RTCVerified = false
+	r.Web = len(q.samples) == 2 && verdict(q.samples[0], targets) == testPass && verdict(q.samples[1], targets) == testPass
+	if r.Web {
+		if q.result == testPass {
+			rtc.admit(p, &q)
+		}
+		r.RTCScope, r.RTCVerified, r.RTCID, r.RTCResult = rtc.scope(), q.rtcVerified, "", "NOT_TESTED"
+	}
+	for _, s := range q.rtc {
+		s.Strategy, s.Name, s.Kind = draftHash(p.Args), p.Name, r.Before
+		b.keepRTC(s, at)
+		r.RTCID, r.RTCResult = s.ID, s.verdict()
+	}
+	for idx, sample := range q.samples {
 		sample.SiteOutcomes = sample.Outcomes
 		sample.Passed = verdict(sample, targets) == testPass
 		sample.Common = q.result == testUnclear || q.result == testError
 		o := observeSearch(p, "reserve", fullPlan, sample, targets, r.Reason, at)
+		if r.Web && rtc.Enabled && idx == len(q.samples)-1 {
+			switch {
+			case r.RTCVerified:
+				o.Checks["dc_rtc"] = "ok"
+			case r.RTCResult == testFail:
+				o.Checks["dc_rtc"] = "fail"
+				o.Focus = "rtc"
+				o.Stats += " · RTC " + q.rtc[len(q.rtc)-1].Code
+				o.Verdict = "observed"
+			default:
+				o.Verdict = "unknown"
+			}
+		}
 		stages = o.Checks
 		focus = o.Focus
 		if !sample.Measured {
@@ -452,7 +535,7 @@ func (m *zapret2) recordQualification(b *strategyLedger, r *strategyRecord, p zS
 		next[i].Qualified = true
 		next[i].FailureSince = 0
 		next[i].Proof = &reserveProof{Key: m.poolKey(p.Args), Checked: at, Passed: true}
-		next[i].Last = "Две полные проверки пройдены"
+		next[i].Last = "Две полные проверки пройдены · " + r.coverage(rtc)
 		if err := saveJSON("zapret2.json", next); err != nil {
 			q.result = testError
 			q.detail = err.Error()

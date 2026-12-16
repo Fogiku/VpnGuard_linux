@@ -153,6 +153,7 @@ func withZapretApplicationProfile(existing []zapretApplicationProfile, profile z
 }
 
 func (m *zapret2) applyZapretArgs(name, args string) bool {
+	previousRTC := strings.Contains(m.installedArgs, "--payload=discord_ip_discovery ")
 	clearZapretPathProofs()
 	m.running, m.startErr, m.installedArgs, m.scopedRuntimeArgs = "", "", "", ""
 	m.checkedAt = time.Time{}
@@ -171,6 +172,9 @@ func (m *zapret2) applyZapretArgs(name, args string) bool {
 		return false
 	}
 	m.running, m.installedArgs = name, args
+	if !Sim && previousRTC != strings.Contains(args, "--payload=discord_ip_discovery ") {
+		applySoon("смена профиля Discord RTC")
+	}
 	return true
 }
 

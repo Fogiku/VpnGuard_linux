@@ -28,6 +28,8 @@ func strategyDiagnostic(ctx context.Context, block bool) isolatedResult {
 }
 
 type qualification struct {
+	rtc            []rtcReport
+	rtcVerified    bool
 	result, detail string
 	samples        []isolatedResult
 }

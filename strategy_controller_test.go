@@ -173,7 +173,7 @@ func TestControllerPlanBudgetDiversityAndEpoch(t *testing.T) {
 	if next := z.schedule(b, now); next.record == nil || next.record == job.record {
 		t.Fatal(next)
 	}
-	b.Used = 6
+	b.Used = maxHourlyCandidates
 	if next := z.schedule(b, now); next.kind != "" {
 		t.Fatal("budget", next)
 	}
@@ -199,6 +199,77 @@ func TestControllerPlanBudgetDiversityAndEpoch(t *testing.T) {
 		t.Fatal("repeat parameter counted as a new family")
 	}
 }
+func TestHourlyCandidateBudget(t *testing.T) {
+	setup(t)
+	now := time.Now().UTC()
+	b, err := readLedger("budget", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Signature = "baseline"
+	b.NextBaseline = now.Add(2 * time.Hour)
+	b.Reset = now.Add(time.Hour)
+	b.add(transportReserve, "seed", "test", now)
+	m := &zapret2{strat: builtinZapretStrategies()}
+	m.controller.book = b
+	field := func() Field {
+		t.Helper()
+		for _, f := range controllerFields() {
+			if f.Key == "strategies.budget" {
+				return f
+			}
+		}
+		t.Fatal("missing budget setting")
+		return Field{}
+	}
+	if f := field(); f.Value != "120" || f.Help != "От 1 до 120" {
+		t.Fatal(f)
+	}
+	set := func(value string) {
+		t.Helper()
+		if ok, err := m.configureController("strategies.budget", value); !ok || err != nil {
+			t.Fatal(value, err)
+		}
+	}
+	b.Used = 6
+	if next := m.schedule(b, now); next.record == nil {
+		t.Fatal("old default still blocks search")
+	}
+	set("6")
+	if next := m.schedule(b, now); next.kind != "" || !m.poolNext.Equal(b.Reset) {
+		t.Fatal("explicit limit ignored", next)
+	}
+	set("120")
+	if next := m.schedule(b, now); next.record == nil || b.Used != 6 {
+		t.Fatal("raising limit must release the wait and retain usage")
+	}
+	for _, value := range []string{"0", "121"} {
+		if ok, err := m.configureController("strategies.budget", value); !ok || err == nil {
+			t.Fatal("invalid limit accepted", value)
+		}
+	}
+	b.Used = 119
+	if next := m.schedule(b, now); next.record == nil {
+		t.Fatal("120th trial blocked")
+	}
+	b.Used = 120
+	if next := m.schedule(b, now); next.kind != "" {
+		t.Fatal("121st trial allowed")
+	}
+	found := false
+	for _, row := range m.controllerTables(now)[0].Rows {
+		if row[0] == "Потрачено из часового лимита" {
+			found = row[1] == "120 / 120"
+		}
+	}
+	if !found {
+		t.Fatal("incorrect usage in dashboard")
+	}
+	if next := m.schedule(b, now.Add(time.Hour)); next.record == nil || b.Used != 0 {
+		t.Fatal("hourly reset failed")
+	}
+}
+
 func TestStrategyControllerSettingsAndStop(t *testing.T) {
 	setup(t)
 	m := &zapret2{}

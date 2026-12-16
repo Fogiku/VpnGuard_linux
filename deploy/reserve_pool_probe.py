@@ -223,6 +223,46 @@ def original_blockcheck(job):
         return blockcheck_summary(report.stdout, allowed)
 
 
+# Only in the isolated process. Report dispatch after the upstream function
+# returns. Never collect packets, session parameters or verbose daemon logs.
+RTC_TRACE = ('--lua-init=local f=fake;fake=function(c,d) local r=f(c,d);'
+             'if d.l7payload=="discord_ip_discovery" then DLOG_ERR("VG_DISCOVERY") end;return r end')
+
+
+def rtc_probe(job, python, client, table, proc=None, initial=None, trace=None):
+    options = dict(job['rtc'])
+    with progress_channel(job) as fds:
+        if job.get('progress') and not fds:
+            return result(False, False, 'Проверка Discord RTC отменена')
+        if fds:
+            options['ProgressFD'] = fds[0]
+        run = client([python, '-I', '-c', job['rtcProbe']], json.dumps(options),
+                     options['Timeout'] + options['Duration'] + 20, pass_fds=fds)
+    if run.returncode:
+        return result(False, False, 'Ошибка среды Discord RTC')
+    report = json.loads(run.stdout)
+    report.update(Queue='N/A', Profile='N/A')
+    if proc:
+        final = queue(proc.pid)
+        if proc.poll() is not None or not final or final[:2] != initial[:2]:
+            report.update(Status='ERROR', Code='TEST_ENVIRONMENT_ERROR')
+        elif report.get('Sent'):
+            counters = json.loads(subprocess.check_output(
+                ['nft', '-j', 'list', 'counter', 'inet', table, 'discovery']))
+            packets = sum(obj.get('counter', {}).get('packets', 0) for obj in counters['nftables'])
+            report['Queue'] = 'VERIFIED' if packets >= report['Sent'] and final[2] > initial[2] else 'NFQUEUE_NOT_MATCHED'
+            report['Packets'] = packets
+            if report['Queue'] != 'VERIFIED':
+                report.update(Status='ERROR', Code='NFQUEUE_NOT_MATCHED')
+            report['Profile'] = 'PROFILE_NOT_MATCHED'
+            if '--payload=discord_ip_discovery' in job['args']:
+                if b'VG_DISCOVERY' in os.pread(trace.fileno(), 65536, 0):
+                    report['Profile'] = 'discord_ip_discovery · fake'
+                else:
+                    report.update(Status='ERROR', Code='PROFILE_NOT_MATCHED')
+    return dict(result(report['Status'] == 'PASS', True, 'Discord RTC'), RTC=report)
+
+
 def verify(job):
     if os.getpid() != 1 or os.readlink('/proc/self/ns/net') == job['parent']:
         raise ValueError('требуется отдельная сеть и PID namespace')
@@ -235,16 +275,18 @@ def verify(job):
     endpoints = matrix or ([app] if app else [])
     if len(endpoints) > 32:
         raise ValueError('слишком много прикладных целей')
-    for host in (() if endpoints or job.get('networkScreen') or job.get('compare') or job.get('networkPlan') else ('www.youtube.com', 'gateway.discord.gg', 'example.com')):
+    for host in (() if job.get('rtc') or endpoints or job.get('networkScreen') or job.get('compare') or job.get('networkPlan') else ('www.youtube.com', 'gateway.discord.gg', 'example.com')):
         try:
             socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
         except socket.gaierror:
             raise ValueError('DNS испытательной сети не разрешает ' + host)
     phase = job.get('phase', 'Кандидат')
-    progress(job, phase + ' · подготовка браузера и очереди')
+    if not job.get('rtc'):
+        progress(job, phase + ' · подготовка браузера и очереди')
     user = pwd.getpwnam('nobody')
-    route = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'get', '1.1.1.1']))[0]
-    address = route['prefsrc']
+    if not job.get('rtc'):
+        route = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'get', '1.1.1.1']))[0]
+        address = route['prefsrc']
     table = 'vg_reserve_' + secrets.token_hex(5)
     rules = f'''create table inet {table}
 add set inet {table} users {{ type uid; flags timeout; }}
@@ -255,6 +297,14 @@ add rule inet {table} test meta skuid @users meta nfproto ipv6 reject
 add rule inet {table} test meta skuid @users tcp dport {{ 80,443 }} ct original packets 1-9 queue num 200
 add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1-9 queue num 200
 '''
+    if job.get('rtc'):
+        # Match the 74-byte IP Discovery packet on the negotiated port, both
+        # IP families. No host-wide UDP range or second interception on 443.
+        rules = rules.split('add rule inet ' + table + ' test meta skuid')[0]
+        rules += f"""add counter inet {table} discovery
+add rule inet {table} test meta skuid @users meta l4proto tcp ct original packets 1-9 queue num 200
+add rule inet {table} test meta skuid @users udp length 82 @th,64,32 0x00010046 counter name discovery queue num 200
+"""
     if endpoints:
         rules = '\n'.join(line for line in rules.splitlines() if 'queue num' not in line) + '\n'
         scoped = set()
@@ -276,6 +326,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
         def client(cmd, data, timeout, **options):
             return subprocess.run(cmd, input=data, text=True, capture_output=True, timeout=timeout,
                                   user=user.pw_uid, group=user.pw_gid, extra_groups=[], env=env, cwd=home, **options)
+        if job.get('rtc') and job.get('baselineCheck'):
+            return rtc_probe(job, python, client, table)
         if job.get('baselineCheck'):
             run = client([job['exe'], '--reserve-network-screen','--reserve-diagnostics'], '33', 95)
             if run.returncode:
@@ -289,7 +341,7 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
             if run.returncode:
                 raise ValueError('Не завершена контрольная загрузка')
             return json.loads(run.stdout)
-        if not endpoints and not job.get('compare') and not job.get('networkScreen') and not job.get('networkPlan'):
+        if not job.get('rtc') and not endpoints and not job.get('compare') and not job.get('networkScreen') and not job.get('networkPlan'):
             ready = client([python, '-c', 'from playwright.sync_api import sync_playwright\n'
                             'with sync_playwright() as p: p.chromium.launch(chromium_sandbox=True).close()'], '', 35)
             if ready.returncode:
@@ -302,8 +354,12 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
         plain = job.get('plain') and (app or job.get('component') == 'tcp')
         if plain:
             rules = rules.replace('queue num 200', 'counter')
-        with (nullcontext(None) if plain else subprocess.Popen(['/opt/zapret2/nfq2/nfqws2', *job['args']], cwd='/opt/zapret2',
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)) as proc:
+        args = list(job['args'])
+        if job.get('rtc') and '--payload=discord_ip_discovery' in args:
+            args.insert(3, RTC_TRACE)
+        with (tempfile.TemporaryFile() if job.get('rtc') else nullcontext(subprocess.DEVNULL)) as trace, \
+                (nullcontext(None) if plain else subprocess.Popen(['/opt/zapret2/nfq2/nfqws2', *args], cwd='/opt/zapret2',
+                              stdout=subprocess.DEVNULL, stderr=trace)) as proc:
             try:
                 if not plain:
                     for _ in range(50):
@@ -317,6 +373,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         raise ValueError('нет подтверждения владения испытательной очередью')
                 subprocess.run(['nft','-f','-'],input=rules,text=True,check=True)
                 try:
+                    if job.get('rtc'):
+                        return rtc_probe(job, python, client, table, proc, initial, trace)
                     if job.get('networkScreen'):
                         return network_check(job, client, proc, initial)
                     if endpoints:
@@ -593,7 +651,7 @@ def discord_failure(report):
 
 def qualify_trial(job, probe):
     started = time.monotonic()
-    if job.get('networkScreen') or job.get('blockcheck') or job.get('baselineCheck'):
+    if job.get('rtc') or job.get('networkScreen') or job.get('blockcheck') or job.get('baselineCheck'):
         return probe(job)
     if job.get('application'):
         return qualify_application(job, probe, time.sleep)
