@@ -52,7 +52,7 @@ func (m *zapret2) startComparison(request string, failure *siteCheck) {
 	c := strategyComparison{
 		profiles: make([]zStrategy, 1), targets: m.targets(), video: cfg("zapret.reserveVideo", "jNQXAC9IVRw"),
 		request: request, key: m.poolKey(""), mode: cfg("zapret.recoveryMode", "any"), installed: m.installedArgs,
-		network: cfg("zapret.componentNetwork", ""), pool: cfgBool("zapret.reservePool", false),
+		network: cfg("zapret.componentNetwork", ""), pool: cfgBool("zapret.reservePool", true),
 	}
 	c.plan = comparisonPlan(request)
 	c.mediaNet = m.mediaNetwork()
@@ -77,41 +77,17 @@ func (m *zapret2) startComparison(request string, failure *siteCheck) {
 		m.setSt(1, false, "Изолированный подбор", "Ожидание двух проверок победителя")
 	}
 	if current < 0 {
-		// Pool qualification requires a running baseline. Bootstrap from a double
-		// measurement without declaring any of the candidates a proven reserve.
-		network, now := m.mediaNetwork(), time.Now()
-		for _, p := range m.strat {
-			if p.mediaAllowed(network, now) {
-				c.profiles = append(c.profiles, p)
+		if Sim {
+			c.profiles = append(c.profiles, m.strat...)
+		} else {
+			for _, i := range m.provenIndices(-1, time.Now()) {
+				c.profiles = append(c.profiles, m.strat[i])
 			}
 		}
 	} else {
 		for _, i := range m.recoveryIndices(current) {
 			c.profiles = append(c.profiles, m.strat[i])
 		}
-	}
-	if len(c.profiles) == 1 && strictDiscord() {
-		m.compareStatus = discordMissing
-		if current >= 0 {
-			m.compareStatus = discordNoReserve
-		}
-		if request != "" {
-			if err := setCfg("zapret.compareRequest", ""); err != nil {
-				m.compareStatus = err.Error()
-			} else if !Sim && current < 0 && strings.HasPrefix(request, "manual/") {
-				lab := mod("strategies").(*strategyLab)
-				msg, err := lab.enqueueLocked(m, "", false)
-				if err != nil {
-					m.compareStatus = err.Error()
-				} else {
-					m.compareStatus = msg + " · допуск требует проверки голоса и стрима"
-				}
-			}
-		}
-		if current < 0 {
-			m.setSt(1, false, "Нужна проверка Discord", discordMissing)
-		}
-		return
 	}
 	m.compareBusy = true
 	m.compareStatus = "Начато сравнение в испытательной сети"
@@ -136,12 +112,15 @@ func (m *zapret2) startComparison(request string, failure *siteCheck) {
 
 // Caller holds tk. Recheck all inputs after every long-running isolated trial.
 func (c *strategyComparison) valid(m *zapret2) bool {
+	if !Sim && c.request == "" && (!automationEnabled() || !optimizerAllowsAutomatic()) {
+		return false
+	}
 	if c.plan != comparisonPlan(c.request) || c.mediaNet != m.mediaNetwork() {
 		return false
 	}
 	if !strategyEnabled() || m.stopping.Load() || workers.Context().Err() != nil || !cfgBool("zapret.enabled", true) ||
 		cfg("zapret.strategy", "") != "" || cfg("zapret.compareRequest", "") != c.request ||
-		cfg("zapret.recoveryMode", "any") != c.mode || c.pool != cfgBool("zapret.reservePool", false) ||
+		cfg("zapret.recoveryMode", "any") != c.mode || c.pool != cfgBool("zapret.reservePool", true) ||
 		c.network != cfg("zapret.componentNetwork", "") || m.running != c.profiles[0].Name ||
 		m.installedArgs != c.installed || c.key != m.poolKey("") {
 		return false
@@ -205,7 +184,7 @@ func (c *strategyComparison) run(m *zapret2) {
 		} else {
 			r := isolatedResult{Detail: "Профиль не поддерживается изолированной проверкой"}
 			plan := c.plan
-			if idx == 0 || plan != 0 && m.strat[m.index(p.Name)].recentNetwork(c.mediaNet, plan, time.Now()) {
+			if idx == 0 {
 				plan = 0
 			}
 			if eligiblePoolArgs(p.Args) {
@@ -285,7 +264,7 @@ func (c *strategyComparison) run(m *zapret2) {
 			if m.strat[i].failureExpired(m.poolKey(p.Args), check.passed == check.total, time.Now()) {
 				expired = append(expired, p.Name)
 			}
-			if check.passed < check.total {
+			if check.passed < check.total || plan != 0 && r.Screen != nil && !r.Screen.good() {
 				m.invalidateProof(i)
 			}
 			if err := saveJSON("zapret2.json", m.strat); err != nil {
@@ -322,11 +301,7 @@ func (c *strategyComparison) run(m *zapret2) {
 			continue
 		}
 		i := m.index(p.Name)
-		if !m.strat[i].mediaAllowed(m.mediaNetwork(), time.Now()) {
-			scores[idx] = 0
-			continue
-		}
-		if !boot && c.pool && !slices.Contains(m.provenIndices(m.index(original), time.Now()), i) {
+		if (!Sim || !boot && c.pool) && !slices.Contains(m.provenIndices(m.index(original), time.Now()), i) {
 			scores[idx] = 0
 			continue
 		}
@@ -349,7 +324,9 @@ func (c *strategyComparison) run(m *zapret2) {
 			m.setSt(1, !boot && m.Status().Up, "Ожидание проверки на шлюзе", m.compareStatus)
 			requestRefresh(m)
 		}
-		m.pruneExpired(expired)
+		if Sim {
+			m.pruneExpired(expired)
+		}
 		Decide("INFO", "zapret2: %s → %s", original, m.compareStatus)
 		Emit("routes.changed", "zapret")
 		return
@@ -370,7 +347,9 @@ func (c *strategyComparison) run(m *zapret2) {
 	} else if err := setConfigValues(map[string]string{"zapret.compareRequest": "", "zapret.picked": original}); err != nil {
 		m.compareStatus = err.Error()
 	}
-	m.pruneExpired(expired)
+	if Sim {
+		m.pruneExpired(expired)
+	}
 }
 
 func isolatedSiteCheck(r isolatedResult, targets []string) (siteCheck, bool) {
@@ -418,8 +397,8 @@ func (c *strategyComparison) commit(m *zapret2, i int) error {
 	if i >= 0 && i < len(m.strat) && c.plan != 0 && !m.strat[i].recentNetwork(c.mediaNet, c.plan, time.Now()) {
 		return errors.New("повторите сетевую проверку кандидата")
 	}
-	if i < 0 || i >= len(m.strat) || !m.strat[i].mediaAllowed(m.mediaNetwork(), time.Now()) {
-		return errors.New(discordMissing)
+	if i < 0 || i >= len(m.strat) {
+		return errors.New("стратегия удалена")
 	}
 	previous := c.profiles[0].Name
 	runtime := m.scopedRuntimeArgs

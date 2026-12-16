@@ -26,9 +26,8 @@ type strategyReport struct {
 }
 
 type zStrategy struct {
-	Screen           *strategyScreen    `json:",omitempty"`
-	Discord          *discordMediaProof `json:",omitempty"`
-	Report           *strategyReport    `json:",omitempty"`
+	Screen           *strategyScreen `json:",omitempty"`
+	Report           *strategyReport `json:",omitempty"`
 	Name, Args, Last string
 	FailureSince     int64         `json:",omitempty"`
 	FailureKey       string        `json:",omitempty"`
@@ -41,30 +40,17 @@ type checkProgress struct {
 }
 
 type zapret2 struct {
-	mediaStarted          time.Time
-	mediaPending          discordSession
-	mediaSerial           uint64
-	armAfter              time.Time
+	controller            strategyController
 	reserveProgressPath   string
 	progress              map[string]checkProgress
 	compareBusy           bool
 	compareNext           time.Time
 	compareStatus         string
-	poolRetryAt           time.Time
-	poolDraftRetry        string
-	poolDraftAttempt      string
-	poolDraftResult       string
-	poolDraftActive       string
-	poolGenerateAfter     time.Time
-	poolDraftStatus       string
-	poolAdvice            string
 	poolLastTrial         string
-	poolSearchMetrics     string
 	poolSetupBusy         bool
 	poolSetupStatus       string
 	screenWaiting         bool
 	poolBusy              bool
-	poolAdaptive          bool
 	poolStatus            string
 	poolNext              time.Time
 	probeMu               sync.Mutex
@@ -397,9 +383,6 @@ func (m *zapret2) requestComparison() (string, error) {
 		return "Подбор добавлен в очередь после текущего испытания", nil
 	}
 	m.startComparison(request, nil)
-	if !m.compareBusy && (m.compareStatus == discordMissing || m.compareStatus == discordNoReserve) {
-		return m.compareStatus, nil
-	}
 	return "Запрошено изолированное сравнение стратегий", nil
 }
 
@@ -431,7 +414,7 @@ func (m *zapret2) Tick() {
 		return
 	}
 	mode := cfg("zapret.recoveryMode", "any")
-	if !strategyEnabled() {
+	if !strategyEnabled() || !Sim && (!automationEnabled() || !optimizerAllowsAutomatic()) {
 		mode = "observe"
 	}
 	if mode != "observe" && time.Now().Before(m.retryAt) {
@@ -439,14 +422,15 @@ func (m *zapret2) Tick() {
 		return
 	}
 	i := m.index(m.want())
-	// Preserve a running incumbent. Never start a previously picked strategy
-	// automatically if its media proofs have expired or were revoked.
-	if i >= 0 && cfg("zapret.strategy", "") == "" && !m.strat[i].mediaAllowed(m.mediaNetwork(), time.Now()) {
-		if !active(zUnit) || m.running != m.strat[i].Name && !m.adoptRunning(i) {
-			i = -1
-		}
+	if !Sim && i >= 0 && cfg("zapret.strategy", "") == "" && !active(zUnit) && automationEnabled() && !slices.Contains(m.provenIndices(-1, time.Now()), i) {
+		// A stale saved selection cannot bootstrap a stopped service automatically.
+		i = -1
 	}
 	if i < 0 {
+		if !Sim && !active(zUnit) && len(m.provenIndices(-1, time.Now())) == 0 {
+			m.setSt(1, false, "Ожидание полной проверки", m.poolStatus)
+			return
+		}
 		if (mode == "observe" && !(strategyEnabled() && strings.HasPrefix(cfg("zapret.compareRequest", ""), "manual/"))) || cfg("zapret.strategy", "") != "" {
 			m.setSt(1, false, "Требуется выбор стратегии", "Выберите стратегию или запустите подбор вручную")
 			return
@@ -455,13 +439,6 @@ func (m *zapret2) Tick() {
 			return
 		}
 		request := cfg("zapret.compareRequest", "")
-		if request == "" && strictDiscord() && !active(zUnit) {
-			network, now := m.mediaNetwork(), time.Now()
-			if !slices.ContainsFunc(m.strat, func(s zStrategy) bool { return s.mediaAllowed(network, now) }) {
-				m.setSt(1, false, "Нужна проверка Discord", discordMissing)
-				return
-			}
-		}
 		if request == "" && !allow("zapret.pick", cfgInt("zapret.recoveryLimit", 3), time.Hour) {
 			m.setSt(1, false, "Достигнут лимит автоподбора", "Следующая попытка после освобождения часового лимита")
 			return
@@ -503,7 +480,6 @@ func (m *zapret2) Tick() {
 	}
 	if zapretAdaptiveRecovery.Swap(false) && allow("zapret.adaptive.pool", 1, 5*time.Minute) {
 		m.poolNext = time.Time{}
-		m.poolAdaptive = true
 	}
 	requested := zapretAdaptiveCheck.Swap(false) && allow("zapret.adaptive.check", 1, 90*time.Second)
 	if !requested && !m.checkedAt.IsZero() && time.Since(m.checkedAt) < time.Duration(max(1, cfgInt("zapret.healthCheckMin", 10)))*time.Minute && m.Status().State != "" {
@@ -521,9 +497,7 @@ func (m *zapret2) Tick() {
 		m.recordHealth(check, "Все цели доступны")
 		return
 	}
-	if strategyEnabled() && cfgBool("zapret.reservePool", false) {
-		m.recheckArms(check)
-	}
+
 	due := m.recoveryDue(mode, check)
 	if !due {
 		m.recordHealth(check, m.recoveryWait(mode))
@@ -619,7 +593,6 @@ func (m *zapret2) adoptRunning(i int) bool {
 	if err != nil || strings.TrimSpace(args) != strings.TrimSpace(m.strat[i].Args) {
 		return false
 	}
-	m.mediaStarted = time.Now()
 	m.running, m.installedArgs = m.strat[i].Name, strings.TrimSpace(args)
 	Log("INFO", "zapret2: работающий nfqws2 принят без перезапуска (%s)", m.running)
 	return true
@@ -635,15 +608,12 @@ func (m *zapret2) Fields() []Field {
 	}
 	return []Field{fb("zapret.enabled", "zapret2 включён", "bool", "true", ""),
 		fb("zapret.strategy", "Стратегия", "select", "", "В режиме «авто» агент переподбирает её сам, когда сайты перестают открываться", o...),
-		fb(discordStrictKey, "Требовать проверку голоса и стрима Discord", "bool", "true", "Автоподбор и резерв требуют двух проверок одного клиента за 24 часа. Без них выберите стратегию вручную и откройте «Потоки и приложения»."),
-		fb("zapret.reservePool", "Поддерживать три проверенных резерва", "bool", "false", "Проверяет запасные профили в отдельной сети на WAN через DHCP или в сети vpnguard-reserve. Нужны Playwright и Chromium. Очередь подбирает разные семейства самостоятельно. Локальная модель может уточнить приоритет."),
+		fb("zapret.reservePool", "Автоматизация стратегий", "bool", "true", "Поиск и плановые проверки в изолированной сети. Отключение сохраняет действующий профиль."),
 		fb("zapret.componentNetwork", "Метка оператора испытательной сети", "text", "", "Измените при смене оператора за тем же шлюзом. Для каждой метки хранится свой пул компонентов."),
 		fb("zapret.reserveDNS", "DNS временной испытательной сети", "text", "", "IPv4-адрес. Пустое поле использует DNS из DHCP. Для заранее созданной сети настройте DNS самой сети."),
 		fb("zapret.reserveVideo", "ID контрольного ролика YouTube", "text", "jNQXAC9IVRw", "11 символов после watch?v=."),
 		fb(strictQueueKey, "Блокировать пакеты при отсутствии обработчика очереди", "bool", "false", "Общая очередь zapret2 для всех профилей. Затрагивает первые 9 пакетов TCP 80/443 и UDP 443. После обнаружения отказа выбор выхода определяется политикой."),
 		fb("zapret.limitWgMSS", "TCP MSS 1200 для HTTPS через WG → zapret", "bool", "false", "Для новых соединений при включённом сохранении маршрута. Ограничивает размер TCP-сегмента в обоих направлениях."),
-		fb("zapret.passiveDraft", "ИИ-черновик по TCP или UDP/443 без ответа", "bool", "false", "Нужны снимки потоков и привязка nDPI к YouTube или Discord. Общий лимит с клиентской пробой — одна попытка в час."),
-		fb("zapret.flowDraft", "Создавать ИИ-черновик по сбоям TCP Discord", "bool", "false", "Для клиентской пробы probe_discord_draft.py. Два сбоя при исправном HTTPS-контроле, не более одной генерации в час."),
 		fb("zapret.recoveryMode", "Автоподбор при сбое", "select", "any", "Действует при автоматическом выборе стратегии. Проверки выполняются на шлюзе.", Opt{"observe", "Только наблюдать"}, Opt{"any", "Если недоступна хотя бы одна цель"}, Opt{"all", "Если недоступны все цели"}),
 		fb("zapret.recoveryFailures", "Проверок подряд до автоподбора", "number", "2", "От 1 до 10."),
 		fb("zapret.recoveryLimit", "Автоподборов за час", "number", "3", "От 1 до 10 за скользящий час работы агента. Ручной подбор доступен отдельно."),
@@ -663,11 +633,11 @@ func (m *zapret2) Set(k, v string) error {
 	return m.setLocked(k, v)
 }
 func (m *zapret2) setLocked(k, v string) error {
+	if k == "zapret.reservePool" {
+		_, err := m.configureController(k, v)
+		return err
+	}
 	switch k {
-	case discordStrictKey:
-		if v != "true" && v != "false" {
-			return errors.New("нужно логическое значение")
-		}
 	case "zapret.enabled":
 		if v != "true" && v != "false" {
 			return errors.New("нужно логическое значение")
@@ -834,8 +804,6 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 		if output, code := run("systemctl", "restart", zUnit); code != 0 {
 			return "", fmt.Errorf("ошибка перезапуска %s (%d): %s", zUnit, code, strings.TrimSpace(output))
 		}
-		m.mediaStarted = time.Now()
-		m.mediaPending = discordSession{}
 		return "nfqws2 перезапущен", nil
 	case "add":
 		n, args := strings.TrimSpace(a["name"]), strings.TrimSpace(a["args"])
@@ -859,11 +827,6 @@ func (m *zapret2) Do(id string, a map[string]string) (string, error) {
 			return "", errors.New("стратегия не найдена")
 		}
 		return "Выбрана стратегия «" + a["row"] + "»", m.setLocked("zapret.strategy", a["row"])
-	case "reset-discord":
-		if i < 0 {
-			return "", errors.New("стратегия не найдена")
-		}
-		return "Проверки Discord сброшены", m.saveMediaLocked(i, nil)
 	case "delete":
 		if i < 0 || len(m.strat) < 2 {
 			return "", errors.New("нельзя удалить последнюю стратегию")
@@ -897,13 +860,17 @@ func (m *zapret2) Tables() []Table {
 			st = "запущена"
 		}
 		working := s.workingLabel(m.poolKey(s.Args), len(m.targets()), time.Now())
-		if !s.mediaAllowed(network, now) {
-			working = "Нет допуска к автоподбору · Discord"
+		media := "Нет сетевого замера"
+		if r := s.screenResult(network, now); r != nil {
+			media = r.discordLabel()
+			if r.Plan&screenNetwork != 0 && !r.good() {
+				working = "Сетевые этапы не пройдены"
+			}
 		}
-		rows = append(rows, []string{s.Name, s.Args, s.Last, st, working, s.mediaSummary(network, now)})
+		rows = append(rows, []string{s.Name, s.Args, s.Last, st, working, media})
 	}
 	return []Table{{Title: "Стратегии", StrategyReports: reports, Note: strings.TrimSpace(m.queueStatus + " " + m.compareStatus + " " + m.poolNote(m.index(m.running))), Cols: []string{"Название", "Параметры nfqws2", "Последний подбор", "Состояние", "Проверка", "Проверки Discord"}, Rows: rows,
-		Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "reset-discord", Title: "Сбросить проверки Discord", Danger: true, Confirm: "Отозвать подтверждение голоса и стрима для этой стратегии?"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, m.draftTable(), aiSetupTable(), reserveRecoveryTable(), m.poolTestTable(), m.armTable()}
+		Actions: []Action{{ID: "select", Title: "Выбрать"}, {ID: "delete", Title: "Удалить", Danger: true, Confirm: "Удалить стратегию?"}}}, m.draftTable(), aiSetupTable(), reserveRecoveryTable(), m.poolTestTable()}
 }
 func (m *zapret2) Checks() []Check {
 	return []Check{
@@ -934,10 +901,10 @@ func (m *zapret2) Checks() []Check {
 
 func (s zStrategy) workingLabel(key string, total int, now time.Time) string {
 	if s.FailureSince == 0 {
-		if p := s.Proof; p != nil && p.Key == key && p.Passed && !p.Checked.After(now) && now.Sub(p.Checked) < 24*time.Hour {
+		if p := s.Proof; p != nil && p.Key == key && p.Passed && !p.Checked.After(now) && now.Sub(p.Checked) < verificationPeriod() {
 			return "Рабочая · резерв проверен"
 		}
-		if r := s.Report; r != nil && (r.Key == "" || r.Key == key) && len(r.History) > 0 && len(r.History[0]) == 2 && total > 0 && gatewayScore(r.History[0][1], total) == total {
+		if r := s.Report; Sim && r != nil && (r.Key == "" || r.Key == key) && len(r.History) > 0 && len(r.History[0]) == 2 && total > 0 && gatewayScore(r.History[0][1], total) == total {
 			at, err := time.Parse(time.RFC3339, r.History[0][0])
 			if err == nil && !at.After(now) && now.Sub(at) < 24*time.Hour {
 				return "Рабочая · все цели доступны"

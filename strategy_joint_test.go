@@ -9,7 +9,7 @@ import (
 )
 
 func jointFixture(plan screenPlan) isolatedResult {
-	r := isolatedResult{Measured: true, Passed: true, Screen: &strategySample{Plan: plan & screenNetwork, Windows: 12, Replies: 12, Hello: true, API: true, CDN: true, RTT: 22, Jitter: 0.4}}
+	r := isolatedResult{Measured: true, Passed: true, Screen: &strategySample{Plan: plan & screenNetwork, Windows: plan.windows(), Replies: plan.windows(), Hello: true, API: true, CDN: true, RTT: 22, Jitter: 0.4}}
 	for range screenTargets(plan) {
 		r.Outcomes = append(r.Outcomes, true)
 		r.Rows = append(r.Rows, []string{"ok"})
@@ -22,7 +22,7 @@ func jointFixture(plan screenPlan) isolatedResult {
 
 func TestJointPlanSearch(t *testing.T) {
 	setup(t)
-	delete(gatewayConfig.values, discordStrictKey)
+	gatewayConfig.values["strategies.stun"] = "true"
 	plan := discordSearchPlan | screenJoint | screenPlayback
 	z := &zapret2{strat: []zStrategy{transportReserve}, running: transportReserve.Name}
 	network := z.mediaNetwork()
@@ -70,7 +70,7 @@ func TestJointPlanSearch(t *testing.T) {
 		t.Fatal(lab.Status(), len(seen), len(z.strat))
 	}
 	winner := z.strat[1]
-	if winner.Proof != nil || winner.mediaAllowed(network, time.Now()) || winner.Qualified || !winner.Screen.good() {
+	if winner.Proof != nil || winner.Qualified || !winner.Screen.good() {
 		t.Fatal("proof or screen")
 	}
 	h := readSearchHistory(network, time.Now())
@@ -99,6 +99,7 @@ func TestJointPlanSearch(t *testing.T) {
 
 func TestJointStopsOnMissingPlayback(t *testing.T) {
 	setup(t)
+	gatewayConfig.values["strategies.stun"] = "true"
 	plan := discordSearchPlan | screenJoint | screenPlayback
 	z := &zapret2{strat: builtinZapretStrategies()}
 	lab := &strategyLab{jointPlan: plan, generated: map[string]string{}}

@@ -17,8 +17,7 @@ import (
 var sessionPathScript string
 
 func measureSession(flow flowRow, scenario string) (any, error) {
-	discord := scenario == discordVoice || scenario == discordStream
-	if !discord && scenario != "voice" && scenario != "game" {
+	if scenario != "voice" && scenario != "game" {
 		return nil, errors.New("выберите сценарий проверки сеанса")
 	}
 	if Sim {
@@ -52,32 +51,7 @@ func measureSession(flow flowRow, scenario string) (any, error) {
 	if !found {
 		return nil, errors.New("соединение исчезло из текущего снимка, выберите его снова")
 	}
-	var session discordSession
-	var z *zapret2
-	var mark uint32
-	if discord {
-		z = mod("zapret").(*zapret2)
-		var err error
-		session, err = z.mediaSnapshot(flow, scenario)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range flowsMod.pageSnapshot().resources {
-			if r.Owner == "zapret" {
-				mark = r.Mark
-			}
-		}
-		if mark == 0 {
-			return nil, errors.New("не удалось подтвердить метку маршрута zapret2")
-		}
-		if err := z.startMedia(&session); err != nil {
-			return nil, err
-		}
-	}
-	data, err := json.Marshal(struct {
-		flowRow
-		Mark uint32 `json:"zapretMark,omitempty"`
-	}{flow, mark})
+	data, err := json.Marshal(flow)
 	if err != nil {
 		return nil, err
 	}
@@ -94,9 +68,5 @@ func measureSession(flow flowRow, scenario string) (any, error) {
 		return nil, errors.New("не удалось завершить измерение nftables")
 	}
 	report := map[string]any{"scenario": scenario, "flow": flow, "measurement": json.RawMessage(out)}
-	if discord {
-		report["strategy"] = session.runtime.name
-		report["ticket"], report["detail"] = z.finishMedia(session, flow, out)
-	}
 	return report, nil
 }

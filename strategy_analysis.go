@@ -22,9 +22,8 @@ type searchObservation struct {
 
 type searchHistory []searchObservation
 
-var searchStages = []string{"yt_tcp", "yt_quic", "yt_home", "yt_cdn", "yt_player", "yt_short", "yt_playback", "dc_site", "dc_gateway_http", "dc_cdn_http", "dc_gateway", "dc_api", "dc_cdn", "dc_voice", "dc_stream", "sites", "stun", "h3_light", "h3_video", "control"}
+var searchStages = []string{"yt_tcp", "yt_quic", "yt_home", "yt_cdn", "yt_player", "yt_short", "yt_playback", "dc_site", "dc_gateway_http", "dc_cdn_http", "dc_gateway", "dc_api", "dc_cdn", "sites", "stun", "h3_light", "h3_video", "control"}
 var stageLabels = map[string]string{
-	"dc_voice": "Discord · голос на устройстве", "dc_stream": "Discord · стрим на устройстве",
 	"yt_tcp": "YouTube · TCP 30 с", "yt_quic": "YouTube · QUIC 30 с", "yt_home": "YouTube · сайт", "yt_cdn": "YouTube · CDN", "yt_player": "YouTube · плеер", "yt_short": "YouTube · старт", "yt_playback": "YouTube · 90 с",
 	"dc_site": "Discord · сайт", "dc_gateway_http": "Discord · сайт Gateway", "dc_cdn_http": "Discord · сайт CDN", "dc_gateway": "Discord · Gateway", "dc_api": "Discord · API", "dc_cdn": "Discord · CDN",
 	"sites": "Другие сайты", "stun": "STUN", "h3_light": "HTTP/3 · малая нагрузка", "h3_video": "HTTP/3 · видео", "control": "Контроль HTTPS",
@@ -37,7 +36,9 @@ func readSearchHistory(network string, now time.Time) searchHistory {
 	if !loadJSON(searchFile(network), &h) {
 		return nil
 	}
-	return slices.DeleteFunc(h, func(o searchObservation) bool { return !recentMedia(o.At, now) })
+	return slices.DeleteFunc(h, func(o searchObservation) bool {
+		return o.Verdict == "client" || !recentMedia(o.At, now)
+	})
 }
 
 func (h searchHistory) lastMatch(method, source string, plan screenPlan) *searchObservation {
@@ -152,8 +153,14 @@ func observeSearch(p zStrategy, source string, plan screenPlan, r isolatedResult
 			o.mark("dc_cdn", s.CDN)
 		}
 		var stats []string
+		if cause := diagnosticCause(s.GatewayIssue); cause != "" {
+			stats = append(stats, "Gateway · "+cause)
+		}
 		if net&screenSTUN != 0 {
 			o.mark("stun", s.stunOK())
+			if s.Controls != nil {
+				stats = append(stats, s.controlSummary())
+			}
 			stats = append(stats, fmt.Sprintf("STUN %d/%d · RTT %.1f ms · jitter %.1f ms", s.Replies, s.Windows, s.RTT, s.Jitter))
 		}
 		if net&screenLight != 0 {
@@ -279,7 +286,7 @@ func searchFeedback(network string) []searchObservation {
 }
 
 func analysisTables(h searchHistory) []Table {
-	diag := Table{ID: "search-diagnosis", Title: "Диагностика сервисов", Cols: []string{"Этап", "Успех / сбой", "Последний замер", "Метод", "UTC"}, Empty: "Запустите совместный поиск. Здесь появятся результаты отдельных этапов.", Note: "Учитываются замеры этой сети за 24 часа. Пропущенные этапы не получают оценку. STUN и HTTP/3 проверяют Cloudflare. Подтверждения RTC и стрима хранятся отдельно."}
+	diag := Table{ID: "search-diagnosis", Title: "Диагностика сервисов", Cols: []string{"Этап", "Успех / сбой", "Последний замер", "Метод", "UTC"}, Empty: "Запустите проверку нового кандидата. Здесь появятся результаты отдельных этапов.", Note: "Учитываются замеры этой сети за 24 часа. Пропущенные этапы не получают оценку. STUN проверяет Cloudflare и Google. HTTP/3 проверяет Cloudflare. Голос и стрим Discord не проверяются."}
 	hist := Table{ID: "search-history", Title: "История испытаний", Cols: []string{"UTC", "Режим", "Метод", "Результат", "Сбои", "Метрики"}, Empty: "Нет испытаний за сутки."}
 	changes := Table{ID: "search-changes", Title: "Сравнение результатов", Cols: []string{"UTC", "Базовый метод", "Проверенный метод", "Изменения"}, Empty: "Нет двух сопоставимых замеров."}
 	why := Table{ID: "search-reasons", Title: "Цель испытания", Cols: []string{"UTC", "Метод", "Почему выбран", "Оценка"}, Empty: "Ещё нет решений.", Note: "Сравнение показывает наблюдаемые различия. Подтверждение на повторе требует успешного контрольного профиля и двух сбоев у кандидата."}
@@ -306,8 +313,8 @@ func analysisTables(h searchHistory) []Table {
 		}
 		diag.Rows = append(diag.Rows, []string{stageLabels[stage], fmt.Sprintf("%d / %d", yes, no), state, last.Method, armStamp(last.At)})
 	}
-	modes := map[string]string{"dc_voice": "Голос Discord", "dc_stream": "Стрим Discord", "joint": "Совместный", "lab": "Общий", "discord": "Discord", "reserve": "Резерв", "compare": "Сравнение", "direct": "Контроль", "component": "Компонент"}
-	outcomes := map[string]string{"client": "Ответ пользователя", "paired": "Отказ подтверждён повтором", "observed": "Наблюдение", "pass": "Пройдено", "unknown": "Недостаточно данных", "shared": "Общий сбой", "paused": "Пауза"}
+	modes := map[string]string{"draft": "ИИ-черновик", "joint": "Совместный", "lab": "Общий", "discord": "Discord", "reserve": "Резерв", "compare": "Сравнение", "direct": "Контроль", "component": "Компонент"}
+	outcomes := map[string]string{"paired": "Отказ подтверждён повтором", "observed": "Наблюдение", "pass": "Пройдено", "unknown": "Недостаточно данных", "shared": "Общий сбой", "paused": "Пауза"}
 	for i := len(h) - 1; i >= 0; i-- {
 		o := h[i]
 		stamp := armStamp(o.At)
@@ -331,7 +338,7 @@ func (h searchHistory) priority(p zStrategy, focus string, now time.Time) (int, 
 		if method != o.Method || now.Sub(o.At) > 30*time.Minute || o.Source == "component" || o.Source == "direct" {
 			continue
 		}
-		if o.Verdict == "shared" || o.Verdict == "unknown" {
+		if o.Verdict == "shared" || o.Verdict == "unknown" || o.Source == "passive" {
 			continue
 		}
 		if o.Verdict == "pass" && o.Checks["dc_gateway"] == "ok" && serviceResult(o, 0) == "ok" && serviceResult(o, 2) == "ok" {
@@ -339,9 +346,6 @@ func (h searchHistory) priority(p zStrategy, focus string, now time.Time) (int, 
 		}
 		if o.Verdict == "paired" {
 			return -2, "Повтор после подтверждённого сбоя · " + o.failures()
-		}
-		if o.Verdict == "client" && o.Focus == "discord" {
-			return -2, "Пользователь отметил проблему реального сеанса Discord"
 		}
 		if o.Source != "compare" && (o.Focus == "video" || o.Focus == "player" || o.Focus == "discord") {
 			return -1, "Нужна повторная проверка · " + o.failures()
@@ -367,7 +371,7 @@ func (h searchHistory) priority(p zStrategy, focus string, now time.Time) (int, 
 func (h searchHistory) alternatives() []zStrategy {
 	for i := len(h) - 1; i >= 0; i-- {
 		o := h[i]
-		if o.Source != "joint" && o.Source != "reserve" {
+		if o.Source != "joint" && o.Source != "reserve" && o.Source != "compare" {
 			continue
 		}
 		if o.Verdict == "unknown" || o.Verdict == "shared" {

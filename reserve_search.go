@@ -200,7 +200,10 @@ type searchChoice struct {
 }
 
 func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchState, assembled ...zStrategy) []searchChoice {
-	active := reserveFamily(m.strat[current].Args)
+	active := ""
+	if current >= 0 {
+		active = reserveFamily(m.strat[current].Args)
+	}
 	protected := map[string]bool{active: true}
 	for _, s := range m.strat {
 		p := s.Proof
@@ -316,7 +319,7 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 // supply arguments or change eligibility, proof, cooldown or the live route.
 func adviseReserve(ctx context.Context, model string, names []string, experience []learnedProfile, observations []searchObservation) (string, error) {
 	context, _ := json.Marshal(map[string]any{"families": names, "experience": experience, "recent_trials": observations})
-	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 4096, "num_predict": 96, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": "Выбери вариант только из families. Сопоставь recent_trials по этапам YouTube (yt_) и Discord (dc_). Порядок методов в совместном профиле — видео, плеер, Discord. Береги рабочие этапы. Пропущенные этапы неизвестны. Статусы unknown и shared не доказывают отказ профиля. STUN и H3 не подтверждают голос или стрим. dc_voice и dc_stream — отдельные отзывы пользователей. Они не указывают причину сбоя. Укажи измерение, цель и ожидаемое изменение. Верни JSON с family (точная строка из списка) и кратким reason."}, {"role": "user", "content": string(context)}}})
+	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 4096, "num_predict": 96, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": "Выбери вариант только из families. Сопоставь recent_trials по этапам YouTube (yt_) и Discord (dc_). Порядок методов в совместном профиле — видео, плеер, Discord. Береги рабочие этапы. Пропущенные этапы неизвестны. Статусы unknown и shared не доказывают отказ профиля. STUN и H3 не подтверждают голос или стрим. Укажи измерение, цель и ожидаемое изменение. Верни JSON с family (точная строка из списка) и кратким reason."}, {"role": "user", "content": string(context)}}})
 	id := beginAI(model, "zapret2", "Приоритет очереди")
 	updateAI(id, func(e *aiEntry) { e.Request = payload; e.State = "Оценка очереди" })
 	client := http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

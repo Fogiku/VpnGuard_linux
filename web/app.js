@@ -174,71 +174,17 @@ function fieldHtml(f, id) {
     : `<input type="text" id="${id}" value="${esc(v)}"${f.type === 'number' ? ' inputmode="numeric"' : ''}>`;
   return `<div class="field"><label for="${id}">${esc(f.title)}</label>${ctl}${f.help ? `<span class="help">${esc(f.help)}</span>` : ''}</div>`;
 }
-function draftComparison(report, draft) {
-  if (report?.schema !== 1 || report.source !== 'paired_client_browser' || report.profile_source !== 'file_sha256')
-    throw new Error('Выберите JSON-отчёт compare_client_profiles.py с файловыми ревизиями.');
-  if (report.profiles?.length !== 2 || report.profiles[0] !== draft.baseSha256 || report.profiles[1] !== draft.sha256)
-    throw new Error('Ревизии отчёта не совпадают с исходным профилем и черновиком в указанном порядке.');
-  const service = draft.scenario === 'discord' ? 'discord_gateway' : draft.scenario;
-  const series = report.comparison?.[service];
-  if (!Array.isArray(series?.pairs) || series.pairs.length < 2 || series.pairs.length > 5)
-    throw new Error('В отчёте нет парной серии для этого приложения.');
-  const labels = new Map([['observed','Успех'], ['failure','Сбой'], ['control_inconclusive','Не прошёл HTTPS-контроль'], ['inconclusive','Недостаточно данных']]);
-  const rows = series.pairs.map(pair => {
-    if (!Array.isArray(pair?.states) || pair.states.length !== 2 || !pair.states.every(s => labels.has(s)) ||
-        !Array.isArray(pair.utc) || pair.utc.length !== 2 || !pair.utc.every(t => typeof t === 'string' && Number.isFinite(Date.parse(t))))
-      throw new Error('Некорректная пара измерений в отчёте.');
-    return '<tr>' + pair.states.map((state, i) => `<td>${esc(pair.utc[i])}<br>${labels.get(state)}</td>`).join('') + '</tr>';
-  });
-  const outcomes = new Map([['both_observed','Оба профиля прошли проверку'], ['only_first_observed','Проверку прошёл только исходный профиль'],
-    ['only_second_observed','Проверку прошёл только черновик'], ['both_failed','Сбой на обоих профилях'], ['inconclusive','Результат неопределён']]);
-  if (!outcomes.has(series.outcome)) throw new Error('Неизвестный итог сравнения.');
-  const reasons = [];
-  const states = series.pairs.map(pair => pair.states.join('/'));
-  const profiles = [0, 1];
-  const counts = profiles.map(i => Object.fromEntries([...labels.keys()].map(state =>
-    [state, series.pairs.filter(pair => pair.states[i] === state).length])));
-  if (!Array.isArray(series.sample_counts) || series.sample_counts.length !== 2 ||
-      counts.some((profile, i) => Object.entries(profile).some(([state, n]) => series.sample_counts[i]?.[state] !== n)))
-    throw new Error('Счётчики отчёта не совпадают с результатами отдельных проб.');
-  if (counts.some(profile => profile.control_inconclusive)) reasons.push('В одной или нескольких пробах не прошёл HTTPS-контроль.');
-  if (counts.some(profile => profile.inconclusive)) reasons.push('В одной или нескольких пробах недостаточно данных о приложении.');
-  if (new Set(states).size > 1) reasons.push('Пары измерений дали разные результаты.');
-  const families = Object.keys(series.pairs[0].egress?.[0] || {}).sort();
-  let exitMismatch = false;
-  for (const pair of series.pairs) {
-    if (families.length === 0 && pair.egress === undefined) continue;
-    if (!families.length || !families.every(f => f === 'v4' || f === 'v6') ||
-        !Array.isArray(pair.egress) || pair.egress.length !== 2)
-      throw new Error('Некорректный набор проверок выхода.');
-    for (const checks of pair.egress) {
-      if (!checks || Object.keys(checks).length !== families.length ||
-          !families.every(f => typeof checks[f]?.status === 'string' && checks[f].status))
-        throw new Error('В отчёте отсутствуют проверки выхода для части проб.');
-      if (families.some(f => checks[f].status !== 'matched')) exitMismatch = true;
-    }
-  }
-  if (exitMismatch) reasons.push('Проверка ожидаемого сетевого выхода не прошла.');
-  const expected = new Map([['observed/observed','both_observed'], ['failure/failure','both_failed'],
-    ['observed/failure','only_first_observed'], ['failure/observed','only_second_observed']]);
-  const derived = reasons.length ? 'inconclusive' : expected.get(states[0]);
-  if (series.outcome !== derived) throw new Error('Итог отчёта противоречит результатам отдельных проб.');
-  const details = reasons.map(reason => `<p>${reason}</p>`).join('');
-  return `<p>${esc(service === 'youtube' ? 'YouTube' : 'Discord Gateway')} · ${outcomes.get(series.outcome)}</p>${details}<table><thead><tr><th>Исходный профиль</th><th>Черновик</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
-}
-
-// действие модуля: подтверждение и/или форма с аргументами, затем запрос
 function showZapretDraft(draft) {
   const trialText = trial => {
-    if (!trial) return 'Локальная HTTP-проверка ещё не выполнялась.';
+    if (!trial) return 'Проверка YouTube и Discord ещё не завершена.';
     const outcome = {passed:'Проверка прошла', failed:'Ошибка проверки', simulated:'Симуляция'}[trial.outcome] || 'Неизвестный результат';
     return trial.finished + ' · ' + outcome + '. ' + trial.detail;
   };
   modal(`<div class="sec">${draft.status === 'draft' ? 'Черновик стратегии zapret2' : 'Нужно измерение'}</div>
-    <p>${esc(draft.reason)}</p>${draft.status === 'draft' ? `<p class="sub">${esc(draft.created)} · ${esc(draft.model)} · ${esc(draft.scenario)} · профиль ${esc(draft.base)}</p>${draft.flowSamples?.length ? `<p>Клиентская проба Discord · TCP закреплён за zapret · HTTPS-контроль пройден</p><ul>${draft.flowSamples.map(s => `<li>${esc(s.utc)} · ${esc(s.outcome)}</li>`).join('')}</ul>` : ''}<label>Исходные параметры</label><pre>${esc(draft.original)}</pre>
+    <p>${esc(draft.reason)}</p>${draft.status === 'draft' ? `<p class="sub">${esc(draft.created)} · ${esc(draft.model)} · ${esc(draft.scenario)} · профиль ${esc(draft.base)}</p><label>Исходные параметры</label><pre>${esc(draft.original)}</pre>
     <label>Предложенные параметры</label><pre>${esc(draft.args)}</pre><p>SHA-256 ${esc(draft.sha256)}</p>
-    <button id="draft-test">Испытать локально</button><button id="draft-save">Скачать черновик</button><button id="draft-base">Скачать исходный профиль</button><p id="draft-result" role="status">${esc(trialText(draft.trial))}</p>
-    <label for="draft-comparison">Парный отчёт compare_client_profiles.py (JSON)</label><input type="file" id="draft-comparison" accept=".json,application/json"><div id="draft-pairs" role="status"></div><button id="draft-admit" hidden>Добавить проверенный профиль в резерв</button>` : ''}
+    <button id="draft-test">Повторить сетевую проверку</button><button id="draft-save">Скачать черновик</button><button id="draft-base">Скачать исходный профиль</button><p id="draft-result" role="status">${esc(trialText(draft.trial))}</p>
+    <p>Для добавления в резерв шлюз самостоятельно проведёт полные испытания.</p>` : ''}
     <button id="draft-close">Закрыть</button>`);
   $('draft-close').onclick = closeModal;
   if (draft.status === 'draft') {
@@ -250,39 +196,6 @@ function showZapretDraft(draft) {
     };
     $('draft-save').onclick = () => downloadProfile(draft.args, draft.sha256);
     $('draft-base').onclick = () => downloadProfile(draft.original, draft.baseSha256);
-    let reserveReport;
-    const admit = $('draft-admit');
-    admit.onclick = async () => {
-      if (!reserveReport) return;
-      admit.disabled = true;
-      try { await post('zapret-admit-reserve', {report:reserveReport}); }
-      finally { admit.disabled = false; }
-    };
-    $('draft-comparison').onchange = async event => {
-      const input = event.target, file = input.files[0], result = $('draft-pairs');
-      result.textContent = ''; reserveReport = null; admit.hidden = true;
-      if (!file) return;
-      try {
-        if (file.size > 1024 * 1024) throw new Error('Размер отчёта превышает 1 МиБ.');
-        const report = JSON.parse(await file.text());
-        if (input.files[0] !== file) return;
-        result.innerHTML = draftComparison(report, draft);
-        if (report.comparison.youtube && report.comparison.discord_gateway) {
-          const other = draft.scenario === 'discord' ? 'youtube' : 'discord';
-          result.innerHTML += draftComparison(report, {...draft, scenario:other});
-          // Only send the evidence required for admission, omitting client addresses.
-          const comparison = Object.fromEntries(Object.entries(report.comparison).map(([key, s]) => [key, {
-            outcome:s.outcome, pairs:s.pairs.map(p => ({utc:p.utc, states:p.states,
-              egress:p.egress?.map(checks => Object.fromEntries(Object.entries(checks).map(([f,c]) => [f,{status:c.status}])))}))
-          }]));
-          reserveReport = {schema:report.schema, source:report.source, profile_source:report.profile_source, profiles:report.profiles, comparison};
-          const target = draft.scenario === 'discord' ? 'discord_gateway' : 'youtube';
-          admit.hidden = comparison[target].outcome !== 'only_second_observed' || !Object.values(comparison).every(s => ['both_observed','only_second_observed'].includes(s.outcome));
-        }
-      } catch (err) {
-        if (input.files[0] === file) result.textContent = err instanceof SyntaxError ? 'Не удалось прочитать JSON.' : err.message;
-      }
-    };
     $('draft-test').onclick = async () => {
       const button = $('draft-test'), result = $('draft-result');
       button.disabled = true; result.textContent = 'Проверка…';
@@ -624,7 +537,7 @@ function strategyCards(t, ti) {
     return `<article class="strategy-card${state === 'запущена' ? ' running' : ''}">
       <header><strong>${esc(name)}</strong><span>${esc(state)}</span></header>
       <div class="strategy-result">${esc(proof)}${last ? ' · ' + esc(last) : ''}</div>
-      ${media ? `<div class="strategy-result">${esc(media)} · <a href="#flows">Проверить сеанс</a></div>` : ''}
+      ${media ? `<div class="strategy-result">${esc(media)}</div>` : ''}
       <details data-details-key="zapret-args-${esc(name)}"><summary>Параметры nfqws2</summary><code>${esc(args)}</code></details>
       ${strategyReport(t, name)}<div class="strategy-actions">${actions}</div></article>`;
   }).join('')}</div>`;
@@ -689,8 +602,8 @@ function blockHtml(t, ti) {
       const [source,sp]=r[2].split(':'), [destination,dp]=r[3].split(':');
       const flow={source,destination,sourcePort:+sp,destinationPort:+dp,protocol:r[1],conntrackId:+r[6],zone:+r[7]};
       return `<option value="${esc(JSON.stringify(flow))}">${esc(r[11])} · ${esc(r[1])} · ${esc(r[2])} → ${esc(r[3])}</option>`;
-    }).join('')}</select></label><label>Сценарий <select name="scenario"><option value="discord-voice">Discord · голос RTC</option><option value="discord-stream">Discord · стрим</option><option value="voice">Двусторонний голос</option><option value="game">Игровая сессия</option></select></label><button>Проверить сеанс · 30 с</button></div>
-      <p class="sub">Для допуска Discord выберите стратегию вручную в <a href="#strategies">поиске стратегий</a>, переподключитесь к голосу и выберите новый UDP-поток клиента. Проверьте голос и стрим отдельно. Повторный замер отменяет прежний результат сценария.</p></form>`;
+    }).join('')}</select></label><label>Сценарий <select name="scenario"><option value="voice">Двусторонний голос</option><option value="game">Игровая сессия</option></select></label><button>Проверить сеанс · 30 с</button></div>
+      </form>`;
     flows = rows;
     const order = [11,14,12,1,2,3,5,9,13,8,10,0,4,6,7].filter(i => i < t.cols.length);
     t = {...t, cols:order.map(i => t.cols[i]), rows:rows.map(r => order.map(i => r[i])), empty:flowClient ? 'В текущем снимке нет потоков этого устройства.' : t.empty};
@@ -823,9 +736,9 @@ function bindOptimizerControls() {
     if (button.isConnected) button.disabled = false;
   }; });
 }
-let strategyView = 'search-diagnosis';
+let strategyView = 'controller';
 function strategyLabViews(lab) {
-  const tabs = [['search-diagnosis','Диагностика'],['search-reasons','Выбор кандидата'],['search-history','История испытаний'],['search-changes','Сравнение'],['results','Кандидаты']];
+  const tabs = [['controller','Обзор'],['lifecycle','Резерв'],['measurements','Измерения'],['events','Переходы'],['search-diagnosis','Диагностика'],['search-reasons','Выбор кандидата'],['search-history','История испытаний'],['search-changes','Сравнение'],['results','Кандидаты']];
   const bar = tabs.map(([id,text])=>`<button type="button" aria-pressed="${strategyView===id}" data-strategy-view="${id}" class="${strategyView===id?'primary':''}">${text}</button>`).join('');
   return `<section class="card"><div class="row" role="group" aria-label="Анализ стратегий">${bar}</div>
     <p class="sub">В совместном профиле методы указаны в порядке «видео YouTube / плеер / Discord». <a href="#ai">Гипотезы ИИ</a> · <a href="#experience">База опыта</a></p></section>` +
@@ -838,30 +751,25 @@ function pStrategies() {
     return;
   }
   const tests = (m.tables || []).find(t => t.id === 'zapret-tests');
-  const strict = (m.fields || []).find(f => f.key === 'zapret.requireDiscordMedia');
-  const mediaHelp = strict?.value === 'true' ? `<section class="card"><h3>Допуск Discord · две проверки</h3>
-    <p>Выберите стратегию вручную. В разделе <a href="#flows">«Потоки и приложения»</a> включите «Собирать снимки соединений» и «Наблюдать жизненный цикл соединений». Заново подключитесь к голосовому каналу и проверьте голос и стрим по 30 секунд на одном устройстве. После подтверждения верните выбор в <a href="#zapret">режим авто</a>.</p>
-    <p class="sub">Без обеих проверок за 24 часа автоматического переключения на этот профиль не будет. Если RTC не подключается или стрим не запускается, сбросьте прежние проверки в карточке стратегии.</p></section>` : '';
   const lab = M('strategies');
-  const screen = lab ? `<section id="strategy-lab"><div class="card"><h3>Поиск для двух сервисов</h3>
-    <p>Совместный поиск проверяет YouTube и Discord без входа. За один запуск выполняется до шести испытаний. Каждый следующий вариант меняет одну настройку. Профиль с ухудшением не становится основой следующей попытки.</p>
-    <p class="sub">Для проверки просмотра нужен испытательный Chromium. Без браузера проверяются сайты, видеосервер, скрипт плеера, Gateway, API, CDN и STUN. Рабочий маршрут сохранится.</p>
+  const screen = lab ? `<section id="strategy-lab"><div class="card"><h3>Проверка новых кандидатов</h3>
+    <p>Автоматический поиск использует blockcheck2 и историю измерений. Для допуска нужны две полные проверки YouTube и Discord. Дополнительный поиск по кнопке выполняет до шести предварительных испытаний.</p>
+    <p class="sub">Сайты, видео и плеер YouTube, Discord Gateway и выбранные сетевые этапы проверяются в отдельной сети. Резерв проходит полное воспроизведение YouTube и повторное испытание. Проверка не меняет действующую стратегию.</p>
     ${moduleActionsHtml(lab,a=>a.id==='joint'||a.id==='cancel')}
-    <p role="status"><b>${esc(lab.status.state)}</b> · ${esc(lab.status.why)}</p></div>
-    <div class="card"><h3>Общая проверка без входа в Discord</h3>
-    <p><b>Поиск для Discord</b> проверит пять вариантов с одной настройкой для YouTube и остальных сайтов. Можно выбрать только сохранённые стратегии. В этот поиск всегда входят сайты, Discord API, CDN, Gateway и STUN. Нагрузка HTTP/3 с Cloudflare в него не входит.</p>
-    <p>Для общей проверки выберите этапы для одного профиля или всего списка. Действующий маршрут сохранится. Если испытательная сеть занята, запрос встанет в очередь.</p>
-    <fieldset style="border:0;padding:0;margin:0" ${lab.actions?.some(a=>a.id==='cancel')?'disabled':''}><div class="form">${(lab.fields || []).map((f,i)=>fieldHtml(f,'lab-'+i)).join('')}</div></fieldset>
-    <p class="sub">При выборе «Подобрать стратегию» проверяем сайты и включённые сетевые этапы у кандидатов. Для общей проверки без переключения сайты можно отключить.</p>
-    <p class="sub">${esc(lab.actions?.find(a=>a.id==='screen')?.confirm||'')} STUN и HTTP/3 используют контрольные серверы Cloudflare. Результат виден сутки, успешные замеры можно использовать повторно 10 минут.</p>
-    <p class="sub">Если у трёх разных методов нет ни одной успешной загрузки HTTP/3, шлюз проверит Cloudflare без обработки. При общем сбое эти нагрузки приостанавливаются на 30 минут. Переключатели выше относятся к общей проверке и подбору.</p>
-    ${moduleActionsHtml(lab,a=>a.id==='screen'||a.id==='discord-search')}</div>
+    <p role="status"><b>${esc(lab.status.state)}</b> · ${esc(lab.status.why)}</p>
+    <p class="sub">Проверяются публичные API, CDN и Gateway Discord. Голосовая связь и демонстрация экрана не проверяются.</p>
+    <h4>Автоматизация и расписание</h4><div class="form">${(lab.fields || []).slice(6).map((f,i)=>fieldHtml(f,'lab-'+(i+6))).join('')}</div><h4>Этапы дополнительных проверок</h4>
+    <fieldset style="border:0;padding:0;margin:0" ${lab.actions?.some(a=>a.id==='cancel')?'disabled':''}><div class="form">${(lab.fields || []).slice(0,6).map((f,i)=>fieldHtml(f,'lab-'+i)).join('')}</div></fieldset>
+    <p class="sub">Сайты и Gateway обязательны для новых кандидатов. Их можно отключить только для диагностики сохранённых профилей. STUN проверяет UDP через Cloudflare и Google. Нагрузки HTTP/3 используют Cloudflare.</p>
+    <details><summary>Диагностика сохранённых профилей</summary>
+    <p class="sub">${esc(lab.actions?.find(a=>a.id==='screen')?.confirm||'')}</p>
+    ${moduleActionsHtml(lab,a=>a.id==='screen')}</details></div>
     ${strategyLabViews(lab)}</section>` : '';
-  const content = screen + mediaHelp + optimizerControls(ui.data.optimizer) + `<section class="card"><div class="sec">Ход испытаний</div><div id="zapret-progress">Получение статуса…</div>
+  const content = screen + optimizerControls(ui.data.optimizer) + `<section class="card"><div class="sec">Ход испытаний</div><div id="zapret-progress">Получение статуса…</div>
     ${tests?.rows?.length ? `<table class="kv">${tests.rows.map(([key, value]) => `<tr><td>${esc(key === 'Очередь' ? 'История попыток' : key)}</td><td>${esc(value)}</td></tr>`).join('')}</table>` : ''}
     ${moduleActionsHtml(m, strategyAction)}</section>` +
     selectModuleTables(m, table => strategyTable(table) && table.id !== 'zapret-tests' && table.title !== 'Последнее автоматическое переключение');
-  if (setHtml(content, 'strategies' + strategyView + JSON.stringify([lab, m.tables, m.actions, strict, ui.data.optimizer]))) {
+  if (setHtml(content, 'strategies' + strategyView + JSON.stringify([lab, m.tables, m.actions, ui.data.optimizer]))) {
     bindModule(m);
     if (lab) {
       bindModule(lab, $('strategy-lab'), 'lab-');
@@ -1706,28 +1614,8 @@ function developmentHtml() {
     return `<details class="dev-stage" data-details-key="stage-${s.id}"><summary><div class="row"><b style="flex:1">${s.id}. ${esc(s.title)}</b><span class="sub">${status} · ${done.length} из ${total}</span></div><progress value="${done.length}" max="${total || 1}" aria-label="${esc(s.title)}: ${done.length} из ${total}"></progress></summary><p class="sub">${esc(s.evidence)}</p><div class="dev-lists">${done.length ? `<div><b>Выполнено</b><ul>${done.map(item => `<li>${esc(item)}</li>`).join('')}</ul></div>` : ''}${remaining.length ? `<div><b>Осталось</b><ul>${remaining.map(item => `<li>${esc(item)}</li>`).join('')}</ul></div>` : ''}</div></details>`;
   }).join('')}</div>`;
 }
-let watching = false;
-async function refreshWatch() {
-  const box = $('flow-watch'), button = $('flow-watch-enable');
-  box.hidden = ui.page !== 'strategies' || !featureVisible('zapret');
-  if (document.hidden || box.hidden || watching) return;
-  watching = true;
-  try {
-    const response = await fetch('/api/zapret-activity', {cache:'no-store', signal:AbortSignal.timeout(10000)});
-    if (response.status === 401) { box.hidden=true; return; }
-    if (!response.ok) throw new Error();
-    const {result} = await response.json();
-    $('flow-watch-state').textContent = result.state;
-    const detail = [];
-    if (result.sampleAt) detail.push('Последняя выборка: ' + (result.source || 'nDPI') + ' · ' + new Date(result.sampleAt*1000).toLocaleTimeString());
-    if (result.observation) detail.push(zapretObservationText(result.observation, result.truncated));
-    if (result.lastAt) detail.push(result.last + ' · ' + new Date(result.lastAt).toLocaleTimeString());
-    $('flow-watch-detail').textContent = detail.join(' | ');
-    button.hidden = result.enabled;
-  } catch (_) {
-    $('flow-watch-state').textContent = 'Нет связи с агентом';
-    $('flow-watch-detail').textContent = ''; button.hidden = true;
-  } finally { watching = false; }
+function refreshWatch() {
+  $('flow-watch').hidden = ui.page !== 'flows' || !featureVisible('zapret');
 }
 function videoFlowLines(rows, dns, meduza) {
   const paths = new Map();
@@ -1814,11 +1702,6 @@ $('video-trace').onclick = async () => {
     status.textContent = videoPathSummary(result, markers);
   } finally { button.disabled = false; stop.hidden = true; }
 };
-$('flow-watch-enable').onclick = async () => {
-  const button = $('flow-watch-enable'); button.disabled = true;
-  try { await post('zapret-enable-monitor', {}); await refreshWatch(); }
-  finally { button.disabled = false; }
-};
 window.addEventListener('hashchange',refreshWatch);
 const { get, post } = createRequests({ login, toast, refresh });
 const { pSSHConsole, closeWebTerminal } = createTerminalPage({ ui, setHtml });
@@ -1850,11 +1733,9 @@ async function refreshStrategyProgress() {
 setInterval(refreshStrategyProgress, 1000);
 
 async function checkClientSession(flow, scenario) {
-  const discord = scenario === 'discord-voice' || scenario === 'discord-stream';
-  const voice = scenario === 'voice' || scenario === 'discord-voice';
-  const title = voice ? 'Проверка двустороннего голоса' : discord ? 'Проверка стрима Discord' : 'Проверка игровой сессии';
-  const task = voice ? 'Говорите по очереди с собеседником во время измерения.' : discord ? 'Смотрите или передавайте видео в Discord все 30 секунд. Проверьте движение изображения и отсутствие зависаний.' : 'Оставайтесь в матче и выполняйте действия во время измерения.';
-  if (discord && flow.protocol !== 'udp') {toast('Выберите UDP-соединение Discord',true);return;}
+  const voice = scenario === 'voice';
+  const title = voice ? 'Проверка двустороннего голоса' : 'Проверка игровой сессии';
+  const task = voice ? 'Говорите по очереди с собеседником во время измерения.' : 'Оставайтесь в матче во время измерения.';
   modal(`<h3>${title}</h3><p>${task}</p><p id="session-result" role="status">Измеряются пакеты выбранного соединения…</p>`);
   const el = $('session-result');
   const report = await post('session-path',{flow,scenario},true);
@@ -1867,29 +1748,12 @@ async function checkClientSession(flow, scenario) {
     const cells = directions.map(d => '<td>' + packetList(sample.paths.filter(p => p.direction === d)) + '</td>');
     return '<tr><td>' + (i + 1) + '</td>' + cells.join('') + '</tr>';
   }).join('');
-  const choices = voice ? [['heardPeer','Я слышал собеседника'],['peerHeard','Собеседник слышал меня']] : discord ? [['playing','Изображение стрима было видно'],['stable','Стрим шёл без зависаний и переподключений']] : [['connected','Соединение с матчем сохранялось'],['responsive','Игра отвечала на действия']];
+  const choices = voice ? [['heardPeer','Я слышал собеседника'],['peerHeard','Собеседник слышал меня']] : [['connected','Соединение с матчем сохранялось'],['responsive','Игра отвечала на действия']];
   const bilateral = samples.filter(s => directions.every(d => s.paths.some(p => p.direction === d))).length;
   el.innerHTML = 'Интервалов с обменом в обе стороны: ' + bilateral + ' из ' + samples.length
     + '<table><thead><tr><th>Интервал · 5 с</th><th>Выход к серверу</th><th>Вход ответов от сервера</th></tr></thead><tbody>'
     + timeline + '</tbody></table>';
   el.insertAdjacentHTML('afterend', choices.map(([id,label])=>`<label class="field">${label}<select id="sess-${id}"><option value="unknown">Не проверено</option><option value="yes">Да</option><option value="no">Нет</option></select></label>`).join('')+'<button id="session-download">Скачать результат</button>');
-  if(discord){
-    const ticket=report.ticket;
-    delete report.ticket;
-    el.insertAdjacentHTML('beforebegin',`<p><b>${esc(report.strategy)}</b> · ${esc(report.detail)}</p>`);
-    if(ticket){
-      $('session-download').insertAdjacentHTML('beforebegin',`<div class="row"><label><input type="checkbox" id="sess-discord"> Это медиапоток выбранного сеанса Discord</label><button class="p" id="session-save">Сохранить для автоподбора</button></div><p role="status" id="session-saved"></p>`);
-      const save=$('session-save'), saved=$('session-saved');
-      save.onclick=async()=>{
-        const [first,second]=choices.map(([id])=>$('sess-'+id).value);
-        if(!$('sess-discord').checked||[first,second].includes('unknown')){saved.textContent='Подтвердите поток и ответьте на оба вопроса.';return;}
-        save.disabled=true;
-        const result=await post('session-path/discord',{ticket,belongs:'yes',first,second},true);
-        saved.textContent=result||$('toast').textContent;
-        if(!result)save.disabled=false;
-      };
-    }
-  }
   $('session-download').onclick=()=>{
     report.clientObservation=Object.fromEntries(choices.map(([id])=>[id,$('sess-'+id).value]));
     const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));

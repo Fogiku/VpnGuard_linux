@@ -46,7 +46,6 @@ type flowModule struct {
 	installMu       sync.Mutex
 	installStatus   string
 	base
-	profileArgs  string
 	unanswered   map[dpiRowKey]bool
 	rows         []flowRow
 	at           time.Time
@@ -173,15 +172,11 @@ func (m *flowModule) Tick() {
 		ScanLimited bool      `json:"scanLimited"`
 	}
 	var at time.Time
-	profileArgs := ""
 	level, status, why := -1, "Выключен", "Снимки потоков не собираются"
 	if cfgBool("flows.enabled", false) {
 		if Sim {
 			level, status, why = 1, "Имитация", "Реальный conntrack в имитации не читается"
 		} else {
-			if cfgBool("zapret.passiveDraft", false) {
-				profileArgs, _ = S.ReadFile(zArgs)
-			}
 			output, _, code := runJSONCommand(4*time.Second, flowSnapshotScript, "python3", "-")
 			if code != 0 || json.Unmarshal([]byte(output), &view) != nil || view.Rows == nil || len(view.Rows) > maxFlowRows {
 				level, status, why = 1, "Нет снимка", "Не удалось прочитать conntrack; нужны Python 3 и CAP_NET_ADMIN."
@@ -208,8 +203,6 @@ func (m *flowModule) Tick() {
 	}
 	m.mu.Lock()
 	m.resources = resources
-	stableProfile := profileArgs != "" && profileArgs == m.profileArgs
-	m.profileArgs = profileArgs
 	previousRows := m.rows
 	continuous := !m.truncated && !view.Truncated && !m.at.IsZero() && at.After(m.at) && at.Sub(m.at) <= time.Minute
 	m.unanswered = repeatedUnanswered(previousRows, view.Rows, continuous)
@@ -249,19 +242,12 @@ func (m *flowModule) Tick() {
 		}
 	}
 	m.setSt(level, false, status, why)
-	if !stableProfile && !at.IsZero() && cfgBool("zapret.passiveDraft", false) {
-		if profileArgs == "" {
-			draftWait("Ожидание действующей стратегии zapret2")
-		} else {
-			draftWait("Ожидание второго снимка с той же стратегией")
-		}
-	}
 	// Binding a live nDPI observation requires the event reader to drain past the snapshot.
 	rtMu.Lock()
 	learning := hasServiceLearning(rt)
 	dpiRoutesConfigured := configuredDPIRules(rt) || learning
 	rtMu.Unlock()
-	if len(bindings) > 0 && (behaviorReady() || dpiRoutesConfigured && dpiRoutingEnabled() || stableProfile && len(m.unanswered) > 0) {
+	if len(bindings) > 0 && (behaviorReady() || dpiRoutesConfigured && dpiRoutingEnabled()) {
 		m.events.waitBoundary(workers.Context(), at, "")
 	}
 	m.updateBehavior(time.Now())
@@ -271,9 +257,7 @@ func (m *flowModule) Tick() {
 	if dpiRoutesConfigured {
 		m.publishDPIRouteHints()
 	}
-	if stableProfile {
-		m.maybeDraftFromPending(profileArgs)
-	}
+
 }
 
 type flowCounts struct {

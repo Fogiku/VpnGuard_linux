@@ -269,3 +269,57 @@ class ReservePlaybackTests(unittest.TestCase):
             checked = joint_playback({}, score, "python", None, None, ())
         self.assertNotIn("Stages", checked)
         self.assertIn("Xvfb", checked["BrowserDetail"])
+
+
+class CandidateDiscordTests(unittest.TestCase):
+    def test_paired_network_failure_before_browser(self):
+        job = dict(networkPlan='35', args=['new'], baseline=['active'], focus='video')
+        for mode in ('paired', 'shared', 'transient'):
+            seen = []
+
+            def probe(config):
+                seen.append(config['args'][0])
+                sample = dict(Plan=35, Hello=False, API=True, CDN=True)
+                if len(seen) == 1:
+                    return dict(NetworkFailed=True, Screen=sample, Passed=False, Measured=False,
+                                Detail='voice failed', Outcomes=[True])
+                self.assertTrue(config['networkScreen'])
+                passed = (len(seen) == 2 and mode != 'shared') or mode == 'transient'
+                return dict(Passed=passed, Measured=True, Screen=dict(sample, Hello=passed))
+
+            result = qualify(job, probe)
+            self.assertFalse(result['Passed'])
+            self.assertEqual(result['Measured'], mode == 'paired')
+            self.assertFalse(result['Screen']['Hello'])
+            self.assertEqual(seen, ['new', 'active'] if mode == 'shared' else ['new', 'active', 'new'])
+            if mode == 'paired':
+                self.assertEqual(result['Focus'], 'discord')
+                self.assertTrue(result['Paired'])
+            if mode == 'shared':
+                self.assertTrue(result['Common'])
+
+class OriginalBlockcheckTests(unittest.TestCase):
+    def test_only_known_profiles_from_summary(self):
+        from reserve_pool_probe import blockcheck_summary
+        spec = '--payload=tls_client_hello --lua-desync=multisplit:pos=midsld'
+        report = ('* testing\n* SUMMARY\n'
+                  'curl_test_https_tls12 ipv4 discord.com : nfqws2 ' + spec + '\n'
+                  'curl_test_https_tls13 ipv4 discord.com : nfqws2 ' + spec + ' extra\n'
+                  'curl_test_http3 ipv4 www.youtube.com : working without bypass\n'
+                  '* COMMON\n'
+                  'curl_test_https_tls12 ipv4 www.youtube.com : nfqws2 ' + spec)
+        result = blockcheck_summary(report, {spec:'multisplit'})
+        self.assertEqual(result['Suggestions'], {'discord.com https_tls12':['multisplit']})
+        self.assertEqual(result['Direct'], ['www.youtube.com http3'])
+        self.assertFalse(result['Passed'])
+        for bad in ('', '* SUMMARY\nnew format'):
+            with self.assertRaises(ValueError):
+                blockcheck_summary(bad, {spec:'multisplit'})
+
+    def test_blockcheck_rejects_host_namespace(self):
+        from reserve_pool_probe import original_blockcheck
+        import os
+        if not os.path.exists('/proc/self/ns/net'):
+            self.skipTest('requires Linux namespace handles')
+        with self.assertRaises(ValueError):
+            original_blockcheck({'parent':os.readlink('/proc/self/ns/net')})

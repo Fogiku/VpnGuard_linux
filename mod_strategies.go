@@ -40,19 +40,22 @@ func (l *strategyLab) lifecycleControls() []lifecycleControl {
 }
 
 func (l *strategyLab) Set(key, value string) error {
-	if value != "true" && value != "false" {
+	if key == strategyModuleKey && value != "true" && value != "false" {
 		return errNoField
 	}
 	z := mod("zapret").(*zapret2)
 	z.tk.Lock()
 	defer z.tk.Unlock()
 	if key != strategyModuleKey {
+		if ok, err := z.configureController(key, value); ok {
+			return err
+		}
 		return l.setScreenField(z, key, value)
 	}
 	if (value == "true") == strategyEnabled() {
 		return nil
 	}
-	if value == "false" && l.cancel == nil {
+	if value == "false" && l.cancel == nil && z.controller.cancel == nil {
 		if z.compareBusy || z.poolSetupBusy || z.poolBusy || !zapretTrialMu.TryLock() {
 			return errors.New("дождитесь завершения испытания zapret2")
 		}
@@ -60,6 +63,9 @@ func (l *strategyLab) Set(key, value string) error {
 	}
 	if err := setConfigValues(map[string]string{key: value, "zapret.compareRequest": ""}); err != nil {
 		return err
+	}
+	if value == "false" {
+		z.controller.stop()
 	}
 	if l.cancel != nil {
 		l.cancel()
@@ -86,10 +92,7 @@ func (l *strategyLab) Tick() {
 	if st := l.Status(); st.State == "" || st.Level < 0 || st.State == "Ожидание zapret2" {
 		l.setSt(0, false, "Готов к проверке", "")
 	}
-	if Sim || !cfgBool("zapret.reservePool", false) || z.running == "" || z.nfqDiagnosticPressure(time.Now()) || zapretQueueOwner() == "" || requireNoNetplanChange() != nil || requireNoRelease() != nil {
-		return
-	}
-	z.maintainPool(z.index(z.running))
+	z.runController(l, time.Now())
 }
 
 type strategyScreen struct {
@@ -165,7 +168,7 @@ func (l *strategyLab) Do(id string, args map[string]string) (string, error) {
 			return "Уже выполняется проверка · " + l.Status().State, nil
 		}
 		mode := "joint"
-		if args["playback"] != "false" {
+		if args["playback"] == "true" {
 			mode = "joint-browser"
 		}
 		l.advice = args["advice"] == "true"
@@ -210,14 +213,14 @@ func (l *strategyLab) queueSearch(z *zapret2, name string, force bool, other str
 	joint := other == "joint" || other == "joint-browser"
 	l.jointPlan = 0
 	if joint {
-		plan = discordSearchPlan | screenJoint
+		plan = searchPlan()
 		if other == "joint-browser" {
 			plan |= screenPlayback
 		}
 		l.jointPlan = plan
 		generated = map[string]string{}
 	} else if other != "" {
-		plan = discordSearchPlan
+		plan = searchPlan() &^ screenJoint
 		profiles, generated = discordCandidates(z.strat, other)
 	}
 	if plan == 0 {
@@ -267,10 +270,10 @@ func (l *strategyLab) searchTitle() string {
 
 func (l *strategyLab) matchesPlan(plan screenPlan) bool {
 	if l.jointPlan != 0 {
-		return plan == l.jointPlan
+		return plan == l.jointPlan && plan&^screenPlayback == searchPlan()
 	}
 	if l.discordMode {
-		return plan == discordSearchPlan
+		return plan == searchPlan()&^screenJoint
 	}
 	return plan == currentScreenPlan()
 }
@@ -393,7 +396,7 @@ func (l *strategyLab) screen(ctx context.Context, z *zapret2, profiles []zStrate
 		}
 
 	}
-	l.setSt(0, false, l.searchTitle()+" · завершено", fmt.Sprintf("Выбранные этапы прошли %d из %d. Повторно использовано замеров · %d. Голос и стрим подтверждаются отдельно.", passed, len(profiles), cached))
+	l.setSt(0, false, l.searchTitle()+" · завершено", fmt.Sprintf("Выбранные этапы прошли %d из %d. Повторно использовано замеров · %d. Вход в канал не выполнялся.", passed, len(profiles), cached))
 }
 
 func (l *strategyLab) matchesCandidate(z *zapret2, p zStrategy, i int) bool {
@@ -439,43 +442,7 @@ func (l *strategyLab) storeScreen(ctx context.Context, z *zapret2, p zStrategy, 
 	return nil
 }
 
-// Only count current nDPI observations with an unambiguous flow generation.
-// A pin denotes the intended egress, not the quality of a voice or video call.
-func discordTrafficNote(view *flowModule) string {
-	if !cfgBool("flows.dpiEnabled", false) || view.truncated || view.at.IsZero() || time.Since(view.at) > time.Minute || view.events == nil {
-		return "Для наблюдения включите снимки, события соединений и nDPI в разделе «Потоки и приложения»."
-	}
-	labels := view.snapshotLabels()
-	var pinned, other, unknown, replied int
-	for _, row := range view.rows {
-		if row.ConntrackID == nil || row.Protocol != "udp" || row.GatewayProcess != "" {
-			continue
-		}
-		label := labels[dpiKey(row)]
-		if dpiServiceName(label.Flow.Application) != "Discord" || label.handshakeApp != "" && label.handshakeApp != "Discord" {
-			continue
-		}
-		switch pin := flowPinLabel(row.Mark, view.resources); pin {
-		case "zapret":
-			pinned++
-		case "—":
-			unknown++
-		default:
-			if strings.HasPrefix(pin, "0x") {
-				unknown++
-			} else {
-				other++
-			}
-		}
-		if row.SeenReply != nil && *row.SeenReply {
-			replied++
-		}
-	}
-	return fmt.Sprintf("nDPI · UDP Discord в текущем снимке %d, с ответом %d. Закреплено за zapret2 %d, за другим выходом %d, без известной метки %d.", pinned+other+unknown, replied, pinned, other, unknown)
-}
-
 func (l *strategyLab) Tables() []Table {
-	note := discordTrafficNote(flowsMod.pageSnapshot())
 	z := mod("zapret").(*zapret2)
 	z.tk.Lock()
 	defer z.tk.Unlock()
@@ -489,7 +456,7 @@ func (l *strategyLab) Tables() []Table {
 			profiles = append(profiles, p)
 		}
 	}
-	table.Note = strings.TrimSpace(screenSummary(profiles, network, now) + " " + note)
+	table.Note = strings.TrimSpace(screenSummary(profiles, network, now) + " Голосовая связь и демонстрация экрана Discord не проверяются.")
 	for _, p := range profiles {
 		r := p.screenResult(network, now)
 		if r == nil || r.Plan == 0 {
@@ -499,7 +466,8 @@ func (l *strategyLab) Tables() []Table {
 		if (r.Plan&screenNetwork == 0 || r.Sample != nil) && (r.Plan&screenSites == 0 || r.SiteTotal > 0) {
 			state = "Не пройдена"
 			if r.good() {
-				state = "Готова к ручной проверке"
+				state = "Сеть прошла проверку"
+
 			}
 		}
 		if r.Plan&screenJoint != 0 {
@@ -517,5 +485,5 @@ func (l *strategyLab) Tables() []Table {
 		}
 		return strings.Compare(a[0], b[0])
 	})
-	return append([]Table{table}, analysisTables(readSearchHistory(network, now))...)
+	return append(append([]Table{table}, z.controllerTables(now)...), analysisTables(readSearchHistory(network, now))...)
 }

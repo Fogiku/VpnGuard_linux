@@ -10,7 +10,7 @@ import (
 )
 
 // A plan is captured at admission and passed to the unprivileged probe.
-// The normal site checks in recovery and the real Discord proofs are separate.
+// Admission uses a fixed mandatory plan independent of optional diagnostics.
 type screenPlan uint8
 
 const (
@@ -45,23 +45,21 @@ var screenParts = []screenPart{
 func currentScreenPlan() screenPlan {
 	var plan screenPlan
 	for _, part := range screenParts {
-		if cfgBool(part.key, part.bit != screenWeb) {
+		if cfgBool(part.key, part.bit&(screenWeb|screenGateway|screenSites) != 0) {
 			plan |= part.bit
 		}
 	}
 	return plan
 }
-func comparisonPlan(request string) screenPlan {
-	if strings.HasPrefix(request, "manual/") {
-		return currentScreenPlan() & screenNetwork
-	}
-	return scheduledNetwork()
+func searchPlan() screenPlan {
+	return currentScreenPlan() | (discordSearchPlan &^ screenSTUN) | screenJoint
 }
+func comparisonPlan(request string) screenPlan { return scheduledNetwork() }
 func scheduledNetwork() screenPlan {
-	if !cfgBool(screenAutoKey, false) {
+	if Sim && !cfgBool(screenAutoKey, true) {
 		return 0
 	}
-	return currentScreenPlan() & screenNetwork
+	return screenGateway | screenWeb
 }
 func (p screenPlan) windows() int {
 	switch p & (screenLight | screenVideo) {
@@ -104,36 +102,30 @@ func (p screenPlan) estimate() string {
 func (l *strategyLab) Fields() []Field {
 	var fields []Field
 	for _, part := range screenParts {
-		fields = append(fields, fb(part.key, part.label, "bool", strconv.FormatBool(part.bit != screenWeb), ""))
+		fields = append(fields, fb(part.key, part.label, "bool", strconv.FormatBool(part.bit&(screenWeb|screenGateway|screenSites) != 0), ""))
 	}
-	return append(fields, fb(screenAutoKey, "Сетевые тесты при автоподборе и проверке резервов", "bool", "false", "Включённые сетевые этапы станут обязательными и для фонового выбора кандидатов. Проверки сайтов и реальных сеансов сохраняются."))
+	return append(fields, controllerFields()...)
 }
 func (l *strategyLab) setScreenField(z *zapret2, key, value string) error {
 	if value != "true" && value != "false" {
 		return errNoField
 	}
 	plan := currentScreenPlan()
-	if key != screenAutoKey {
-		i := slices.IndexFunc(screenParts, func(p screenPart) bool { return p.key == key })
-		if i < 0 {
-			return errNoField
-		}
-		bit := screenParts[i].bit
-		if value == "true" {
-			plan |= bit
-		} else {
-			plan &^= bit
-		}
+	if key == screenAutoKey {
+		return errNoField
+	}
+	i := slices.IndexFunc(screenParts, func(p screenPart) bool { return p.key == key })
+	if i < 0 {
+		return errNoField
+	}
+	bit := screenParts[i].bit
+	if value == "true" {
+		plan |= bit
+	} else {
+		plan &^= bit
 	}
 	if plan == 0 {
 		return errors.New("оставьте хотя бы один этап проверки")
-	}
-	auto := cfgBool(screenAutoKey, false)
-	if key == screenAutoKey {
-		auto = value == "true"
-	}
-	if auto && plan&screenNetwork == 0 {
-		return errors.New("для фоновой проверки выберите сетевой этап или отключите её")
 	}
 	if l.cancel != nil {
 		return errors.New("дождитесь окончания проверки или отмените запрос перед изменением состава")
@@ -149,7 +141,7 @@ func (r *strategyScreen) good() bool {
 	if r == nil || r.Plan == 0 {
 		return false
 	}
-	if r.Plan&^screenAll != 0 && r.Plan&^screenPlayback != (discordSearchPlan|screenJoint) {
+	if r.Plan&^screenAll != 0 && r.Plan&(screenJoint|screenSites|screenGateway) != screenJoint|screenSites|screenGateway {
 		return false
 	}
 	if r.Plan&screenPlayback != 0 && !r.Playback {

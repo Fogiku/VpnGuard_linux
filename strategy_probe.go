@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -23,7 +24,14 @@ import (
 
 // A public Gateway Hello and two synthetic traffic rates are diagnostics.
 // This type deliberately carries neither a Discord session nor a media proof.
+type stunControls struct {
+	Cloudflare, Google int
+	GoogleSelected     bool
+}
 type strategySample struct {
+	Traces                         []serviceTrace `json:",omitempty"`
+	Controls                       *stunControls  `json:",omitempty"`
+	GatewayIssue                   string         `json:",omitempty"`
 	Plan                           screenPlan
 	Peak                           float64
 	GatewayRetry                   bool
@@ -46,16 +54,36 @@ func (s strategySample) good() bool {
 	if p == 0 || p&^screenNetwork != 0 || s.Windows != p.windows() || s.Issue != "" {
 		return false
 	}
-	return (p&screenGateway == 0 || s.Hello) &&
+	return (p&screenGateway == 0 || s.Hello && s.GatewayIssue == "") &&
 		(p&screenWeb == 0 || s.API && s.CDN && s.WebIssue == "") &&
 		(p&screenSTUN == 0 || s.stunOK()) &&
 		(p&screenLight == 0 || s.Light == labWindows/2) && (p&screenVideo == 0 || s.Video == labWindows/2)
 }
 
+func (s strategySample) controlSummary() string {
+	c := s.Controls
+	if c == nil {
+		return ""
+	}
+	label := func(n int) string {
+		if n < 0 {
+			return "нет адреса или сокета"
+		}
+		return fmt.Sprintf("%d/%d", n, s.Windows)
+	}
+	selected := "Cloudflare"
+	if c.GoogleSelected {
+		selected = "Google"
+	}
+	return "STUN · Cloudflare " + label(c.Cloudflare) + " · Google " + label(c.Google) + " · метрики " + selected
+}
 func (s strategySample) description() string {
 	var lines []string
 	if s.Plan&screenGateway != 0 {
 		gateway := "Gateway не ответил Hello"
+		if s.GatewayIssue != "" {
+			gateway = "Gateway · " + s.GatewayIssue
+		}
 		if s.Hello {
 			gateway = "Gateway Hello"
 		}
@@ -76,6 +104,9 @@ func (s strategySample) description() string {
 		}
 	}
 	if s.Plan&screenSTUN != 0 {
+		if s.Controls != nil {
+			lines = append(lines, s.controlSummary())
+		}
 		timing := fmt.Sprintf("STUN %d/%d, без ответа %d", s.Replies, s.Windows, s.Windows-s.Replies)
 		if s.Replies > 0 {
 			timing += fmt.Sprintf(", RTT %.1f мс, максимум %.1f мс", s.RTT, s.Peak)
@@ -131,29 +162,45 @@ func labAddress(ctx context.Context, host string, port uint16) (string, error) {
 	return "", fmt.Errorf("нет внешнего IPv4 для %s", host)
 }
 
-func labHello(ctx context.Context) bool {
+func labHello(ctx context.Context, d *serviceTrace) string {
+	start := time.Now()
+	*d = serviceTrace{At: start.UTC(), Stage: "dc_gateway", Host: "gateway.discord.gg", IP: "IP4", Port: 443, Protocol: "WSS", SNI: "gateway.discord.gg", Phase: "DNS"}
+	defer func() { d.DurationMs = time.Since(start).Milliseconds() }()
 	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
-	addr, err := labAddress(ctx, "gateway.discord.gg", 443)
-	if err != nil {
-		return false
+	addr := d.resolve(ctx)
+	if addr == "" {
+		return "DNS"
 	}
-	d := websocket.Dialer{NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
+	dial := websocket.Dialer{NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return d.dial(ctx, addr)
 	}}
-	ws, response, err := d.DialContext(ctx, "wss://gateway.discord.gg/?v=10&encoding=json", nil)
+	ws, response, err := dial.DialContext(ctx, "wss://gateway.discord.gg/?v=10&encoding=json", nil)
 	if response != nil {
 		defer response.Body.Close()
+		d.HTTP = response.StatusCode
+		d.FirstByteMs = time.Since(start).Milliseconds()
+		if response.TLS != nil {
+			d.TLS = tls.VersionName(response.TLS.Version)
+		}
 	}
 	if err != nil {
-		return false
+		if d.Code == "" {
+			d.failure("WSS", err)
+		}
+		return probeError(err)
 	}
 	defer ws.Close()
 	ws.SetReadLimit(16384)
 	deadline, _ := ctx.Deadline()
 	ws.SetReadDeadline(deadline)
 	kind, raw, err := ws.ReadMessage()
-	return err == nil && kind == websocket.TextMessage && gatewayHello(raw)
+	if err != nil || kind != websocket.TextMessage || !gatewayHello(raw) {
+		d.failure("WSS", errors.New("Hello"))
+		return "не получено корректное Hello"
+	}
+	d.Status, d.Phase, d.Bytes = testPass, "", int64(len(raw))
+	return ""
 }
 
 // One binding request per window on the same socket. Ignore delayed responses
@@ -209,6 +256,12 @@ func discordResource(ctx context.Context, tr http.RoundTripper, api bool) string
 	if err != nil || len(body) > limit {
 		return "ошибка чтения"
 	}
+	return validateDiscordBody(resp.StatusCode, body, api)
+}
+func validateDiscordBody(code int, body []byte, api bool) string {
+	if code != 200 || len(body) > 128<<10 {
+		return "неверный HTTP-ответ"
+	}
 	if api {
 		var data struct{ URL string }
 		if json.Unmarshal(body, &data) != nil || strings.TrimSuffix(data.URL, "/") != "wss://gateway.discord.gg" {
@@ -220,36 +273,10 @@ func discordResource(ctx context.Context, tr http.RoundTripper, api bool) string
 	return ""
 }
 
-func discordWeb(ctx context.Context) (bool, bool, string) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	tr := &http.Transport{MaxResponseHeaderBytes: 32 << 10, DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-		host, _, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		ip, err := labAddress(ctx, host, 443)
-		if err != nil {
-			return nil, err
-		}
-		return (&net.Dialer{}).DialContext(ctx, "tcp4", ip)
-	}}
-	defer tr.CloseIdleConnections()
-	apiResult := make(chan string, 1)
-	go func() { apiResult <- discordResource(ctx, tr, true) }()
-	cdn := discordResource(ctx, tr, false)
-	api := <-apiResult
-	var details []string
-	if api != "" {
-		details = append(details, "Discord API · "+api)
-	}
-	if cdn != "" {
-		details = append(details, "Discord CDN · "+cdn)
-	}
-	return api == "", cdn == "", strings.Join(details, " · ")
-}
-
 func probeError(err error) string {
+	if strings.Contains(err.Error(), "нет внешнего IPv4") {
+		return "DNS"
+	}
 	if e, ok := err.(net.Error); ok && e.Timeout() {
 		return "тайм-аут"
 	}
@@ -282,10 +309,13 @@ func labDownload(ctx context.Context, transport http.RoundTripper, size int64) s
 }
 
 func sampleNetwork(ctx context.Context, step time.Duration, conn net.Conn, transport http.RoundTripper, plan screenPlan) strategySample {
+	return sampleWindows(ctx, step, conn, transport, plan, plan.windows())
+}
+func sampleWindows(ctx context.Context, step time.Duration, conn net.Conn, transport http.RoundTripper, plan screenPlan, windows int) strategySample {
 	s := strategySample{Plan: plan}
 	var last, sum, delta float64
 	start := time.Now()
-	for i := range plan.windows() {
+	for i := range windows {
 		end := start.Add(time.Duration(i+1) * step)
 		if ctx.Err() != nil || !time.Now().Before(end) {
 			break
@@ -342,7 +372,45 @@ func sampleNetwork(ctx context.Context, step time.Duration, conn net.Conn, trans
 	return s
 }
 
-func probeStrategy(plan screenPlan) isolatedResult {
+func stunSocket(ctx context.Context, host string, port uint16) net.Conn {
+	addr, err := labAddress(ctx, host, port)
+	if err != nil {
+		return nil
+	}
+	c, _ := (&net.Dialer{}).DialContext(ctx, "udp4", addr)
+	return c
+}
+
+// Each server must pass a complete independent series. Never combine
+// partial replies from different servers into one passing series.
+func sampleControls(ctx context.Context, step time.Duration, primary, second net.Conn, tr http.RoundTripper, plan screenPlan) strategySample {
+	if plan&screenSTUN == 0 {
+		return sampleNetwork(ctx, step, nil, tr, plan)
+	}
+	alternate := make(chan strategySample, 1)
+	if second != nil {
+		go func() { alternate <- sampleWindows(ctx, step, second, nil, screenSTUN, plan.windows()) }()
+	} else {
+		alternate <- strategySample{}
+	}
+	s := sampleNetwork(ctx, step, primary, tr, plan)
+	other := <-alternate
+	c := &stunControls{Cloudflare: s.Replies, Google: other.Replies}
+	if primary == nil {
+		c.Cloudflare = -1
+	}
+	if second == nil {
+		c.Google = -1
+	}
+	if other.Windows == plan.windows() && !s.stunOK() && (other.stunOK() || other.Replies > s.Replies) {
+		c.GoogleSelected = true
+		s.Replies, s.RTT, s.Peak, s.Jitter = other.Replies, other.RTT, other.Peak, other.Jitter
+	}
+	s.Controls = c
+	return s
+}
+
+func probeStrategy(plan screenPlan, extra bool) isolatedResult {
 	if plan == 0 || plan&^screenNetwork != 0 {
 		return isolatedResult{Detail: "Не выбран сетевой этап"}
 	}
@@ -353,33 +421,46 @@ func probeStrategy(plan screenPlan) isolatedResult {
 	if plan&screenWeb != 0 {
 		go func() {
 			defer close(webDone)
-			web.API, web.CDN, web.WebIssue = discordWeb(ctx)
+			web.Traces = serviceChecks(ctx, extra)
+			web.API, web.CDN = web.Traces[1].Status == testPass, web.Traces[2].Status == testPass
+			for _, d := range web.Traces[1:3] {
+				if d.Status != testPass {
+					web.WebIssue += d.Stage + " " + d.Code + " "
+				}
+			}
 		}()
 	} else {
 		close(webDone)
 	}
-	var hello, retry bool
+	var gatewayIssue string
+	var gatewayTrace serviceTrace
+	var retry bool
 	if plan&screenGateway != 0 {
-		hello = labHello(ctx)
-		if !hello {
+		gatewayIssue = labHello(ctx, &gatewayTrace)
+		if gatewayIssue != "" {
 			retry = true
-			hello = labHello(ctx)
+			gatewayIssue = labHello(ctx, &gatewayTrace)
 		}
 	}
 	<-webDone
 	resolve, stop := context.WithTimeout(ctx, 8*time.Second)
 	defer stop()
-	var conn net.Conn
+	var conn, second net.Conn
 	var transport http.RoundTripper
 	var issues []string
 	if plan&screenSTUN != 0 {
-		if stun, err := labAddress(resolve, "stun.cloudflare.com", 3478); err == nil {
-			conn, _ = (&net.Dialer{}).DialContext(resolve, "udp4", stun)
-		}
+		alternate := make(chan net.Conn, 1)
+		go func() { alternate <- stunSocket(resolve, "stun.l.google.com", 19302) }()
+		conn = stunSocket(resolve, "stun.cloudflare.com", 3478)
+		second = <-alternate
 		if conn != nil {
 			defer conn.Close()
-		} else {
-			issues = append(issues, "STUN · адрес или UDP недоступен")
+		}
+		if second != nil {
+			defer second.Close()
+		}
+		if conn == nil && second == nil {
+			issues = append(issues, "STUN · оба адреса или сокеты UDP недоступны")
 		}
 	}
 	if plan&(screenLight|screenVideo) != 0 {
@@ -394,11 +475,15 @@ func probeStrategy(plan screenPlan) isolatedResult {
 			transport = tr
 		}
 	}
-	if len(issues) > 0 && conn == nil && transport == nil && plan&(screenGateway|screenWeb) == 0 {
+	if len(issues) > 0 && conn == nil && second == nil && transport == nil && plan&(screenGateway|screenWeb) == 0 {
 		return isolatedResult{Detail: strings.Join(issues, " · ")}
 	}
-	s := sampleNetwork(ctx, 5*time.Second, conn, transport, plan)
-	s.API, s.CDN, s.WebIssue = web.API, web.CDN, web.WebIssue
-	s.Hello, s.GatewayRetry, s.Issue = hello, retry, strings.Join(issues, " · ")
+	s := sampleControls(ctx, 5*time.Second, conn, second, transport, plan)
+	s.API, s.CDN, s.WebIssue, s.Traces = web.API, web.CDN, web.WebIssue, web.Traces
+	if plan&screenGateway != 0 {
+		s.Traces = append(s.Traces, gatewayTrace)
+	}
+	s.GatewayIssue = gatewayIssue
+	s.Hello, s.GatewayRetry, s.Issue = plan&screenGateway != 0 && gatewayIssue == "", retry, strings.Join(issues, " · ")
 	return isolatedResult{Measured: s.Windows == plan.windows(), Passed: s.good(), Detail: s.description(), Screen: &s}
 }

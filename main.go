@@ -47,11 +47,12 @@ func main() {
 	progressFD := flag.Int("reserve-progress-fd", -1, "дескриптор прогресса испытания")
 	phase := flag.String("reserve-phase", "Кандидат", "этап испытания")
 	appProbe := flag.Bool("reserve-application-probe", false, "измерение приложения в испытательной сети")
+	extra := flag.Bool("reserve-diagnostics", false, "расширенная проверка протоколов")
 	screen := flag.Bool("reserve-network-screen", false, "предварительная проверка сети в изолированном окружении")
 	flag.Parse()
 	if *screen {
 		var plan screenPlan
-		if runtime.GOOS != "linux" || json.NewDecoder(os.Stdin).Decode(&plan) != nil || json.NewEncoder(os.Stdout).Encode(probeStrategy(plan)) != nil {
+		if runtime.GOOS != "linux" || json.NewDecoder(os.Stdin).Decode(&plan) != nil || json.NewEncoder(os.Stdout).Encode(probeStrategy(plan, *extra)) != nil {
 			os.Exit(2)
 		}
 		return

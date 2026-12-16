@@ -30,10 +30,9 @@ type draftTrial struct {
 }
 
 type zapretDraft struct {
-	FailureSince int64           `json:"failureSince,omitempty"`
-	FailureKey   string          `json:"failureKey,omitempty"`
-	FlowSamples  []discordSample `json:"flowSamples,omitempty"`
-	Trial        *draftTrial     `json:"trial,omitempty"`
+	FailureSince int64       `json:"failureSince,omitempty"`
+	FailureKey   string      `json:"failureKey,omitempty"`
+	Trial        *draftTrial `json:"trial,omitempty"`
 	zapretProposal
 	Base       string `json:"base,omitempty"`
 	Scenario   string `json:"scenario,omitempty"`
@@ -84,7 +83,7 @@ func testSavedDraft(revision string) (draftTrial, error) {
 		return trial, errors.New("черновик изменился, откройте последнюю ревизию")
 	}
 	id := beginAI(draft.Model, draft.Scenario, "Испытание черновика "+draft.SHA256[:12])
-	message, err := trialZapretArgs("ИИ-черновик", draft.Args, "http")
+	message, err := checkDraft(draft)
 	if errors.Is(err, errZapretTrialBusy) {
 		finishAIEvent(id, err.Error())
 		return trial, err
@@ -142,7 +141,7 @@ func compileDraftSteps(steps []string) (string, error) {
 
 var draftRequest sync.Mutex
 
-func generateZapretDraft(base, scenario, symptom, model, endpoint string, samples ...discordSample) (draft zapretDraft, failure error) {
+func generateZapretDraft(base, scenario, symptom, model, endpoint string) (draft zapretDraft, failure error) {
 	id := beginAI(model, scenario, symptom)
 	defer func() {
 		updateAI(id, func(e *aiEntry) {
@@ -174,7 +173,7 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 			}
 		}
 	}
-	if draft.Original == "" || (scenario != "youtube" && scenario != "discord") || (symptom != "reserve_capacity" && symptom != "unknown" && symptom != "failed" && symptom != "intermittent" && symptom != "tcp_without_observed_reply" && symptom != "flow_without_observed_reply") {
+	if draft.Original == "" || (scenario != "youtube" && scenario != "discord") || (symptom != "reserve_capacity" && symptom != "unknown" && symptom != "failed" && symptom != "intermittent" && symptom != "tcp_without_observed_reply") {
 		return draft, errors.New("проверьте исходный профиль, сценарий и наблюдение")
 	}
 	if symptom == "unknown" {
@@ -210,15 +209,8 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 			draftActivity.last = "Нужен дополнительный замер · " + scenario
 		}
 	}()
-	context := map[string]any{"baseline": base, "scenario": scenario, "device_observation": symptom, "diagnostics": readDiagnosticSnapshotV1()}
-	if counts := flowsMod.unansweredByApp(); len(counts) > 0 {
-		context["zapret_flows_without_observed_reply_two_snapshots"] = counts
-	}
+	context := map[string]any{"baseline": base, "scenario": scenario, "device_observation": symptom}
 	context["services_to_preserve"] = []string{"youtube", "discord_gateway"}
-	if len(samples) > 0 {
-		context["client_tcp_observations"] = samples
-		draft.FlowSamples = samples
-	}
 	var existing map[string]bool
 	if symptom == "reserve_capacity" {
 		existing = map[string]bool{}
@@ -247,8 +239,10 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 	if last, err := readLatestDraft(); err == nil && last.Original == draft.Original {
 		m := mod("zapret").(*zapret2)
 		m.tk.Lock()
-		if m.poolDraftAttempt == last.SHA256+last.Created && m.poolDraftResult != "" {
-			context["latest_trial"] = map[string]any{"steps": last.Steps, "result": m.poolDraftResult}
+		if b := m.controller.book; b != nil && b.Scope == m.mediaNetwork() {
+			if r := b.Rows[last.SHA256]; r != nil && r.Result != "" {
+				context["latest_trial"] = map[string]any{"steps": last.Steps, "result": r.Result}
+			}
 		}
 		m.tk.Unlock()
 	}
@@ -313,15 +307,8 @@ func generateZapretDraft(base, scenario, symptom, model, endpoint string, sample
 	if err := saveJSON(latestDraftFile, draft); err != nil {
 		return draft, fmt.Errorf("не удалось сохранить черновик: %w", err)
 	}
-	if !Sim && cfgBool("zapret.reservePool", false) && symptom != "reserve_capacity" {
-		m := mod("zapret").(*zapret2)
-		workers.Go(func() {
-			m.tk.Lock()
-			defer m.tk.Unlock()
-			if cfgBool("zapret.enabled", true) {
-				m.maintainPool(m.index(m.running))
-			}
-		})
+	if !Sim && strategyEnabled() {
+		requestRefresh(mod("strategies"))
 	}
 	return draft, nil
 }

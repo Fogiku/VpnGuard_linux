@@ -58,6 +58,8 @@ func BenchmarkFlowCapacity(b *testing.B) {
 
 func TestFlowCapacityAndLastPage(t *testing.T) {
 	setup(t)
+	// A large snapshot can outlive the WAN cache. This fixture implements only the collector.
+	gatewayConfig.values["net.wan"] = "eth0"
 	oldS, oldSim := S, Sim
 	t.Cleanup(func() { S, Sim = oldS, oldSim })
 	sys := &flowTestSys{Sys: S}

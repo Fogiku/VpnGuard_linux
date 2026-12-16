@@ -107,7 +107,10 @@ func TestLabLoopback(t *testing.T) {
 	if os.Getenv("VPNGUARD_FULL_SCREEN") == "1" {
 		step = 5 * time.Second
 	}
-	sample := sampleNetwork(t.Context(), step, socket, tr, (screenNetwork &^ screenWeb))
+	sample := sampleControls(t.Context(), step, nil, socket, tr, (screenNetwork &^ screenWeb))
+	if sample.Controls == nil || !sample.Controls.GoogleSelected || sample.Controls.Google != 12 || sample.Controls.Cloudflare != -1 {
+		t.Fatal(sample.Controls)
+	}
 	t.Log(sample.description())
 	if sample.Hello || sample.good() {
 		t.Fatal("synthetic traffic was counted as a Discord Hello")
@@ -158,8 +161,11 @@ func TestStrategyLabLifecycle(t *testing.T) {
 
 func TestStrategyLabWithoutBaseline(t *testing.T) {
 	setup(t)
-	delete(gatewayConfig.values, discordStrictKey)
+	gatewayConfig.values["strategies.stun"] = "true"
 	gatewayConfig.values["strategies.sites"] = "false"
+	gatewayConfig.values["strategies.video"] = "true"
+	gatewayConfig.values["strategies.light"] = "true"
+	gatewayConfig.values["strategies.discordWeb"] = "false"
 	if err := stopManagedUnit(zUnit); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +201,7 @@ func TestStrategyLabWithoutBaseline(t *testing.T) {
 	restored := &zapret2{}
 	restored.load()
 	first := restored.strat[0]
-	if first.Screen == nil || !first.Screen.Sample.good() || first.Discord != nil || first.Qualified || first.Proof != nil || len(restored.recoveryIndices(-1)) != 0 || active(zUnit) {
+	if first.Screen == nil || !first.Screen.Sample.good() || first.Qualified || first.Proof != nil || active(zUnit) {
 		t.Fatal("incorrect admission")
 	}
 	if first.screenResult(network, time.Now().Add(24*time.Hour)) != nil || first.screenResult("other", time.Now()) != nil {
@@ -211,28 +217,5 @@ func TestStrategyLabWithoutBaseline(t *testing.T) {
 	cancel()
 	if l.storeScreen(ctx, z, first, network, (screenNetwork&^screenWeb), isolatedResult{}) == nil || z.strat[0].Screen != previous {
 		t.Fatal("cancelled result saved")
-	}
-}
-
-func TestLabPassiveDiscordPins(t *testing.T) {
-	setup(t)
-	gatewayConfig.values["flows.dpiEnabled"] = "true"
-	id := uint32(12)
-	reply := true
-	now := time.Now()
-	row := flowRow{ConntrackID: &id, Source: "10.253.0.2", Destination: "1.1.1.1", Protocol: "udp", Application: "Discord", Mark: 0x13 << 16, SeenReply: &reply}
-	view := &flowModule{at: now, resources: legacyRouteResources(), rows: []flowRow{row}, sampleInterface: "lan0",
-		bindings: map[string]dpiBinding{"g": {Epoch: "a", Generation: "g", Observation: dpiObservation{Flow: row, Source: "lan0"}}},
-		events:   &flowEventSession{last: now, frame: flowEventFrame{DrainedAtNs: now.UnixNano(), Epoch: "a", Rows: []flowLifetime{{Row: row, Generation: "g"}}}}}
-	if msg := discordTrafficNote(view); !strings.Contains(msg, "за zapret2 1") || !strings.Contains(msg, "с ответом 1") {
-		t.Fatal(msg)
-	}
-	view.rows[0].Mark = 0x14 << 16
-	if msg := discordTrafficNote(view); !strings.Contains(msg, "за другим выходом 1") {
-		t.Fatal(msg)
-	}
-	view.events.frame.Epoch = "b"
-	if msg := discordTrafficNote(view); !strings.Contains(msg, "снимке 0") {
-		t.Fatal(msg)
 	}
 }

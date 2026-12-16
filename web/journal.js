@@ -24,10 +24,10 @@ export function createJournalPage({ get, ui, M, moduleActionsHtml, aiAction, fie
           ${e.Finished ? `<small>Завершено · ${esc(e.Finished)}</small>` : ''}</article>`;
       });
       const zapret = M('zapret');
-      const ai = zapret && {...zapret, fields:(zapret.fields || []).filter(f => f.key === 'zapret.passiveDraft')};
+      const ai = zapret && {...zapret, fields:[]};
       const controls = ai ? `<div class="card"><div class="sec">Управление локальным ИИ</div>${moduleActionsHtml(ai, aiAction)}</div>` +
         fieldsHtml(ai, 'ai-field') + selectModuleTables(ai, table => aiTable(table) && table.title !== 'Локальный ИИ') : '';
-      const html = controls + blockHtml(j.setup, 0) + `<div class="sec">Наблюдение за потоками</div><div class="card">${esc(j.activity.state)}</div>
+      const html = controls + blockHtml(j.setup, 0) + `<div class="sec">Проверка гипотез</div><div class="card">${esc(j.activity.state)}</div>
         <div class="sec">История действий</div><p class="sub">До 32 записей за 30 дней. Запрос и ответ модели доступны до перезапуска агента. Время UTC.</p><div class="strategy-list">${entries.join('') || 'Обращений пока не было.'}</div>`;
       if (setHtml(html) && ai) bindModule(ai, $('page'), 'ai-field');
     } catch (e) { if (ui.page === 'ai') setHtml(`<div class="card">${esc(e.message)}</div>`); }

@@ -5,21 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 )
 
 // Verified candidates are preferred. Fill remaining slots from the configured profiles.
 func (m *zapret2) reserveIndices(current int) []int {
 	slots := m.recoveryIndices(current)
-	if len(slots) > reservePoolTarget {
-		return slots[:reservePoolTarget]
+	if len(slots) > reserveTarget() {
+		return slots[:reserveTarget()]
 	}
 	return slots
 }
 
 func (m *zapret2) recoveryIndices(current int) []int {
-	if cfgBool("zapret.reservePool", false) {
+	if !Sim || cfgBool("zapret.reservePool", false) {
 		return m.provenIndices(current, time.Now())
 	}
 	seen := map[string]bool{}
@@ -42,11 +41,7 @@ func (m *zapret2) recoveryIndices(current int) []int {
 		return gatewayScore(m.strat[order[i]].Last, total) > gatewayScore(m.strat[order[j]].Last, total)
 	})
 	var slots []int
-	network, now := m.mediaNetwork(), time.Now()
 	for _, i := range order {
-		if !m.strat[i].mediaAllowed(network, now) {
-			continue
-		}
 		args := reserveFamily(m.strat[i].Args)
 		if seen[args] {
 			continue
@@ -240,10 +235,7 @@ func (m *zapret2) admitReserve(r reserveReport) (string, error) {
 		return "", err
 	}
 	m.strat = next
-	if !profile.mediaAllowed(m.mediaNetwork(), time.Now()) {
-		return "Кандидат добавлен в список. Для резерва проверьте голос и стрим Discord.", nil
-	}
-	return "Кандидат добавлен в резерв: " + profile.Name, nil
+	return "Кандидат добавлен для полной проверки · " + profile.Name, nil
 }
 
 func zapretObservedTransport(r flowRow) bool {
@@ -272,24 +264,6 @@ func repeatedUnanswered(before, after []flowRow, complete bool) map[dpiRowKey]bo
 	return result
 }
 
-func (m *flowModule) unansweredByApp() map[string]int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.at.IsZero() || m.truncated || time.Since(m.at) > time.Minute {
-		return nil
-	}
-	labels := m.snapshotLabels()
-	counts := map[string]int{}
-	for key := range m.unanswered {
-		app := labels[key].Flow.Application
-		if app == "" {
-			app = "Unknown"
-		}
-		counts[app]++
-	}
-	return counts
-}
-
 func draftBaselines() []zStrategy {
 	base := builtinZapretStrategies()
 	var stored []zStrategy
@@ -301,66 +275,4 @@ func draftBaselines() []zStrategy {
 		}
 	}
 	return base
-}
-
-// The snapshot is supporting evidence. Unclassified pending connections alone cannot select an application.
-func (m *flowModule) maybeDraftFromPending(profileArgs string) {
-	if !cfgBool("zapret.passiveDraft", false) || !cfgBool("zapret.enabled", true) || aiModel() == "" {
-		return
-	}
-	counts := m.unansweredByApp()
-	byService := map[string]int{}
-	for app, n := range counts {
-		for _, part := range strings.Split(strings.ToLower(app), ".") {
-			switch part {
-			case "youtube", "youtubeupload":
-				byService["youtube"] += n
-			case "discord":
-				byService["discord"] += n
-			}
-		}
-	}
-	scenario := "youtube"
-	if byService["discord"] > byService["youtube"] {
-		scenario = "discord"
-	}
-	if byService[scenario] == 0 {
-		if len(counts) > 0 {
-			draftWait("Есть потоки без ответа. Привязка к YouTube или Discord не подтверждена")
-		} else {
-			draftWait("Наблюдение · повторных потоков без ответа не обнаружено")
-		}
-		return
-	}
-	raw, err := S.ReadFile(zArgs)
-	switch {
-	case err != nil:
-		draftWait("Сигнал обнаружен. Не удалось прочитать действующую стратегию")
-		return
-	case raw != profileArgs:
-		draftWait("Стратегия изменилась. Ожидание снимков с новой стратегией")
-		return
-	case !active(zUnit):
-		draftWait("Сигнал обнаружен. Служба zapret2 не активна")
-		return
-	}
-	for _, base := range draftBaselines() {
-		if raw != base.Args+"\n" {
-			continue
-		}
-		if !allow("zapret.flowDraft", 1, time.Hour) {
-			draftWait("Подходящий сигнал обнаружен · действует часовой лимит генерации")
-			return
-		}
-		workers.Go(func() {
-			d, err := generateZapretDraft(base.Name, scenario, "flow_without_observed_reply", aiModel(), "http://127.0.0.1:11434/api/chat")
-			if err != nil {
-				Log("WARN", "zapret2: генерация по снимку потоков: %v", err)
-				return
-			}
-			Decide("INFO", "zapret2: результат генерации по снимку %s: %s", scenario, d.Status)
-		})
-		return
-	}
-	draftWait("Сигнал обнаружен. Для действующей стратегии нет проверенной базы генерации")
 }

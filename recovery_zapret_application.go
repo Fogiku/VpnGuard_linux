@@ -111,10 +111,6 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 		result.Deployment = &applicationDeployment{"capacity", "Набор действующих профилей заполнен"}
 		return result, nil
 	}
-	if discordScopeBlocked(req.Target) {
-		result.Deployment = &applicationDeployment{"disabled", "Для временного профиля Discord нет отдельных подтверждений голоса и стрима"}
-		return result, nil
-	}
 	if !zapretApplicationAutoEnabled() {
 		result.Deployment = &applicationDeployment{"disabled", "Автоматическое применение профилей выключено"}
 		return result, nil
@@ -125,8 +121,9 @@ func (m *zapret2) SearchRecoveryApplication(ctx context.Context, req RecoveryApp
 	}
 	// Confirm general services and sustained transfer with the combined
 	// configuration before opening a short live verification window.
-	regression := isolatedJobContext(ctx, args, targets, video, false, original.Args, "", false, "")
-	if !regression.Measured || !regression.Passed {
+	plan := scheduledNetwork()
+	regression := candidateProbe(ctx, args, targets, video, original.Args, plan)
+	if !regression.Measured || !regression.Passed || plan != scheduledNetwork() || plan != 0 && (regression.Screen == nil || regression.Screen.Plan != plan || !regression.Screen.good()) {
 		result.Deployment = &applicationDeployment{"rejected", "Контрольные сервисы или длительная проверка не подтвердили замену"}
 		return result, nil
 	}
@@ -186,7 +183,7 @@ func (m *zapret2) commitApplicationProfileLocked(ctx context.Context, req Recove
 		}
 	}
 	for i := range proposed {
-		if discordScopeBlocked(proposed[i].Target) || !proposed[i].allowed() || (!proposed[i].Expires.IsZero() && !proposed[i].Expires.After(now)) {
+		if !proposed[i].allowed() || (!proposed[i].Expires.IsZero() && !proposed[i].Expires.After(now)) {
 			return false
 		}
 		if proposed[i].Expires.IsZero() {

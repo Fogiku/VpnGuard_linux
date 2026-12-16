@@ -479,31 +479,36 @@ def replay(binary, executable):
                     page.keyboard.press("Escape")
 
                     visit("Поиск стратегий")
-                    expect(content.get_by_text("Допуск Discord · две проверки", exact=True)).to_be_visible()
-                    content.get_by_role("button", name="Совместный поиск YouTube и Discord", exact=True).click()
-                    expect(page.locator("#mbody").get_by_label("Проверять просмотр YouTube", exact=False)).to_have_value("true")
+                    expect(content.get_by_text("Проверка новых кандидатов", exact=True)).to_be_visible()
+                    expect(content.get_by_text("Включён строгий режим Discord", exact=True)).to_have_count(0)
+                    content.get_by_role("button", name="Найти и проверить стратегию", exact=True).click()
+                    expect(page.locator("#mbody").get_by_label("Проверять просмотр YouTube", exact=False)).to_have_value("false")
                     expect(page.locator("#mbody").get_by_label("Привлекать настроенную", exact=False)).to_have_value("true")
                     page.keyboard.press("Escape")
-                    for label in ("Выбор кандидата", "История испытаний", "Сравнение", "Кандидаты", "Диагностика"):
+                    for label in ("Обзор", "Резерв", "Измерения", "Переходы", "Выбор кандидата", "История испытаний", "Сравнение", "Кандидаты", "Диагностика"):
                         group = content.get_by_role("group", name="Анализ стратегий")
                         tab = group.get_by_role("button", name=label, exact=True)
                         tab.click()
                         expect(tab).to_have_attribute("aria-pressed", "true")
-                    content.get_by_role("button", name="Поиск для Discord", exact=True).click()
-                    basis = page.locator("#mbody").get_by_label("Основа поиска", exact=True)
-                    expect(basis).to_have_value("fakedsplit")
-                    expect(basis.locator("option")).to_have_count(7)
-                    basis.select_option("saved")
-                    page.keyboard.press("Escape")
+                    expect(content.get_by_role("button", name="Поиск для Discord", exact=True)).to_have_count(0)
                     web = content.get_by_label("Discord · API и файл CDN", exact=True)
-                    expect(web).to_have_value("false")
-                    for value in ("true", "false"):
-                        with page.expect_response("**/api/set"):
-                            web.select_option(value)
-                        expect(web).to_have_value(value)
+                    expect(web).to_have_value("true")
                     video = content.get_by_label("HTTP/3 · видеонагрузка", exact=True)
-                    video.select_option("false")
-                    expect(content.get_by_text("замер 30 с", exact=False).first).to_be_visible()
+                    expect(video).to_have_value("false")
+                    expect(content.locator("#lab-6")).to_have_value("true")
+                    for field in ("lab-6", "lab-5"):
+                        with page.expect_response("**/api/set"):
+                            content.locator("#"+field).select_option("false")
+                        expect(content.locator("#"+field)).to_have_value("false")
+                    with page.expect_response("**/api/set"):
+                        video.select_option("true")
+                    expect(video).to_have_value("true")
+                    expect(content.get_by_text("замер 30 с", exact=False).first).to_have_count(1)
+                    with page.expect_response("**/api/set"):
+                        video.select_option("false")
+                    expect(video).to_have_value("false")
+                    with page.expect_response("**/api/set"):
+                        content.locator("#lab-3").select_option("true")
                     for field in ("lab-3", "lab-2", "lab-1"):
                         with page.expect_response("**/api/set"):
                             content.locator("#"+field).select_option("false")
@@ -516,13 +521,16 @@ def replay(binary, executable):
                         with page.expect_response("**/api/set"):
                             content.locator("#"+field).select_option("true")
                         expect(content.locator("#"+field)).to_have_value("true")
-                    video.select_option("true")
+                    with page.expect_response("**/api/set"):
+                        video.select_option("true")
+                    expect(video).to_have_value("true")
+                    content.get_by_text("Диагностика сохранённых профилей", exact=True).click()
                     expect(content.get_by_text("замер 60 с", exact=False).first).to_be_visible()
                     content.get_by_role("button", name="Общая проверка кандидатов").click()
                     expect(page.locator("#mbody").get_by_label("Кандидат", exact=True)).to_be_visible()
                     page.keyboard.press("Escape")
-                    expect(content.get_by_text("Сбросить проверки Discord", exact=True).first).to_be_visible()
-                    expect(page.locator("#flow-watch")).to_be_visible()
+                    expect(content.get_by_text("Сбросить проверки Discord", exact=True)).to_have_count(0)
+                    expect(page.locator("#flow-watch")).to_be_hidden()
                     content.get_by_role("button", name="Начать поиск").click()
                     expect(content.get_by_text("Включена · в очереди", exact=False)).to_be_visible()
                     content.get_by_role("button", name="Пауза", exact=True).click()

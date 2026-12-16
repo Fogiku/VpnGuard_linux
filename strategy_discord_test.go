@@ -50,7 +50,7 @@ func TestDiscordSearchCatalogue(t *testing.T) {
 
 func TestDiscordSearchAdmission(t *testing.T) {
 	setup(t)
-	delete(gatewayConfig.values, discordStrictKey)
+	gatewayConfig.values["strategies.stun"] = "true"
 	z := &zapret2{strat: []zStrategy{transportReserve}, running: transportReserve.Name, poolBusy: true}
 	list, generated := discordCandidates(z.strat, "fakedsplit")
 	l := &strategyLab{discordMode: true, generated: generated}
@@ -87,7 +87,7 @@ func TestDiscordSearchAdmission(t *testing.T) {
 	}
 	p := restored.strat[1]
 	now := time.Now()
-	if p.Name != list[0].Name || !p.cachedScreen(network, discordSearchPlan, now) || p.cachedScreen(network, currentScreenPlan(), now) || p.Proof != nil || p.Qualified || p.mediaAllowed(network, now) || p.Discord != nil {
+	if p.Name != list[0].Name || !p.cachedScreen(network, discordSearchPlan, now) || p.cachedScreen(network, screenAll, now) || p.Proof != nil || p.Qualified {
 		t.Fatal(p)
 	}
 	q := z.searchQueue(0, now, loadSearch(z.poolKey(transportReserve.Args), now))

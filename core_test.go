@@ -25,8 +25,8 @@ func setup(t testing.TB) *simSys {
 	limMu.Unlock()
 	sim := newSim()
 	S = sim
-	// Legacy simulator fixtures have no client media traffic. Strict admission has separate tests.
-	gatewayConfig.values = map[string]string{discordStrictKey: "false"}
+	// Legacy simulator fixtures have no external network or browser.
+	gatewayConfig.values = map[string]string{screenAutoKey: "false", "zapret.reservePool": "false"}
 	wgMod.d = wgData{}
 	wgMod.ensure()
 	for _, n := range []string{"Телефон", "Телевизор"} {

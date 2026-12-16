@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"net"
 	"os"
 	"slices"
@@ -12,7 +11,6 @@ import (
 
 // Each arm is scoped by its nfqws2 filter. Keep all other arms constant in a component trial.
 var armIDs = []string{"tcp", "discord", "player", "quic"}
-var armLabels = []string{"Видео YouTube · TCP", "Discord Gateway", "Скрипт плеера YouTube", "Видео YouTube · QUIC"}
 var armDomains = []string{"googlevideo.com", "gateway.discord.gg", "youtube.com,ytimg.com"}
 var tlsOptions = []string{"fakedsplit", "fakeddisorder", "multisplit", "multidisorder", "hostfakesplit", "fake"}
 var udpOptions = []string{"2", "1", "3"}
@@ -240,110 +238,4 @@ func armStamp(t time.Time) string {
 		return "—"
 	}
 	return t.UTC().Format("02.01 15:04")
-}
-func (m *zapret2) armTable() Table {
-	p := readArmPool(m.armFile())
-	now := time.Now()
-	t := Table{ID: "zapret-components", Title: "Пулы компонентов", Cols: []string{"Задача", "Настройка", "Состояние", "Успех / отказ / без замера", "Проверено (UTC)", "Следующая проверка (UTC)", "Результат"}}
-	for i, label := range armLabels {
-		t.Rows = append(t.Rows, []string{label, "", fmt.Sprintf("Подтверждено %d · цель 3", p.count(i, now)), "", "", "", ""})
-		for _, v := range armOptions(i) {
-			a, ok := p[armKey(i, v)]
-			if !ok {
-				continue
-			}
-			st := "Проверяется"
-			if a.valid(now) {
-				st = "Подтверждён"
-			} else if a.Streak > 0 {
-				st = "Ожидает подтверждения"
-			} else if a.Failed > 0 {
-				st = "Требуется перепроверка"
-			}
-			t.Rows = append(t.Rows, []string{label, v, st, fmt.Sprintf("%d / %d / %d", a.OK, a.Failed, a.Unknown), armStamp(a.Last), armStamp(a.Next), a.Detail})
-		}
-	}
-	return t
-}
-func (m *zapret2) startArm(file string, p armPool, c armChoice, active string) {
-	r := referenceRecipe
-	r[c.i] = c.v
-	candidate := r.profile()
-	baseline := referenceRecipe.profile()
-	if c.v == referenceRecipe[c.i] {
-		other := r
-		other[c.i] = armOptions(c.i)[1]
-		baseline = other.profile()
-	}
-	m.poolBusy = true
-	m.armAfter = time.Now().Add(time.Minute)
-	label := "Компонент · " + armLabels[c.i] + " · " + c.v
-	m.poolStatus = label
-	m.setProgress("reserve", label, 0, 0)
-	reverse := (p[armKey(c.i, c.v)].OK+p[armKey(c.i, c.v)].Failed+p[armKey(c.i, c.v)].Unknown)%2 == 1
-	video := cfg("zapret.reserveVideo", "jNQXAC9IVRw")
-	activeArgs := m.strat[m.index(active)].Args
-	workers.Go(func() {
-		res := isolatedJob(candidate.Args, []string{"ytspeed"}, video, false, baseline.Args, armIDs[c.i], reverse, activeArgs)
-		m.tk.Lock()
-		defer m.tk.Unlock()
-		m.setProgress("reserve", "", 0, 0)
-		m.poolBusy = false
-		m.poolNext = time.Time{}
-		m.armAfter = time.Now().Add(time.Minute)
-		if !cfgBool("zapret.reservePool", false) || m.running != active || file != m.armFile() {
-			return
-		}
-		p = readArmPool(file)
-		p.update(c.i, c.v, res, time.Now())
-		obs := searchObservation{Method: strategySteps(candidate.Args), Source: "component", At: time.Now().UTC(), Reason: label, Checks: map[string]string{}, Verdict: "unknown"}
-		if res.Measured {
-			obs.Verdict = "observed"
-			if res.Passed {
-				obs.Verdict = "pass"
-			}
-			obs.mark([]string{"yt_tcp", "dc_gateway", "yt_player", "yt_quic"}[c.i], res.Passed)
-			obs.classify()
-		}
-		if err := rememberSearch(m.mediaNetwork(), obs, ""); err != nil {
-			Log("WARN", "Компоненты: %v", err)
-		}
-		if err := saveJSON(file, p); err != nil {
-			m.poolStatus = "Ошибка сохранения пула компонентов"
-			return
-		}
-		m.poolStatus = label + " · " + res.Detail
-	})
-}
-
-func (m *zapret2) recheckArms(check siteCheck) {
-	file := m.armFile()
-	p := readArmPool(file)
-	now := time.Now()
-	changed := false
-	for target, ok := range check.results {
-		if ok {
-			continue
-		}
-		for i := range armIDs {
-			relevant := (target == "ytvideo" && (i == 0 || i == 3)) || (target == "ytspeed" && i == 2) || (strings.Contains(target, "discord") && i == 1)
-			if !relevant {
-				continue
-			}
-			for _, v := range armOptions(i) {
-				k := armKey(i, v)
-				a := p[k]
-				if a.valid(now) && a.Next.After(now) && now.Sub(a.Last) >= 30*time.Minute {
-					a.Next = now
-					p[k] = a
-					changed = true
-				}
-			}
-		}
-	}
-	if changed {
-		if err := saveJSON(file, p); err != nil {
-			Log("WARN", "zapret2: %v", err)
-		}
-	}
 }

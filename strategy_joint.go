@@ -60,9 +60,9 @@ func readJoint(name string) (jointMethods, bool) {
 	return methods, true
 }
 func jointAction() Action {
-	return Action{ID: "joint", Title: "Совместный поиск YouTube и Discord",
-		Confirm: "До шести испытаний в отдельной сети. Проверим сайты, CDN и плеер YouTube, Discord API, CDN, Gateway и STUN. По минуте на STUN плюс время проверки сайтов. С браузером добавится 90 секунд просмотра видео и трафик ролика на профиль. Рабочий маршрут сохранится.",
-		Args: []Field{{Key: "playback", Title: "Проверять просмотр YouTube в Chromium (нужен испытательный браузер)", Type: "bool", Value: "true"},
+	return Action{ID: "joint", Title: "Найти и проверить стратегию",
+		Confirm: "До шести испытаний в отдельной сети. Проверим сайты, CDN и плеер YouTube, Discord Gateway и выбранные сетевые этапы. С браузером добавится 90 секунд просмотра видео и трафик ролика на профиль. Рабочая стратегия сохранится.",
+		Args: []Field{{Key: "playback", Title: "Проверять просмотр YouTube в Chromium (нужен испытательный браузер)", Type: "bool", Value: "false"},
 			{Key: "advice", Title: "Привлекать настроенную локальную модель Ollama", Type: "bool", Value: "true"},
 			{Key: "force", Title: "Начать заново без пропуска недавних попыток", Type: "bool", Value: "false"}}}
 }
@@ -172,6 +172,10 @@ func (l *strategyLab) jointRun(ctx context.Context, z *zapret2, network string, 
 	tried := map[string]bool{}
 	var best *searchObservation
 	if !force {
+		if failure := h.recentCandidateFailure(now); failure != nil {
+			best = failure
+			tried[failure.Method] = true
+		}
 		for i := range h {
 			o := &h[i]
 			if o.Plan != plan || o.Source != "joint" || now.Sub(o.At) >= 30*time.Minute {
@@ -181,17 +185,17 @@ func (l *strategyLab) jointRun(ctx context.Context, z *zapret2, network string, 
 				z.tk.Lock()
 				cached := slices.ContainsFunc(z.strat, func(p zStrategy) bool { return strategySteps(p.Args) == o.Method && p.cachedScreen(network, plan, now) })
 				z.tk.Unlock()
-				if cached {
-					l.setSt(0, false, "Есть свежий результат", o.Method+" · доступен для ручной проверки")
+				if cached && !h.newFailure(*o) {
+					l.finishCandidate(z, network, plan, o.Method, true)
 					return
 				}
 				continue
 			}
-			if o.Verdict != "observed" || o.Focus == "control" || o.Focus == "" || o.Checks["sites"] == "fail" || o.Checks["stun"] != "ok" || o.Checks["control"] == "fail" || strings.Contains(o.Stats, "DNS") {
+			if o.Checks["h3_light"] == "fail" || o.Checks["h3_video"] == "fail" || o.Verdict != "observed" || o.Focus == "control" || o.Focus == "" || o.Checks["sites"] == "fail" || plan&screenSTUN != 0 && o.Checks["stun"] != "ok" || o.Checks["control"] == "fail" || strings.Contains(o.Stats, "DNS") {
 				continue
 			}
 			tried[o.Method] = true
-			if best == nil || betterSearch(*best, *o) {
+			if best == nil || o.At.After(best.At) && betterSearch(*best, *o) {
 				best = o
 			}
 		}
@@ -225,7 +229,7 @@ func (l *strategyLab) jointRun(ctx context.Context, z *zapret2, network string, 
 			l.setSt(1, false, "Поиск остановлен", "Отмена или изменение условий")
 			return
 		}
-		l.setSt(0, false, fmt.Sprintf("Совместный поиск · %d из 6", n), choice.reason)
+		l.setSt(0, false, fmt.Sprintf("Проверка нового кандидата · %d из 6", n), choice.reason)
 		result := probe(ctx, p, plan)
 		z.tk.Lock()
 		err := l.storeScreen(ctx, z, p, network, plan, result)
@@ -244,18 +248,18 @@ func (l *strategyLab) jointRun(ctx context.Context, z *zapret2, network string, 
 		}
 		h = readSearchHistory(network, time.Now())
 		if observation.Verdict == "pass" {
-			l.setSt(0, false, "Профиль готов к ручной проверке", p.Name+" · подтвердите голос и стрим отдельно. Маршрут сохранён.")
+			l.finishCandidate(z, network, plan, observation.Method, false)
 			return
 		}
-		if observation.Verdict == "unknown" || observation.Focus == "" || observation.Checks["control"] == "fail" || observation.Checks["stun"] == "fail" || observation.Checks["sites"] == "fail" || result.Screen == nil || result.Screen.Plan != plan&screenNetwork || result.Screen.Windows != plan.windows() || result.Screen.Issue != "" {
-			l.setSt(1, false, "Нужна диагностика", "Проверьте испытательную сеть, браузер и контрольные цели. "+result.Detail+" "+result.BrowserDetail)
+		if observation.Verdict == "unknown" || observation.Focus == "" || observation.Checks["control"] == "fail" || observation.Checks["stun"] == "fail" || observation.Checks["h3_light"] == "fail" || observation.Checks["h3_video"] == "fail" || observation.Checks["sites"] == "fail" || result.Screen == nil || result.Screen.Plan != plan&screenNetwork || result.Screen.Windows != plan.windows() || result.Screen.Issue != "" {
+			l.setSt(1, false, "Нужна диагностика", "Непройденные этапы · "+observation.failures()+" · "+result.Detail+" "+result.BrowserDetail)
 			return
 		}
 		if strings.Contains(observation.Stats, "DNS") {
 			l.setSt(1, false, "Проверьте DNS испытательной сети", "Ошибка определения адреса. Повторите поиск после восстановления DNS.")
 			return
 		}
-		if best == nil || betterSearch(*best, observation) {
+		if best == nil || best.Source != "joint" || betterSearch(*best, observation) {
 			best = &observation
 		}
 	}

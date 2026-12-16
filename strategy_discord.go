@@ -108,10 +108,10 @@ func screenSummary(profiles []zStrategy, network string, now time.Time) string {
 	}
 	var notes []string
 	if checked > 0 {
-		notes = append(notes, fmt.Sprintf("Сайты, Gateway и STUN прошли %d из %d профилей. Голос и стрим проверяются отдельно.", ready, checked))
+		notes = append(notes, fmt.Sprintf("Сайты, Gateway и STUN прошли %d из %d профилей.", ready, checked))
 	}
 	if loads >= 2 && empty == loads {
-		notes = append(notes, fmt.Sprintf("У всех %d профилей с обеими нагрузками HTTP/3 по 0/6. Проверьте доступность speed.cloudflare.com по UDP 443 или запустите «Поиск для Discord». Это отдельный тест Cloudflare.", loads))
+		notes = append(notes, fmt.Sprintf("У всех %d профилей с обеими нагрузками HTTP/3 по 0/6. Проверьте доступность speed.cloudflare.com по UDP 443. Это отдельный тест Cloudflare.", loads))
 	}
 	return strings.Join(notes, " ")
 }

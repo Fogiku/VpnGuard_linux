@@ -216,9 +216,15 @@ def install_zapret(source, destination=Path("/opt/zapret2")):
         return
     if destination.exists() or destination.is_symlink():
         raise ValueError("В /opt/zapret2 обнаружена неполная установка")
-    if not source:
-        raise ValueError("Нужен проверенный архив с nfq2/nfqws2 и каталогом lua")
+    official = not source
     with tempfile.TemporaryDirectory(prefix=".vpnguard-zapret-", dir=destination.parent) as temp:
+        if official:
+            version = "v1.0.9"
+            arch = {"x86_64": "linux-x86_64", "aarch64": "linux-arm64"}[platform.machine()]
+            source = Path(temp) / "zapret2.tgz"
+            url = f"https://github.com/bol-van/zapret2/releases/download/{version}/zapret2-{version}.tar.gz"
+            with OPEN.open(url, timeout=90) as stream:
+                verified_copy(stream, source, "00144e38f19ad1a82e5671310fcf854f0a27a7af3a17e2038b027336eb8caac6", 20 << 20)
         stage = Path(temp) / "zapret2"
         stage.mkdir(mode=0o755)
         count = size = 0
@@ -231,7 +237,15 @@ def install_zapret(source, destination=Path("/opt/zapret2")):
                     raise ValueError("Архив zapret2 превышает предел распаковки")
                 if path.is_absolute() or ".." in path.parts or not path.parts:
                     raise ValueError("Недопустимый путь в архиве zapret2")
-                if path.parts[0] not in {"nfq2", "lua"}:
+                if official:
+                    if path.parts[0] != f"zapret2-{version}" or len(path.parts) < 2:
+                        continue
+                    path = PurePosixPath(*path.parts[1:])
+                    if path.as_posix() in (f"binaries/{arch}/nfqws2", f"binaries/{arch}/mdig"):
+                        path = PurePosixPath("nfq2/nfqws2" if path.name == "nfqws2" else "mdig/mdig")
+                    elif path.parts[0] not in ("lua", "common", "blockcheck2.d", "blockcheck2.sh"):
+                        continue
+                elif path.parts[0] not in {"nfq2", "lua"}:
                     raise ValueError("В корне архива должны находиться nfq2 и lua")
                 target = stage.joinpath(*path.parts)
                 if member.isdir():
@@ -242,10 +256,13 @@ def install_zapret(source, destination=Path("/opt/zapret2")):
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
                 with archive.extractfile(member) as stream:
                     verified_copy(stream, target, None, BINARY_LIMIT)
-                target.chmod(0o755 if path.as_posix() == "nfq2/nfqws2" else 0o644)
+                target.chmod(0o755 if path.as_posix() in ("nfq2/nfqws2","mdig/mdig","blockcheck2.sh") else 0o644)
         if not all((stage / name).is_file() for name in required):
             raise ValueError("В архиве отсутствуют nfqws2 или обязательные Lua-файлы")
         require_native_elf(stage / required[0])
+        for directory in [stage, *stage.rglob("*")]:
+            if directory.is_dir():
+                directory.chmod(0o755)
         stage.rename(destination)
 
 
@@ -290,7 +307,7 @@ def install_module(module, artifact, args, token):
         return "Пакет установлен. Включите модуль и войдите в аккаунт из панели."
     if module == "zapret2":
         install_zapret(artifact)
-        return "nfqws2 установлен. Включите модуль и выберите стратегию в панели."
+        return "nfqws2 установлен. При включённой автоматизации шлюз подготовит испытательную сеть и браузер."
     if module == "olcrtc":
         if not Path("/usr/local/bin/olcrtc").is_file():
             command("sh", str(DEPLOY / "install-olcrtc.sh"), timeout=240)

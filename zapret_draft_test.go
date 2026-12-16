@@ -123,12 +123,16 @@ func TestSavedDraftTrialOutcomes(t *testing.T) {
 	}
 	Sim = false
 	defer func() { Sim = true; S = sim }()
+	pass := jointFixture(searchPlan())
+	success, _ := json.Marshal(pass)
+	pass.Screen.Hello = false
+	failure, _ := json.Marshal(pass)
 	for _, tc := range []struct {
 		output  string
 		code    int
 		outcome string
 	}{
-		{"http 7", 0, "passed"}, {"http 0", 0, "failed"}, {"unavailable", 1, "failed"},
+		{string(success), 0, "passed"}, {string(failure), 0, "failed"}, {"http 7", 0, "failed"}, {"unavailable", 1, "failed"},
 	} {
 		S = draftTrialSys{sim, tc.output, tc.code}
 		trial, err := testSavedDraft(draft.SHA256)

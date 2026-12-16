@@ -22,7 +22,7 @@ func (r *rateRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestScreenPlanOptions(t *testing.T) {
 	setup(t)
 	lab := mod("strategies").(*strategyLab)
-	if currentScreenPlan() != (screenAll&^screenWeb) || scheduledNetwork() != 0 {
+	if currentScreenPlan() != (screenSites|screenGateway|screenWeb) || scheduledNetwork() != 0 {
 		t.Fatal("unexpected defaults")
 	}
 	set := func(key, value string) {
@@ -31,15 +31,15 @@ func TestScreenPlanOptions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, key := range []string{"strategies.video", "strategies.light", "strategies.gateway", "strategies.stun"} {
+	for _, key := range []string{"strategies.discordWeb", "strategies.video", "strategies.light", "strategies.gateway", "strategies.stun"} {
 		set(key, "false")
 	}
 	if currentScreenPlan() != screenSites || lab.Set("strategies.sites", "false") == nil || lab.Set(screenAutoKey, "true") == nil {
 		t.Fatal("empty plan allowed")
 	}
 	set("strategies.gateway", "true")
-	set(screenAutoKey, "true")
-	if scheduledNetwork() != screenGateway || lab.Set("strategies.gateway", "false") == nil || lab.Set("strategies.stun", "maybe") == nil {
+	gatewayConfig.values[screenAutoKey] = "true"
+	if scheduledNetwork() != screenGateway|screenWeb || lab.Set("strategies.stun", "maybe") == nil {
 		t.Fatal("invalid background plan")
 	}
 	set("strategies.sites", "false")
@@ -83,7 +83,7 @@ func TestScreenQueueAndCancellation(t *testing.T) {
 	defer cancel()
 	l.cancel = cancel
 	started := make(chan bool, 1)
-	go func() { started <- l.awaitSlot(ctx, z, network, (screenAll &^ screenWeb)) }()
+	go func() { started <- l.awaitSlot(ctx, z, network, currentScreenPlan()) }()
 	deadline := time.Now().Add(4 * time.Second)
 	for !strings.Contains(l.Status().Why, "резерва") && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -109,7 +109,7 @@ func TestScreenQueueAndCancellation(t *testing.T) {
 	zapretTrialMu.Unlock()
 	cancel()
 	z.screenWaiting = true
-	if l.awaitSlot(ctx, z, network, (screenAll&^screenWeb)) || !z.poolBusy || z.screenWaiting || l.cancel != nil {
+	if l.awaitSlot(ctx, z, network, currentScreenPlan()) || !z.poolBusy || z.screenWaiting || l.cancel != nil {
 		t.Fatal("cancel released another worker")
 	}
 }
@@ -163,8 +163,8 @@ func (s *networkCompareSys) Run(d time.Duration, input, command string, args ...
 	result := isolatedResult{Measured: true, Passed: best, Rows: [][]string{{"a"}, {"b"}}, Outcomes: []bool{true, best}}
 	if job.NetworkPlan != "" {
 		s.tested++
-		if job.NetworkPlan == "1" {
-			result.Screen = &strategySample{Plan: screenGateway, Hello: !s.fail}
+		if job.NetworkPlan == "33" {
+			result.Screen = &strategySample{Plan: screenGateway | screenWeb, API: true, CDN: true, Hello: !s.fail}
 		}
 	} else if best {
 		s.confirmed++
@@ -191,7 +191,7 @@ func TestScheduledNetworkGatesCandidate(t *testing.T) {
 	}
 	spy.fail = false
 	run()
-	if z.running != z.strat[2].Name || spy.tested != 6 || spy.confirmed != 1 {
+	if z.running != z.strat[2].Name || spy.tested != 7 || spy.confirmed != 0 {
 		t.Fatal(z.running, spy.tested, spy.confirmed, z.compareStatus)
 	}
 }
