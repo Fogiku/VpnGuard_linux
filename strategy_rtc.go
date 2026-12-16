@@ -78,12 +78,16 @@ func rtcActions() []Action {
 
 var botFormat = regexp.MustCompile(`^[a-zA-Z0-9._-]{24,256}$`)
 
+func botPresent() bool {
+	st, e := os.Lstat(filepath.Join(DataDir, rtcSecret))
+	return e == nil && st.Mode().IsRegular() && st.Mode().Perm()&0077 == 0 && st.Size() >= 24 && st.Size() <= 256
+}
+
 func readBot() string {
-	path := filepath.Join(DataDir, rtcSecret)
-	st, e := os.Lstat(path)
-	if e != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 256 {
+	if !botPresent() {
 		return ""
 	}
+	path := filepath.Join(DataDir, rtcSecret)
 	b, e := os.ReadFile(path)
 	if e != nil || !botFormat.Match(b) {
 		return ""
@@ -163,6 +167,11 @@ type rtcTransport struct {
 	Family, Port       int
 }
 type rtcReport struct {
+	Decision, Parent, Trial                                                                                                                string `json:",omitempty"`
+	Epoch, WebRuns, Streak                                                                                                                 int
+	Early                                                                                                                                  bool
+	Cause, ObservedCode                                                                                                                    string
+	LuaCalls                                                                                                                               int
 	At                                                                                                                                     time.Time
 	ID, Strategy, Name, Scope, Kind, Tools                                                                                                 string
 	Status, Code, Failed, Host, IP, Mode, DAVE, Plugin, Queue, Profile, Audio, Stream, TLSFailure                                          string
@@ -174,7 +183,7 @@ type rtcReport struct {
 var rtcSteps = strings.Fields("bot_api gateway_dns gateway_tcp gateway_tls gateway_ws authorization gateway_ready permissions voice_state voice_server voice_dns voice_tcp voice_tls voice_ws voice_identify voice_ready udp_discovery select_protocol session_description dave rtc_connected stability disconnect cleanup")
 
 func (r rtcReport) complete(duration int, baseline bool) bool {
-	if r.Status != testPass || r.Code != "" || len(r.Steps) != len(rtcSteps) || r.Protocol != 8 || r.Plugin != "1" || r.StableMS < duration*1000 || r.VoiceACK < 1 || r.GatewayACK < 1 || r.Reconnects != 0 || r.Host == "" || r.IP == "" || r.Port < 1 || r.Port > 65535 || r.Received < 2 || r.Received != r.Sent || r.Bytes != 74 || r.DAVE != "v1 · SOLO_PENDING" || (r.Mode != "aead_aes256_gcm_rtpsize" && r.Mode != "aead_xchacha20_poly1305_rtpsize") || (!baseline && r.Queue != "VERIFIED") {
+	if r.Status != testPass || r.Code != "" || len(r.Steps) != len(rtcSteps) || r.Protocol != 8 || r.Plugin != "1" || r.StableMS < duration*1000 || r.VoiceACK < 1 || r.GatewayACK < 1 || r.Reconnects != 0 || r.Host == "" || r.IP == "" || r.Port < 1 || r.Port > 65535 || r.Received < 2 || r.Received != r.Sent || r.Bytes != 74 || r.DAVE != "v1 · SOLO_PENDING" || (r.Mode != "aead_aes256_gcm_rtpsize" && r.Mode != "aead_xchacha20_poly1305_rtpsize") || (!baseline && (r.Queue != "VERIFIED" || r.Packets < r.Sent)) {
 		return false
 	}
 	for i, s := range r.Steps {
@@ -185,6 +194,14 @@ func (r rtcReport) complete(duration int, baseline bool) bool {
 	return true
 }
 func (r rtcReport) verdict() string {
+	if r.Code == "UDP_DISCOVERY_TIMEOUT" || r.Code == "UDP_ICMP_ERROR" || r.Cause == "UDP_RECHECK_TIMEOUT" {
+		if r.Sent <= 0 || r.Sent <= r.Received || (r.Kind != "baseline" && r.Queue != "VERIFIED") {
+			return testUnclear
+		}
+	}
+	if r.Queue == "NFQUEUE_NOT_MATCHED" || (r.Sent > 0 && r.Queue == "VERIFIED" && r.Packets < r.Sent) {
+		return testUnclear
+	}
 	if r.Status == testPass && r.Code == "" {
 		return testPass
 	}
@@ -268,15 +285,12 @@ func (c rtcSettings) qualify(ctx context.Context, p zStrategy, q *qualification,
 	if !c.Enabled || q.result != testPass || plugin.validate() != nil {
 		return
 	}
-	for i := 0; i < c.Count; i++ {
+	for i := len(q.rtc); i < c.Count; i++ {
 		if ctx.Err() != nil {
 			q.result = testUnclear
 			return
 		}
-		r := plugin.run(ctx, p, false)
-		r.ID = rand.Text()
-		r.At = time.Now().UTC()
-		r.Scope = c.scope()
+		r := c.session(ctx, p, plugin)
 		q.rtc = append(q.rtc, r)
 		if r.verdict() != testPass {
 			break
@@ -291,13 +305,13 @@ func (c rtcSettings) admit(p zStrategy, q *qualification) {
 	seen := map[string]bool{}
 	for _, r := range q.rtc {
 		if r.verdict() != testPass {
-			q.detail += " · RTC " + r.Code
+			q.detail += " · RTC " + r.diagnosis()
 			if c.mandatory() {
 				q.result = r.verdict()
 			}
 			return
 		}
-		if r.complete(c.Stability, false) && r.Scope == c.scope() && r.ID != "" && (!strings.Contains(p.Args, "--payload=discord_ip_discovery") || r.Profile == "discord_ip_discovery · fake") {
+		if r.validFor(c, p) && r.ID != "" {
 			seen[r.ID] = true
 		}
 	}

@@ -759,7 +759,7 @@ function pStrategies() {
     <p role="status"><b>${esc(lab.status.state)}</b> · ${esc(lab.status.why)}</p>
     <p class="sub">Для Discord Web достаточно публичных API, CDN и Gateway. Голосовое подключение проверяется отдельным плагином.</p>
     <h4>Discord RTC · экспериментальный</h4>
-    <p class="sub">После настройки бот сам подключается к пустому голосовому каналу. Результаты доступны на вкладке «Discord RTC». Звук и демонстрация экрана не проверяются.</p>
+    <p class="sub">После настройки бот сам подключается к пустому голосовому каналу. Если поиск исправляет отказ обязательного RTC, бот проверяет подключение до запуска Chromium. Причина выбора и результат видны на вкладке «Discord RTC». Звук и стрим не проверяются.</p>
     ${moduleActionsHtml(lab,a=>a.id.startsWith('rtc-'))}
     <h4>Автоматизация и расписание</h4><div class="form">${(lab.fields || []).slice(6).map((f,i)=>fieldHtml(f,'lab-'+(i+6))).join('')}</div><h4>Этапы дополнительных проверок</h4>
     <fieldset style="border:0;padding:0;margin:0" ${lab.actions?.some(a=>a.id==='cancel')?'disabled':''}><div class="form">${(lab.fields || []).slice(0,6).map((f,i)=>fieldHtml(f,'lab-'+i)).join('')}</div></fieldset>

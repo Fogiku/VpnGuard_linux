@@ -1,0 +1,110 @@
+package main
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"time"
+)
+
+// A recommendation is bound to the exact failed run and may break only
+// a remaining tie. The scheduler rechecks eligibility after the request.
+type rtcAdvice struct{ run, name, model string }
+
+func rtcAdvisor() string {
+	model := aiModel()
+	lower := strings.ToLower(model)
+	if !cfgBool("strategies.rtcAdvice", true) || strings.HasSuffix(lower, ":cloud") || strings.HasSuffix(lower, "-cloud") {
+		return ""
+	}
+	return model
+}
+
+func (m *zapret2) rtcShortlist(b *strategyLedger, c rtcSettings, now time.Time, slots []int) []rtcOption {
+	list := b.rtcOptions(c, now)
+	if len(list) == 0 {
+		return nil
+	}
+	protected := map[string]bool{}
+	for _, i := range slots {
+		protected[diversityKey(m.strat[i].Args)] = true
+	}
+	if i := m.index(m.running); i >= 0 {
+		protected[diversityKey(m.strat[i].Args)] = true
+	}
+	return slices.DeleteFunc(list, func(o rtcOption) bool {
+		return protected[diversityKey(o.profile.Args)] || !eligiblePoolArgs(o.profile.Args)
+	})
+}
+
+func (a rtcAdvice) pick(list []rtcOption) rtcOption {
+	first := list[0]
+	if len(list) > 1 && a.run == first.run && a.model != "" && a.model == rtcAdvisor() {
+		for _, opt := range list {
+			if opt.rank == first.rank && opt.profile.Name == a.name {
+				opt.reason += " · при равной оценке выбрала Ollama"
+				return opt
+			}
+		}
+	}
+	return first
+}
+
+func (m *zapret2) requestRTCAdvice(b *strategyLedger, c rtcSettings, at time.Time) {
+	model := rtcAdvisor()
+	if Sim || model == "" || !c.Enabled || !automationEnabled() || !cfgBool("strategies.search", true) || !cfgBool("strategies.refill", true) {
+		return
+	}
+	slots := m.poolSlots(m.index(m.running), at)
+	if len(slots) >= reserveTarget() {
+		return
+	}
+	options := m.rtcShortlist(b, c, at, slots)
+	if len(options) < 2 || options[0].rank != options[1].rank || !draftRequest.TryLock() {
+		return
+	}
+	advice := rtcAdvice{run: options[0].run, model: model}
+	var names []string
+	changes := map[string]string{}
+	for _, opt := range options {
+		if opt.rank == options[0].rank {
+			names = append(names, opt.profile.Name)
+			changes[opt.profile.Name] = opt.description
+		}
+	}
+	// The in-memory list contains only canonical method names, bounded
+	// counters and typed phase labels. No server, URL or bot data.
+	var history []searchObservation
+	for _, s := range b.rtcHistory(c, at) {
+		status := "fail"
+		if s.report.Status == testPass {
+			status = "ok"
+		}
+		history = append(history, searchObservation{
+			Method: strategySteps(b.Rows[s.report.Strategy].Args), Source: "reserve", At: s.report.At,
+			Checks: map[string]string{"dc_rtc": status}, Verdict: "observed",
+			RTC: s.report.evidence(s.variant, s.report.WebRuns, s.report.Streak),
+		})
+		if len(history) >= 5 {
+			break
+		}
+	}
+	ctx, cancel := context.WithTimeout(workers.Context(), 15*time.Second)
+	m.controller.cancelAdvice = cancel
+	if !workers.Go(func() {
+		defer draftRequest.Unlock()
+		defer cancel()
+		name, err := adviseShortlist(ctx, model, names, nil, history, changes)
+		m.tk.Lock()
+		defer m.tk.Unlock()
+		m.controller.cancelAdvice = nil
+		if err == nil && ctx.Err() == nil && m.controller.book == b && rtcConfig() == c && rtcAdvisor() == model {
+			advice.name = name
+			m.controller.advice = advice
+		}
+	}) {
+		cancel()
+		m.controller.cancelAdvice = nil
+		draftRequest.Unlock()
+	}
+}

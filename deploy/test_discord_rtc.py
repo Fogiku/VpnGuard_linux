@@ -200,3 +200,41 @@ class RTC(unittest.TestCase):
                 self.assertIn(('key',26), seen)
                 self.assertIn('left', seen)
                 self.assertEqual(seen.count(74), 2)
+
+    def test_separate_heartbeat_mapping_and_recheck(self):
+        voice = Socket(Mock(), True, self.probe.report)
+        voice.period = 30
+        voice.heartbeat()
+        with self.assertRaisesRegex(Failure, 'RTC_UNSTABLE'):
+            voice.heartbeat()
+        self.assertEqual(self.probe.report['Cause'], 'VOICE_HEARTBEAT')
+        self.probe.mapping = ('127.0.0.1', 10101)
+        with patch.object(Probe, 'discover', return_value=('127.0.0.1', 10102)):
+            with self.assertRaisesRegex(Failure, 'RTC_UNSTABLE'):
+                self.probe.check_mapping()
+        self.assertEqual(self.probe.report['Cause'], 'UDP_MAPPING_CHANGED')
+        with patch.object(Probe, 'discover', side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                self.probe.check_mapping()
+        self.assertEqual(self.probe.report['Cause'], 'UDP_RECHECK_TIMEOUT')
+
+    def test_queue_and_lua_diagnostics(self):
+        from reserve_pool_probe import rtc_coverage
+        args = ['--payload=discord_ip_discovery']
+        for final, packets, calls, expected in (
+                ((0,0,9),0,0,'NFQUEUE_NOT_MATCHED'),
+                ((0,0,8),2,2,'NFQUEUE_NOT_MATCHED'),
+                ((0,0,9),2,0,'PROFILE_NOT_MATCHED'),
+                ((1,0,9),2,1,'TEST_ENVIRONMENT_ERROR'),
+                ((0,0,9),2,1,'UDP_DISCOVERY_TIMEOUT')):
+            report = dict(Status='FAIL', Code='UDP_DISCOVERY_TIMEOUT', Sent=2)
+            rtc_coverage(report,args,(0,0,7),final,None,packets,calls)
+            self.assertEqual(report['Code'],expected)
+            if expected != 'UDP_DISCOVERY_TIMEOUT':
+                self.assertEqual(report['ObservedCode'],'UDP_DISCOVERY_TIMEOUT')
+                self.assertEqual(report['Status'],'ERROR')
+        report = dict(Status='PASS', Sent=2)
+        rtc_coverage(report,[],(0,0,0xffffffff),(0,0,1),None,2,0)
+        self.assertEqual(report['Queue'],'VERIFIED')
+        self.assertEqual(report['Profile'],'NO_UDP_PROFILE')
+        self.assertEqual(report['Status'],'PASS')

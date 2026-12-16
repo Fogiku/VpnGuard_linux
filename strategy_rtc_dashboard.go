@@ -12,7 +12,7 @@ func (m *zapret2) rtcTables(now time.Time) []Table {
 	state, auth, scope := "DISABLED", "NOT_TESTED", "RTC NOT_TESTED"
 	if c.Enabled {
 		state = "Включён"
-		if c.validate() != nil || readBot() == "" {
+		if c.validate() != nil || !botPresent() {
 			state = "Ошибка настройки"
 		}
 		scope = "Дополнительная проверка"
@@ -32,7 +32,9 @@ func (m *zapret2) rtcTables(now time.Time) []Table {
 		Note: "Для проверки нужен один официальный бот в пустом голосовом канале. SOLO_PENDING означает подготовку DAVE без второго участника. Изменение адреса сервера или тайм-аут сами по себе не доказывают фильтрацию."}
 	history := Table{ID: "rtc-history", Title: "История Discord RTC", Cols: []string{"UTC", "Стратегия", "Тип", "Результат", "Этап отказа", "Voice Gateway", "UDP", "IP", "Отправлено / ответов", "NFQUEUE · профиль", "DAVE", "Стабильность / всего, мс", "Сравнение с базовым замером"}, Empty: "Нет сеансов в этой сети"}
 	details := Table{ID: "rtc-details", Title: "Этапы последних сеансов", Cols: []string{"Запуск", "Стратегия", "Этап", "Результат", "мс", "Сведения"}, Empty: "Нет измерений RTC"}
+	decisions := Table{ID: "rtc-decisions", Title: "Почему выбран кандидат", Cols: []string{"Время", "Исходный профиль", "Кандидат", "Причина и изменение", "Первый этап", "Веб-проверок", "Итог испытания"}, Empty: "Пока нет направленных испытаний", Note: "Одна строка на испытание. Успех отдельной сессии ещё не даёт допуска."}
 	if b := m.controller.book; b != nil {
+		skipped := 0
 		ok, bad := 0, 0
 		var last time.Time
 		for _, row := range b.Rows {
@@ -46,6 +48,16 @@ func (m *zapret2) rtcTables(now time.Time) []Table {
 		for i := len(b.RTC) - 1; i >= 0; i-- {
 			r := b.RTC[i]
 			if r.Scope == c.scope() && c.Enabled {
+				if r.Early && r.WebRuns == 0 && r.Status != testPass {
+					skipped += 2
+				}
+				if r.Trial != "" && r.Decision != "" && len(decisions.Rows) < 30 {
+					start := "Веб"
+					if r.Early {
+						start = "RTC"
+					}
+					decisions.Rows = append(decisions.Rows, []string{strategyTime(r.At), r.Parent, r.Name, r.Decision, start, strconv.Itoa(r.WebRuns), r.Trial})
+				}
 				if last.IsZero() && r.Status == testPass {
 					last = r.At
 				}
@@ -69,7 +81,7 @@ func (m *zapret2) rtcTables(now time.Time) []Table {
 					comparison += " · цели различаются или неизвестны"
 				}
 			}
-			history.Rows = append(history.Rows, []string{strategyTime(r.At), r.Name, r.Kind, r.Status + " " + r.Code, r.Failed, r.Host, fmt.Sprintf("%s · %d", r.IP, r.Port), strconv.Itoa(r.Family), fmt.Sprintf("%d / %d", r.Sent, r.Received), r.Queue + " · " + r.Profile, r.DAVE, fmt.Sprintf("%d / %d", r.StableMS, r.TotalMS), comparison})
+			history.Rows = append(history.Rows, []string{strategyTime(r.At), r.Name, r.Kind, r.Status + " " + r.diagnosis(), r.Failed, r.Host, fmt.Sprintf("%s · %d", r.IP, r.Port), strconv.Itoa(r.Family), fmt.Sprintf("%d / %d", r.Sent, r.Received), r.Queue + " · " + r.Profile + fmt.Sprintf(" · Lua ×%d", r.LuaCalls), r.DAVE, fmt.Sprintf("%d / %d", r.StableMS, r.TotalMS), comparison})
 			if len(b.RTC)-i > 5 {
 				continue
 			}
@@ -99,7 +111,8 @@ func (m *zapret2) rtcTables(now time.Time) []Table {
 				details.Rows = append(details.Rows, []string{r.ID[:min(8, len(r.ID))], r.Name, s.Name, s.Status, strconv.Itoa(s.MS), note})
 			}
 		}
+		summary.Rows = append(summary.Rows, []string{"Пропущено запусков Chromium после раннего отказа RTC в этой истории", strconv.Itoa(skipped)})
 		summary.Rows = append(summary.Rows, []string{"Авторизация", auth}, []string{"Подтверждено RTC / с отказом", fmt.Sprintf("%d / %d", ok, bad)}, []string{"Последний успех", strategyTime(last)}, []string{"Следующий базовый замер", strategyTime(b.RTCNext)}, []string{"Базовый замер", b.RTCBase.Status + " " + b.RTCBase.Code})
 	}
-	return []Table{summary, history, details}
+	return []Table{summary, decisions, history, details}
 }

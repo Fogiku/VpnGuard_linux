@@ -318,12 +318,18 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 // The model may prioritize a listed family for a later trial, but cannot
 // supply arguments or change eligibility, proof, cooldown or the live route.
 func adviseReserve(ctx context.Context, model string, names []string, experience []learnedProfile, observations []searchObservation) (string, error) {
-	context, _ := json.Marshal(map[string]any{"families": names, "experience": experience, "recent_trials": observations})
-	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 4096, "num_predict": 96, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": "Выбери вариант только из families. Сопоставь recent_trials по этапам YouTube (yt_) и Discord (dc_). Порядок методов в совместном профиле — видео, плеер, Discord. Береги рабочие этапы. Пропущенные этапы неизвестны. Статусы unknown и shared не доказывают отказ профиля. STUN и H3 не подтверждают голос или стрим. Укажи измерение, цель и ожидаемое изменение. Верни JSON с family (точная строка из списка) и кратким reason."}, {"role": "user", "content": string(context)}}})
+	return adviseShortlist(ctx, model, names, experience, observations, nil)
+}
+func adviseShortlist(ctx context.Context, model string, names []string, experience []learnedProfile, observations []searchObservation, changes map[string]string) (string, error) {
+	payload := shortlistPayload(model, names, experience, observations, changes)
 	id := beginAI(model, "zapret2", "Приоритет очереди")
 	updateAI(id, func(e *aiEntry) { e.Request = payload; e.State = "Оценка очереди" })
 	client := http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := postAIContext(ctx, &client, "http://127.0.0.1:11434/api/chat", payload)
+	return requestShortlist(ctx, &client, id, names, payload)
+}
+
+func requestShortlist(ctx context.Context, client *http.Client, id uint64, names []string, payload []byte) (string, error) {
+	resp, err := postAIContext(ctx, client, "http://127.0.0.1:11434/api/chat", payload)
 	if err != nil {
 		message := "Нет соединения с Ollama"
 		if os.IsTimeout(err) {
@@ -346,4 +352,14 @@ func adviseReserve(ctx context.Context, model string, names []string, experience
 	updateAI(id, func(e *aiEntry) { e.Response = string(raw) })
 	finishAIEvent(id, "Предложен приоритет: "+answer.Family)
 	return answer.Family, nil
+}
+
+func shortlistPayload(model string, names []string, experience []learnedProfile, observations []searchObservation, changes map[string]string) []byte {
+	request := map[string]any{"families": names, "experience": experience, "recent_trials": observations}
+	if len(changes) > 0 {
+		request["rtc_changes"] = changes
+	}
+	context, _ := json.Marshal(request)
+	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 4096, "num_predict": 96, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": "Выбери вариант только из families. Сопоставь recent_trials по этапам YouTube (yt_) и Discord (dc_). Порядок методов в совместном профиле — видео, плеер, Discord. Если передан rtc_changes, выбери только один из этих вариантов. Учитывай код и этап RTC, счётчики очереди и вызовов Lua. WebRuns=0 означает пропуск веб-проверок. Береги рабочие этапы. Пропущенные этапы неизвестны. Статусы unknown и shared не доказывают отказ профиля. STUN и H3 не подтверждают голос или стрим. Укажи измерение, цель и ожидаемое изменение. Верни JSON с family (точная строка из списка) и кратким reason."}, {"role": "user", "content": string(context)}}})
+	return payload
 }

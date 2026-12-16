@@ -29,6 +29,10 @@ func retryPeriod() time.Duration {
 }
 func automationEnabled() bool { return strategyEnabled() && cfgBool("zapret.reservePool", true) }
 func diversityKey(args string) string {
+	if v, ok := parseRTC(args); ok {
+		// More repetitions of the same mechanism don't provide a distinct fallback.
+		return fmt.Sprintf("%s/udp=%t/tls=%d", diversityKey(v.base), v.udp != 0, v.tls)
+	}
 	var methods []string
 	if j, ok := readJoint(strategySteps(args)); ok {
 		methods = append(methods, j[:]...)
@@ -220,6 +224,7 @@ func (b *strategyLedger) baseline(s *strategySample, now time.Time) bool {
 	}
 	b.note(now, "Сеть", b.Signature, sig, "Два последовательных изменения доступности. Причина не установлена")
 	b.Epoch++
+	b.RTCNext = time.Time{}
 	b.Signature, b.Pending = sig, ""
 	b.NextDiscovery = time.Time{}
 	for _, r := range b.Rows {

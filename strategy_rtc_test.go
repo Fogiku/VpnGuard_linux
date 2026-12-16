@@ -84,19 +84,21 @@ func TestRTCAdmissionAndSearch(t *testing.T) {
 	if !r.RTCVerified || r.Result != testPass || len(z.poolSlots(0, now)) != 1 {
 		t.Fatal("no proof", r.Result)
 	}
-	failure := rtcReport{Status: testFail, Code: "UDP_DISCOVERY_TIMEOUT", ID: "failed", Scope: c.scope(), Host: a.Host, Port: a.Port}
+	failure := rtcTimeout()
+	failure.ID, failure.Scope, failure.Host, failure.Port = "failed", c.scope(), a.Host, a.Port
 	run(failure)
 	if r.Status != retryState || len(z.poolSlots(0, now)) != 0 || r.Next.Sub(now) != retryPeriod() || z.running != "fake" {
 		t.Fatal("bad reserve withdrawal", r.Status)
 	}
 	count := 0
-	b.rtcChoices(c, func(profile zStrategy, why string) {
+	for _, option := range b.rtcOptions(c, now) {
+		profile := option.profile
 		v, ok := parseRTC(profile.Args)
 		if !ok || v.udp == 0 || v.tls != 0 || v.base != p.Args || !eligiblePoolArgs(profile.Args) || eligiblePoolArgs(profile.Args+" --unknown") {
 			t.Fatal("unbounded RTC recipe", profile)
 		}
 		count++
-	}, now)
+	}
 	if count != 2 {
 		t.Fatal(count)
 	}

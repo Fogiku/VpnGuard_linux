@@ -108,6 +108,7 @@ class Socket:
 
     def heartbeat(self):
         if self.pending is not None:
+            self.report['Cause'] = 'VOICE_HEARTBEAT' if self.voice else 'GATEWAY_HEARTBEAT'
             raise Failure('RTC_UNSTABLE' if self.voice else 'GATEWAY_TIMEOUT')
         self.pending = time.monotonic_ns() // 1000000
         if self.voice:
@@ -382,6 +383,16 @@ class Probe:
             raise Failure('DAVE_NEGOTIATION_FAILURE')
         require(op not in (2, 4, 9), 'RTC_DISCONNECTED')
 
+    def check_mapping(self):
+        try:
+            mapping = self.discover()
+        except TimeoutError:
+            self.report['Cause'] = 'UDP_RECHECK_TIMEOUT'
+            raise
+        if mapping != self.mapping:
+            self.report['Cause'] = 'UDP_MAPPING_CHANGED'
+            raise Failure('RTC_UNSTABLE')
+
     def stable(self):
         self.enter('stability')
         finish = self.then + self.cfg['Duration']
@@ -391,10 +402,10 @@ class Probe:
             while time.monotonic() < finish:
                 self.monitor()
                 if refresh < finish - 5 and time.monotonic() >= refresh:
-                    require(self.discover() == self.mapping, 'RTC_UNSTABLE')
+                    self.check_mapping()
                     refresh += 20
             # Verify the same UDP mapping at the end of the observation window.
-            require(self.discover() == self.mapping, 'RTC_UNSTABLE')
+            self.check_mapping()
             while self.voice.pending is not None or self.main.pending is not None:
                 self.monitor()
             self.monitor()
@@ -428,6 +439,8 @@ class Probe:
             code = 'RTC_DISCONNECTED'
         elif isinstance(exc, OSError):
             code = ERROR.get(step, code)
+            if step == 'stability' and isinstance(exc, TimeoutError) and not self.report.get('Cause'):
+                self.report['Cause'] = 'STABILITY_TIMEOUT'
             if isinstance(exc, socket.gaierror):
                 code = 'VOICE_DNS_FAILURE' if step.startswith('voice_') else 'GATEWAY_DNS_FAILURE'
             elif isinstance(exc, ssl.SSLError):

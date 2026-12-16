@@ -489,6 +489,8 @@ def replay(binary, executable):
                     content.get_by_role("button", name="Discord RTC", exact=True).click()
                     expect(content.get_by_text("DISABLED", exact=True).first).to_be_visible()
                     expect(content.get_by_text("История Discord RTC", exact=True)).to_be_visible()
+                    expect(content.get_by_text("Почему выбран кандидат", exact=True)).to_be_visible()
+                    expect(content.get_by_label("Совет локальной Ollama при равных вариантах RTC")).to_have_value("true")
                     content.get_by_role("button", name="Обзор", exact=True).click()
                     budget = content.get_by_label("Новых кандидатов в час", exact=True)
                     expect(budget).to_have_value("120")

@@ -54,45 +54,12 @@ func parseRTC(args string) (rtcVariant, bool) {
 	return v, eligiblePoolArgs(v.base) && v.profile().Args == args
 }
 
-func (b *strategyLedger) rtcChoices(c rtcSettings, add func(zStrategy, string), now time.Time) {
-	if !c.Enabled {
-		return
-	}
-	for i := len(b.RTC) - 1; i >= 0; i-- {
-		r := b.RTC[i]
-		row := b.Rows[r.Strategy]
-		if row == nil || r.Scope != c.scope() || row.Epoch != b.Epoch || row.RTCID != r.ID || r.verdict() != testFail || now.Sub(r.At) > verificationPeriod() {
-			continue
-		}
-		v, _ := parseRTC(row.Args)
-		reason := "Discord RTC · " + r.Code + " · " + row.Name
-		switch r.Code {
-		case "UDP_DISCOVERY_TIMEOUT", "UDP_ICMP_ERROR", "RTC_UNSTABLE":
-			for j := 1; j < len(rtcUDP); j++ {
-				if j != v.udp {
-					next := v
-					next.udp = j
-					add(next.profile(), reason)
-				}
-			}
-		case "VOICE_TCP_TIMEOUT", "VOICE_TCP_RESET", "VOICE_TLS_FAILURE", "VOICE_WS_FAILURE", "VOICE_READY_TIMEOUT":
-			if strings.HasSuffix(r.Host, ".discord.media") {
-				for j := 1; j < len(rtcTLS); j++ {
-					if j != v.tls {
-						next := v
-						next.tls = j
-						add(next.profile(), reason)
-					}
-				}
-			}
-		}
-	}
-}
 func (b *strategyLedger) keepRTC(r rtcReport, at time.Time) {
 	if r.At.IsZero() {
 		r.At = at
 	}
 	r.Tools = b.Tools
+	r.Epoch = b.Epoch
 	for i := len(b.RTC) - 1; i >= 0; i-- {
 		prev := b.RTC[i]
 		if prev.Scope != r.Scope || prev.Strategy != r.Strategy {
@@ -114,6 +81,10 @@ func (b *strategyLedger) keepRTC(r rtcReport, at time.Time) {
 	if r.Kind == "baseline" {
 		b.RTCBase = r
 		b.RTCNext = at.Add(verificationPeriod())
+	}
+	if r.Code == "PROFILE_NOT_MATCHED" && r.Kind != "baseline" {
+		// Only this recipe failed to dispatch. Other candidates may proceed.
+		return
 	}
 	if r.verdict() == testUnclear {
 		wait := retryPeriod()
@@ -150,6 +121,9 @@ func (b *strategyLedger) rtcTask(c rtcSettings, now time.Time, manual bool) stra
 }
 func (r *strategyRecord) coverage(c rtcSettings) string {
 	if !r.Web && (r.Success.IsZero() || r.Result != testPass) {
+		if c.Enabled && r.RTCScope == c.scope() && r.RTCResult == testFail {
+			return "RTC FAIL · веб-допуск отсутствует"
+		}
 		return "NOT_TESTED"
 	}
 	if c.Enabled && r.RTCVerified && c.scope() == r.RTCScope {

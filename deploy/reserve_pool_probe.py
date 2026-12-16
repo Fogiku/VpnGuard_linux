@@ -229,6 +229,27 @@ RTC_TRACE = ('--lua-init=local f=fake;fake=function(c,d) local r=f(c,d);'
              'if d.l7payload=="discord_ip_discovery" then DLOG_ERR("VG_DISCOVERY") end;return r end')
 
 
+def rtc_coverage(report, args, initial, final, exitcode, packets, calls):
+    """Keep the original symptom even if the trial itself isn't trustworthy."""
+    error = ''
+    sent = report.get('Sent', 0)
+    if exitcode is not None or not final or final[:2] != initial[:2]:
+        error = 'TEST_ENVIRONMENT_ERROR'
+    elif sent:
+        report.update(Packets=packets, LuaCalls=calls)
+        queued = packets >= sent and (final[2] - initial[2]) % (1 << 32) >= sent
+        report['Queue'] = 'VERIFIED' if queued else 'NFQUEUE_NOT_MATCHED'
+        report['Profile'] = 'NO_UDP_PROFILE'
+        if '--payload=discord_ip_discovery' in args:
+            report['Profile'] = 'discord_ip_discovery · fake' if calls else 'PROFILE_NOT_MATCHED'
+            if not calls:
+                error = 'PROFILE_NOT_MATCHED'
+        if not queued:
+            error = 'NFQUEUE_NOT_MATCHED'
+    if error:
+        report.update(Status='ERROR', ObservedCode=report.get('Code', ''), Code=error)
+
+
 def rtc_probe(job, python, client, table, proc=None, initial=None, trace=None):
     options = dict(job['rtc'])
     with progress_channel(job) as fds:
@@ -244,22 +265,14 @@ def rtc_probe(job, python, client, table, proc=None, initial=None, trace=None):
     report.update(Queue='N/A', Profile='N/A')
     if proc:
         final = queue(proc.pid)
-        if proc.poll() is not None or not final or final[:2] != initial[:2]:
-            report.update(Status='ERROR', Code='TEST_ENVIRONMENT_ERROR')
-        elif report.get('Sent'):
+        packets = 0
+        calls = 0
+        if report.get('Sent'):
             counters = json.loads(subprocess.check_output(
                 ['nft', '-j', 'list', 'counter', 'inet', table, 'discovery']))
             packets = sum(obj.get('counter', {}).get('packets', 0) for obj in counters['nftables'])
-            report['Queue'] = 'VERIFIED' if packets >= report['Sent'] and final[2] > initial[2] else 'NFQUEUE_NOT_MATCHED'
-            report['Packets'] = packets
-            if report['Queue'] != 'VERIFIED':
-                report.update(Status='ERROR', Code='NFQUEUE_NOT_MATCHED')
-            report['Profile'] = 'PROFILE_NOT_MATCHED'
-            if '--payload=discord_ip_discovery' in job['args']:
-                if b'VG_DISCOVERY' in os.pread(trace.fileno(), 65536, 0):
-                    report['Profile'] = 'discord_ip_discovery · fake'
-                else:
-                    report.update(Status='ERROR', Code='PROFILE_NOT_MATCHED')
+            calls = os.pread(trace.fileno(), 65536, 0).count(b'VG_DISCOVERY')
+        rtc_coverage(report, job['args'], initial, final, proc.poll(), packets, calls)
     return dict(result(report['Status'] == 'PASS', True, 'Discord RTC'), RTC=report)
 
 

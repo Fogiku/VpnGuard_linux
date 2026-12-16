@@ -20,6 +20,7 @@ var controllerOptions = []strategyOption{
 	{"strategies.refill", "Пополнение резерва", 1, 0, 0},
 	{"strategies.monitor", "Анализ изменений сети", 1, 0, 0},
 	{"strategies.details", "Подробная диагностика", 1, 0, 0},
+	{"strategies.rtcAdvice", "Совет локальной Ollama при равных вариантах RTC", 1, 0, 0},
 	{"strategies.count", "Цель по резервам", 3, 1, 10},
 	{"strategies.hours", "Проверка каждые N часов", 24, 1, 24},
 	{"strategies.retries", "Количество повторов", 3, 1, 6},
@@ -64,7 +65,12 @@ func (m *zapret2) configureController(key, value string) (bool, error) {
 				return true, err
 			}
 		}
-		if value == "false" && key != "strategies.details" {
+		if value == "false" && key == "strategies.rtcAdvice" {
+			if m.controller.cancelAdvice != nil {
+				m.controller.cancelAdvice()
+			}
+			m.controller.advice = rtcAdvice{}
+		} else if value == "false" && key != "strategies.details" {
 			m.controller.stop()
 		}
 		m.poolNext = time.Time{}

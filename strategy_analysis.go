@@ -11,7 +11,8 @@ import (
 // Only canonical methods and fixed stage labels enter the experiment log.
 // URLs, addresses, client identities and the worker's free-form output stay out.
 type searchObservation struct {
-	ZeroLoad                                bool `json:",omitempty"`
+	RTC                                     *rtcEvidence `json:",omitempty"`
+	ZeroLoad                                bool         `json:",omitempty"`
 	At                                      time.Time
 	Method, Source                          string
 	Plan                                    screenPlan
@@ -95,6 +96,8 @@ func (o *searchObservation) classify() {
 			groups["video"] = true
 		case stage == "yt_player" || stage == "yt_home":
 			groups["player"] = true
+		case stage == "dc_rtc":
+			groups["rtc"] = true
 		case strings.HasPrefix(stage, "dc_"):
 			groups["discord"] = true
 		default:

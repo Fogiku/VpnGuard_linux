@@ -67,6 +67,9 @@ func verdict(r isolatedResult, targets []string) string {
 	if r.Stages["yt_playback"] == "fail" && r.BrowserIssue == "unknown" {
 		return testUnclear
 	}
+	if r.Stages["yt_playback"] == "ok" && (r.PlaybackMS < 90000 || r.MediaBytes <= 0) {
+		return testUnclear
+	}
 	if !newScreenReport(zStrategy{}, "", fullPlan, r, targets).good() {
 		return testFail
 	}
