@@ -56,6 +56,16 @@ func (m *zapret2) startComparison(request string, failure *siteCheck) {
 	}
 	c.plan = comparisonPlan(request)
 	c.mediaNet = m.mediaNetwork()
+	if c.plan&loadBits != 0 && readSearchHistory(c.mediaNet, time.Now()).loadPause(c.plan, time.Now()) {
+		m.compareStatus = loadPauseNote
+		if request != "" {
+			if err := setCfg("zapret.compareRequest", ""); err != nil {
+				m.compareStatus = err.Error()
+			}
+		}
+		m.compareNext = time.Now().Add(time.Minute)
+		return
+	}
 	if current >= 0 {
 		c.profiles[0] = m.strat[current]
 		if failure != nil {
@@ -126,7 +136,7 @@ func (m *zapret2) startComparison(request string, failure *siteCheck) {
 
 // Caller holds tk. Recheck all inputs after every long-running isolated trial.
 func (c *strategyComparison) valid(m *zapret2) bool {
-	if c.plan != comparisonPlan(c.request) || c.plan != 0 && c.mediaNet != m.mediaNetwork() {
+	if c.plan != comparisonPlan(c.request) || c.mediaNet != m.mediaNetwork() {
 		return false
 	}
 	if !strategyEnabled() || m.stopping.Load() || workers.Context().Err() != nil || !cfgBool("zapret.enabled", true) ||
@@ -246,6 +256,29 @@ func (c *strategyComparison) run(m *zapret2) {
 			}
 			if plan != 0 {
 				m.strat[i].Screen = newScreenReport(m.strat[i], c.mediaNet, plan|screenSites, r, c.targets)
+			}
+			why := "Проверка кандидата без потери работающих целей"
+			if idx == 0 {
+				why = "Контроль действующего профиля"
+			} else if confirm {
+				why = "Повтор результата перед выбором"
+			}
+			if err := rememberSearch(c.mediaNet, observeSearch(p, "compare", plan|screenSites, r, c.targets, why, time.Now()), strategySteps(c.profiles[0].Args)); err != nil {
+				Log("WARN", "Сравнение: %v", err)
+			}
+			if plan&loadBits != 0 && r.Screen != nil && !r.Screen.good() {
+				m.tk.Unlock()
+				paused := m.controlLoad(workers.Context(), c.mediaNet, plan|screenSites, directLoad)
+				m.tk.Lock()
+				if !c.valid(m) {
+					m.compareStatus = "Условия сравнения изменились"
+					return
+				}
+				if paused {
+					m.compareStatus = loadPauseNote
+					return
+				}
+				i = m.index(p.Name)
 			}
 			m.storeReport(i, r.Rows, check)
 			m.strat[i].Last = check.summary()

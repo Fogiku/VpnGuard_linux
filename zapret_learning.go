@@ -27,6 +27,9 @@ func strategySteps(args string) string {
 		return r.profile().Name
 	}
 	if strings.Contains(args, "--hostlist-domains=") {
+		if name := jointNames[args]; name != "" {
+			return name
+		}
 		return serviceNames[args]
 	}
 	tls, quic := strings.CutSuffix(args, " "+quicStepArgs)
@@ -61,7 +64,7 @@ func (m *zapret2) learnResult(args, test string, passed, total int, detail ...st
 	if steps == "" || total <= 0 || passed < 0 || passed > total {
 		return
 	}
-	key := m.poolKey("")
+	key := m.mediaNetwork()
 	var memory strategyExperience
 	loadJSON(experienceFile, &memory)
 	if memory.Key != key {
@@ -136,6 +139,6 @@ func strategyExperienceView() map[string]any {
 	var memory strategyExperience
 	found := loadJSON(experienceFile, &memory)
 	module, ok := mod("zapret").(*zapret2)
-	current := found && ok && memory.Key == module.poolKey("")
+	current := found && ok && memory.Key == module.mediaNetwork()
 	return map[string]any{"current": current, "profiles": summarizeStrategyTrials(memory.Trials)}
 }

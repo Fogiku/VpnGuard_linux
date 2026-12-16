@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -189,6 +190,8 @@ func previousFailure(candidate string, trials []strategyObservation) string {
 }
 
 type searchChoice struct {
+	priority                          int
+	reason                            string
 	profile                           zStrategy
 	renewal, failures, runs, distance int
 	controlled                        bool
@@ -208,7 +211,7 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 	var experience strategyExperience
 	loadJSON(experienceFile, &experience)
 	history := map[string]int{}
-	if experience.Key == m.poolKey("") {
+	if experience.Key == m.mediaNetwork() {
 		for _, t := range experience.Trials {
 			if t.Test == "reserve_browser_90s" && t.Passed < t.Total {
 				names := strings.Split(t.Steps, "+")
@@ -218,10 +221,16 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 		}
 	}
 	network := m.mediaNetwork()
-	key := m.poolKey("")
+	key := network
+	observations := readSearchHistory(network, now)
+	next := observations.alternatives()
+	alternatives := map[string]bool{}
+	for _, profile := range next {
+		alternatives[profile.Args] = true
+	}
 	var choices []searchChoice
 	seen := map[string]bool{}
-	for _, s := range append(assembled, searchCatalog(m.strat)...) {
+	for _, s := range append(append(assembled, searchCatalog(m.strat)...), next...) {
 		family := reserveFamily(s.Args)
 		if protected[family] || seen[family] || !eligiblePoolArgs(s.Args) {
 			continue
@@ -263,7 +272,17 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 		if focus == "discord" && strings.HasPrefix(family, discordFamily) && rank == 0 {
 			rank = 1
 		}
-		choices = append(choices, searchChoice{profile: s, renewal: renewal, failures: max(a.Failures, history[family]), runs: a.Runs, distance: distance, controlled: focus != "", retryEndurance: a.RetryEndurance, discordRank: rank})
+		priority, reason := observations.priority(s, focus, now)
+		if priority == 0 && alternatives[s.Args] {
+			priority = 3
+			reason = "Проверить изменение одного проблемного компонента совместного профиля"
+		}
+		if renewal == 0 {
+			reason = "Обновление истекающей проверки резерва"
+		} else if a.RetryEndurance {
+			reason = "Однократный повтор неполного замера 90 с"
+		}
+		choices = append(choices, searchChoice{priority: priority, reason: reason, profile: s, renewal: renewal, failures: max(a.Failures, history[family]), runs: a.Runs, distance: distance, controlled: focus != "", retryEndurance: a.RetryEndurance, discordRank: rank})
 	}
 	sort.SliceStable(choices, func(i, j int) bool {
 		a, b := choices[i], choices[j]
@@ -272,6 +291,9 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 		}
 		if a.retryEndurance != b.retryEndurance {
 			return a.retryEndurance
+		}
+		if a.priority != b.priority {
+			return a.priority > b.priority
 		}
 		if a.runs != b.runs {
 			return a.runs < b.runs
@@ -292,17 +314,17 @@ func (m *zapret2) searchQueue(current int, now time.Time, state reserveSearchSta
 
 // The model may prioritize a listed family for a later trial, but cannot
 // supply arguments or change eligibility, proof, cooldown or the live route.
-func adviseReserve(model string, names []string, experience []learnedProfile) (string, error) {
-	context, _ := json.Marshal(map[string]any{"families": names, "experience": experience})
-	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 2048, "num_predict": 96, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": "Выбери перспективный резерв из списка families по измерениям. Верни JSON с family (точная строка из списка) и кратким reason."}, {"role": "user", "content": string(context)}}})
+func adviseReserve(ctx context.Context, model string, names []string, experience []learnedProfile, observations []searchObservation) (string, error) {
+	context, _ := json.Marshal(map[string]any{"families": names, "experience": experience, "recent_trials": observations})
+	payload, _ := json.Marshal(map[string]any{"model": model, "stream": false, "format": "json", "keep_alive": "0s", "options": map[string]int{"num_ctx": 4096, "num_predict": 96, "num_thread": 2}, "messages": []map[string]string{{"role": "system", "content": "Выбери вариант только из families. Сопоставь recent_trials по этапам YouTube (yt_) и Discord (dc_). Порядок методов в совместном профиле — видео, плеер, Discord. Береги рабочие этапы. Пропущенные этапы неизвестны. Статусы unknown и shared не доказывают отказ профиля. STUN и H3 не подтверждают голос или стрим. dc_voice и dc_stream — отдельные отзывы пользователей. Они не указывают причину сбоя. Укажи измерение, цель и ожидаемое изменение. Верни JSON с family (точная строка из списка) и кратким reason."}, {"role": "user", "content": string(context)}}})
 	id := beginAI(model, "zapret2", "Приоритет очереди")
 	updateAI(id, func(e *aiEntry) { e.Request = payload; e.State = "Оценка очереди" })
 	client := http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := postAI(&client, "http://127.0.0.1:11434/api/chat", payload)
+	resp, err := postAIContext(ctx, &client, "http://127.0.0.1:11434/api/chat", payload)
 	if err != nil {
 		message := "Нет соединения с Ollama"
 		if os.IsTimeout(err) {
-			message = "Истекло время ожидания совета Ollama (5 минут)"
+			message = "Истекло время ожидания совета Ollama"
 		}
 		finishAIEvent(id, message)
 		return "", err

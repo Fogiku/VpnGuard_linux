@@ -19,6 +19,9 @@ func TestZapretDraftProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.learnResult(builtinZapretStrategies()[0].Args, "gateway_sites", 2, 2)
+	if err := rememberSearch(m.mediaNetwork(), searchObservation{At: time.Now(), Method: "fake", Source: "joint", Verdict: "observed", Checks: map[string]string{"dc_gateway": "ok", "yt_playback": "fail"}}, ""); err != nil {
+		t.Fatal(err)
+	}
 	var proposal zapretProposal
 	calls := 0
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,10 +35,14 @@ func TestZapretDraftProvider(t *testing.T) {
 			t.Error("unexpected Ollama request")
 		}
 		var context struct {
-			History []learnedProfile `json:"measured_profile_history"`
+			History []learnedProfile    `json:"measured_profile_history"`
+			Recent  []searchObservation `json:"recent_trials"`
 		}
 		if len(request.Messages) != 2 || json.Unmarshal([]byte(request.Messages[1].Content), &context) != nil || len(context.History) != 1 || context.History[0].Steps != "fake" || context.History[0].Full != 1 {
 			t.Error("missing measured profile history")
+		}
+		if len(context.Recent) == 0 || context.Recent[0].Checks["yt_playback"] != "fail" || context.Recent[0].Checks["dc_gateway"] != "ok" {
+			t.Error("missing component outcomes in model request")
 		}
 		content, err := json.Marshal(proposal)
 		if err != nil {

@@ -823,6 +823,14 @@ function bindOptimizerControls() {
     if (button.isConnected) button.disabled = false;
   }; });
 }
+let strategyView = 'search-diagnosis';
+function strategyLabViews(lab) {
+  const tabs = [['search-diagnosis','Диагностика'],['search-reasons','Выбор кандидата'],['search-history','История испытаний'],['search-changes','Сравнение'],['results','Кандидаты']];
+  const bar = tabs.map(([id,text])=>`<button type="button" aria-pressed="${strategyView===id}" data-strategy-view="${id}" class="${strategyView===id?'primary':''}">${text}</button>`).join('');
+  return `<section class="card"><div class="row" role="group" aria-label="Анализ стратегий">${bar}</div>
+    <p class="sub">В совместном профиле методы указаны в порядке «видео YouTube / плеер / Discord». <a href="#ai">Гипотезы ИИ</a> · <a href="#experience">База опыта</a></p></section>` +
+    selectModuleTables(lab,t=>(t.id||'results')===strategyView);
+}
 function pStrategies() {
   const m = M('zapret');
   if (!m) {
@@ -835,21 +843,32 @@ function pStrategies() {
     <p>Выберите стратегию вручную. В разделе <a href="#flows">«Потоки и приложения»</a> включите «Собирать снимки соединений» и «Наблюдать жизненный цикл соединений». Заново подключитесь к голосовому каналу и проверьте голос и стрим по 30 секунд на одном устройстве. После подтверждения верните выбор в <a href="#zapret">режим авто</a>.</p>
     <p class="sub">Без обеих проверок за 24 часа автоматического переключения на этот профиль не будет. Если RTC не подключается или стрим не запускается, сбросьте прежние проверки в карточке стратегии.</p></section>` : '';
   const lab = M('strategies');
-  const screen = lab ? `<section id="strategy-lab"><div class="card"><h3>Общая проверка без входа в Discord</h3>
+  const screen = lab ? `<section id="strategy-lab"><div class="card"><h3>Поиск для двух сервисов</h3>
+    <p>Совместный поиск проверяет YouTube и Discord без входа. За один запуск выполняется до шести испытаний. Каждый следующий вариант меняет одну настройку. Профиль с ухудшением не становится основой следующей попытки.</p>
+    <p class="sub">Для проверки просмотра нужен испытательный Chromium. Без браузера проверяются сайты, видеосервер, скрипт плеера, Gateway, API, CDN и STUN. Рабочий маршрут сохранится.</p>
+    ${moduleActionsHtml(lab,a=>a.id==='joint'||a.id==='cancel')}
+    <p role="status"><b>${esc(lab.status.state)}</b> · ${esc(lab.status.why)}</p></div>
+    <div class="card"><h3>Общая проверка без входа в Discord</h3>
     <p><b>Поиск для Discord</b> проверит пять вариантов с одной настройкой для YouTube и остальных сайтов. Можно выбрать только сохранённые стратегии. В этот поиск всегда входят сайты, Discord API, CDN, Gateway и STUN. Нагрузка HTTP/3 с Cloudflare в него не входит.</p>
     <p>Для общей проверки выберите этапы для одного профиля или всего списка. Действующий маршрут сохранится. Если испытательная сеть занята, запрос встанет в очередь.</p>
     <fieldset style="border:0;padding:0;margin:0" ${lab.actions?.some(a=>a.id==='cancel')?'disabled':''}><div class="form">${(lab.fields || []).map((f,i)=>fieldHtml(f,'lab-'+i)).join('')}</div></fieldset>
     <p class="sub">При выборе «Подобрать стратегию» проверяем сайты и включённые сетевые этапы у кандидатов. Для общей проверки без переключения сайты можно отключить.</p>
     <p class="sub">${esc(lab.actions?.find(a=>a.id==='screen')?.confirm||'')} STUN и HTTP/3 используют контрольные серверы Cloudflare. Результат виден сутки, успешные замеры можно использовать повторно 10 минут.</p>
-    <p role="status"><b>${esc(lab.status.state)}</b> · ${esc(lab.status.why)}</p>${moduleActionsHtml(lab)}</div>
-    ${selectModuleTables(lab, () => true)}</section>` : '';
+    <p class="sub">Если у трёх разных методов нет ни одной успешной загрузки HTTP/3, шлюз проверит Cloudflare без обработки. При общем сбое эти нагрузки приостанавливаются на 30 минут. Переключатели выше относятся к общей проверке и подбору.</p>
+    ${moduleActionsHtml(lab,a=>a.id==='screen'||a.id==='discord-search')}</div>
+    ${strategyLabViews(lab)}</section>` : '';
   const content = screen + mediaHelp + optimizerControls(ui.data.optimizer) + `<section class="card"><div class="sec">Ход испытаний</div><div id="zapret-progress">Получение статуса…</div>
     ${tests?.rows?.length ? `<table class="kv">${tests.rows.map(([key, value]) => `<tr><td>${esc(key === 'Очередь' ? 'История попыток' : key)}</td><td>${esc(value)}</td></tr>`).join('')}</table>` : ''}
     ${moduleActionsHtml(m, strategyAction)}</section>` +
     selectModuleTables(m, table => strategyTable(table) && table.id !== 'zapret-tests' && table.title !== 'Последнее автоматическое переключение');
-  if (setHtml(content, 'strategies' + JSON.stringify([lab, m.tables, m.actions, strict, ui.data.optimizer]))) {
+  if (setHtml(content, 'strategies' + strategyView + JSON.stringify([lab, m.tables, m.actions, strict, ui.data.optimizer]))) {
     bindModule(m);
-    if (lab) bindModule(lab, $('strategy-lab'), 'lab-');
+    if (lab) {
+      bindModule(lab, $('strategy-lab'), 'lab-');
+      $('strategy-lab').querySelectorAll('[data-strategy-view]').forEach(button => {
+        button.onclick = () => { strategyView = button.dataset.strategyView; pStrategies(); };
+      });
+    }
     bindOptimizerControls();
   }
   refreshStrategyProgress();

@@ -241,3 +241,31 @@ class ReservePlaybackTests(unittest.TestCase):
             self.assertEqual(outcome['Measured'], expected)
             self.assertFalse(outcome['Passed'])
             self.assertEqual(outcome.get('Focus') == 'discord', expected)
+
+    def test_video_start_repeats_and_preserves_partial_success(self):
+        for reference, repeat, expected in [(True, False, True), (True, True, False), (False, False, False)]:
+            def probe(j):
+                if not j.get("screen"):
+                    return dict(Measured=True, Passed=False, Focus="video", Detail="short",
+                                Stages={"yt_short": "fail", "dc_gateway": "ok"}, SiteOutcomes=[True])
+                self.assertEqual(j["screen"], "video")
+                return dict(Measured=True, Passed=reference if j["args"] == ["active"] else repeat)
+            outcome = qualify(dict(args=["new"], baseline=["active"]), probe)
+            self.assertEqual(outcome["Measured"], expected)
+            self.assertEqual(outcome.get("Paired", False), expected)
+            self.assertEqual(outcome["Stages"], {"yt_short": "fail", "dc_gateway": "ok"})
+            self.assertEqual(outcome["SiteOutcomes"], [True])
+
+    def test_joint_browser_results_do_not_replace_sites(self):
+        from reserve_pool_probe import joint_playback
+        score = dict(Measured=True, Passed=True, Screen={"Hello": True}, Outcomes=[True])
+        with patch("reserve_pool_probe.endurance_probe", return_value=dict(
+                Stages={"yt_playback": "fail", "dc_gateway": "ok"}, Detail="0/90")):
+            checked = joint_playback({}, score, "python", None, None, ())
+        self.assertEqual(checked["Stages"]["yt_playback"], "fail")
+        self.assertTrue(checked["Screen"]["Hello"])
+        self.assertEqual(checked["Outcomes"], [True])
+        with patch("reserve_pool_probe.endurance_probe", side_effect=OSError):
+            checked = joint_playback({}, score, "python", None, None, ())
+        self.assertNotIn("Stages", checked)
+        self.assertIn("Xvfb", checked["BrowserDetail"])

@@ -41,6 +41,7 @@ type reserveProof struct {
 func (m *zapret2) poolKey(args string) string {
 	data, _ := json.Marshal([]any{args, m.targets(), cfg("zapret.reserveVideo", "jNQXAC9IVRw"), cfg("net.wan", ""), cfg("zapret.reserveDNS", "")})
 	if args != "" {
+		data = append(data, m.mediaNetwork()...)
 		if plan := scheduledNetwork(); plan != 0 {
 			data = append(data, byte(plan))
 		}
@@ -114,6 +115,7 @@ func (m *zapret2) maintainPool(current int) {
 		return
 	}
 	now := time.Now()
+	network := m.mediaNetwork()
 	d, draftErr := readLatestDraft()
 	fresh := draftErr == nil && d.Original == m.strat[current].Args && d.SHA256+d.Created != m.poolDraftAttempt && !slices.ContainsFunc(m.strat, func(s zStrategy) bool { return s.Args == d.Args })
 	armFile := m.armFile()
@@ -123,6 +125,10 @@ func (m *zapret2) maintainPool(current int) {
 			m.startArm(armFile, arms, c, m.running)
 			return
 		}
+	}
+	if plan := scheduledNetwork(); plan&loadBits != 0 && readSearchHistory(network, now).loadPause(plan, now) {
+		m.poolStatus = loadPauseNote
+		return
 	}
 	if !fresh && now.Before(m.poolNext) {
 		return
@@ -138,6 +144,7 @@ func (m *zapret2) maintainPool(current int) {
 	activeArgs := m.strat[current].Args
 	activeName := m.strat[current].Name
 	var candidate zStrategy
+	reason := "Проверка гипотезы локальной модели"
 	searchKey := m.poolKey(activeArgs)
 	state := loadSearch(searchKey, now)
 	m.poolSearchMetrics = state.summary()
@@ -155,12 +162,13 @@ func (m *zapret2) maintainPool(current int) {
 	if candidate.Args == "" && len(queue) > 0 {
 		best := queue[0]
 		for _, q := range queue {
-			if q.retryEndurance == best.retryEndurance && q.discordRank == best.discordRank && q.controlled == best.controlled && q.renewal == best.renewal && q.failures == best.failures && q.runs == best.runs && q.distance <= best.distance+1 && reserveFamily(q.profile.Args) == m.poolAdvice {
+			if q.priority == best.priority && q.retryEndurance == best.retryEndurance && q.discordRank == best.discordRank && q.controlled == best.controlled && q.renewal == best.renewal && q.failures == best.failures && q.runs == best.runs && q.distance <= best.distance+1 && reserveFamily(q.profile.Args) == m.poolAdvice {
 				best = q
 				break
 			}
 		}
 		candidate = best.profile
+		reason = best.reason
 	}
 	model := aiModel()
 	if candidate.Args == "" {
@@ -180,9 +188,9 @@ func (m *zapret2) maintainPool(current int) {
 	key := m.poolKey(candidate.Args)
 	video := cfg("zapret.reserveVideo", "jNQXAC9IVRw")
 	targets := m.targets()
-	plan, network := scheduledNetwork(), m.mediaNetwork()
+	plan := scheduledNetwork()
 	m.poolBusy = true
-	m.poolStatus = "Проверяется " + candidate.Name
+	m.poolStatus = "Проверяется " + candidate.Name + " · " + reason
 	m.setProgress("reserve", "Испытание резерва · "+candidate.Name, 0, 0)
 	workers.Go(func() {
 		defer m.setProgress("reserve", "", 0, 0)
@@ -192,7 +200,7 @@ func (m *zapret2) maintainPool(current int) {
 		}
 		trial := candidateProbe(workers.Context(), candidate.Args, targets, video, activeArgs, plan)
 
-		job := reserveTrialJob{plan: plan, network: network, candidate: candidate, activeName: activeName, armFile: armFile, key: key, draftID: draftID, stored: stored, state: state}
+		job := reserveTrialJob{reason: reason, plan: plan, network: network, candidate: candidate, activeName: activeName, armFile: armFile, key: key, draftID: draftID, stored: stored, state: state}
 		m.completeReserveTrial(job, trial, event)
 	})
 }
@@ -210,7 +218,7 @@ func (m *zapret2) replenishPool(current int, now time.Time, model, activeName, a
 		m.poolGenerateAfter = now.Add(15 * time.Minute)
 		scenario := "youtube"
 		var history strategyExperience
-		if loadJSON(experienceFile, &history) && history.Key == m.poolKey("") {
+		if loadJSON(experienceFile, &history) && history.Key == m.mediaNetwork() {
 			for i := len(history.Trials) - 1; i >= 0; i-- {
 				t := history.Trials[i]
 				if t.Test != "reserve_browser_90s" || t.Passed >= t.Total || t.Focus == "" {
@@ -253,16 +261,17 @@ func (m *zapret2) requestPoolAdvice(now time.Time, model string, queue []searchC
 				break
 			}
 		}
-		history := learnedProfiles(m.poolKey(""))
+		network := m.mediaNetwork()
+		history := learnedProfiles(network)
 		workers.Go(func() {
 			if !draftRequest.TryLock() {
 				return
 			}
 			defer draftRequest.Unlock()
-			family, err := adviseReserve(model, names, history)
+			family, err := adviseReserve(workers.Context(), model, names, history, searchFeedback(network))
 			m.tk.Lock()
 			defer m.tk.Unlock()
-			if err == nil && !m.stopping.Load() && m.poolKey(activeArgs) == searchKey {
+			if err == nil && !m.stopping.Load() && m.poolKey(activeArgs) == searchKey && network == m.mediaNetwork() {
 				m.poolAdvice = family
 			}
 		})
@@ -270,6 +279,7 @@ func (m *zapret2) requestPoolAdvice(now time.Time, model string, queue []searchC
 }
 
 type reserveTrialJob struct {
+	reason                            string
 	plan                              screenPlan
 	network                           string
 	candidate                         zStrategy
@@ -306,7 +316,7 @@ func (m *zapret2) completeReserveTrial(job reserveTrialJob, trial isolatedResult
 	if event != 0 {
 		finishAIEvent(event, status)
 	}
-	if m.stopping.Load() || workers.Context().Err() != nil || !cfgBool("zapret.reservePool", false) || key != m.poolKey(candidate.Args) || m.running != "" && m.running != activeName {
+	if m.stopping.Load() || workers.Context().Err() != nil || !cfgBool("zapret.reservePool", false) || job.network != m.mediaNetwork() || key != m.poolKey(candidate.Args) || m.running != activeName {
 		return
 	}
 	if job.plan != 0 && job.network == m.mediaNetwork() && job.plan == scheduledNetwork() && trial.Passed && trial.Measured && !measured {
@@ -319,6 +329,29 @@ func (m *zapret2) completeReserveTrial(job reserveTrialJob, trial isolatedResult
 			} else {
 				m.poolStatus = "Ошибка сохранения проверки"
 			}
+		}
+	}
+	evidence := trial
+	evidence.Measured, evidence.Passed = measured, passed
+	observation := observeSearch(candidate, "reserve", job.plan|screenSites, evidence, m.targets(), job.reason, time.Now())
+	if err := rememberSearch(job.network, observation, ""); err != nil {
+		Log("WARN", "Поиск: %v", err)
+	}
+	if observation.ZeroLoad && readSearchHistory(job.network, time.Now()).needsLoadControl(observation.Plan, time.Now()) {
+		m.poolBusy = true
+		m.poolStatus = "Контроль HTTP/3 без обработки"
+		if !workers.Go(func() {
+			pause := m.controlLoad(workers.Context(), job.network, observation.Plan, directLoad)
+			m.tk.Lock()
+			defer m.tk.Unlock()
+			m.poolBusy = false
+			if pause {
+				m.poolStatus = loadPauseNote
+			} else {
+				m.poolStatus = "Контроль HTTP/3 завершён"
+			}
+		}) {
+			m.poolBusy = false
 		}
 	}
 	state.record(reserveFamily(candidate.Args), passed, measured, time.Now(), trial.RetryEndurance)
@@ -341,7 +374,7 @@ func (m *zapret2) completeReserveTrial(job reserveTrialJob, trial isolatedResult
 		if recipe, ok := readRecipe(candidate.Args); ok {
 			p := readArmPool(armFile)
 			for i, v := range recipe {
-				if (trial.Focus == "discord" && i == 1) || (trial.Focus == "video" && (i == 0 || i == 3)) {
+				if (trial.Focus == "player" && i == 2) || (trial.Focus == "discord" && i == 1) || (trial.Focus == "video" && (i == 0 || i == 3)) {
 					k := armKey(i, v)
 					a := p[k]
 					if a.valid(time.Now()) && time.Since(a.Last) > 30*time.Minute {
@@ -392,9 +425,13 @@ func (m *zapret2) completeReserveTrial(job reserveTrialJob, trial isolatedResult
 }
 
 type isolatedResult struct {
-	Screen                          *strategySample `json:",omitempty"`
-	QUICUnavailable                 bool            `json:",omitempty"`
-	RetryEndurance                  bool            `json:",omitempty"`
+	SiteOutcomes                    []bool            `json:",omitempty"`
+	Stages                          map[string]string `json:",omitempty"`
+	BrowserDetail                   string            `json:",omitempty"`
+	Common, Paired                  bool              `json:",omitempty"`
+	Screen                          *strategySample   `json:",omitempty"`
+	QUICUnavailable                 bool              `json:",omitempty"`
+	RetryEndurance                  bool              `json:",omitempty"`
 	Passed, Measured                bool
 	Detail                          string
 	Focus                           string `json:",omitempty"`
@@ -444,7 +481,7 @@ func isolatedWithPlan(ctx context.Context, args string, targets []string, video 
 	if base != "" && eligiblePoolArgs(base) {
 		job["baseline"] = strings.Fields(base)
 		var history strategyExperience
-		if loadJSON(experienceFile, &history) && history.Key == (&zapret2{}).poolKey("") {
+		if loadJSON(experienceFile, &history) && history.Key == (&zapret2{}).mediaNetwork() {
 			job["focus"] = previousFailure(strategySteps(args), history.Trials)
 		}
 	}

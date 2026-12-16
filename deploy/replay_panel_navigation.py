@@ -480,6 +480,15 @@ def replay(binary, executable):
 
                     visit("Поиск стратегий")
                     expect(content.get_by_text("Допуск Discord · две проверки", exact=True)).to_be_visible()
+                    content.get_by_role("button", name="Совместный поиск YouTube и Discord", exact=True).click()
+                    expect(page.locator("#mbody").get_by_label("Проверять просмотр YouTube", exact=False)).to_have_value("true")
+                    expect(page.locator("#mbody").get_by_label("Привлекать настроенную", exact=False)).to_have_value("true")
+                    page.keyboard.press("Escape")
+                    for label in ("Выбор кандидата", "История испытаний", "Сравнение", "Кандидаты", "Диагностика"):
+                        group = content.get_by_role("group", name="Анализ стратегий")
+                        tab = group.get_by_role("button", name=label, exact=True)
+                        tab.click()
+                        expect(tab).to_have_attribute("aria-pressed", "true")
                     content.get_by_role("button", name="Поиск для Discord", exact=True).click()
                     basis = page.locator("#mbody").get_by_label("Основа поиска", exact=True)
                     expect(basis).to_have_value("fakedsplit")

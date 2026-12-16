@@ -254,7 +254,20 @@ func (m *zapret2) mediaFeedback(token, belongs, first, second string) (string, e
 	if err = m.saveMediaLocked(i, &p); err != nil {
 		return "", err
 	}
-	return runtime.name + " · " + m.strat[i].mediaSummary(m.mediaNetwork(), now), nil
+	// Keep feedback separate from the proof. Only record an explicit answer
+	// to a valid measurement. No client, flow ID or ticket goes into the log.
+	network := m.mediaNetwork()
+	stage := "dc_voice"
+	if ticket.scenario == discordStream {
+		stage = "dc_stream"
+	}
+	entry := searchObservation{At: now.UTC(), Method: strategySteps(m.strat[i].Args), Source: stage, Checks: map[string]string{}, Verdict: "client", Reason: "Результат реального сеанса по ответу пользователя"}
+	entry.mark(stage, !outcome.IsZero())
+	entry.classify()
+	if err := rememberSearch(network, entry, ""); err != nil {
+		Log("WARN", "Проверка Discord: %v", err)
+	}
+	return runtime.name + " · " + m.strat[i].mediaSummary(network, now), nil
 }
 
 func (m *zapret2) finishMedia(start discordSession, flow flowRow, raw []byte) (string, string) {

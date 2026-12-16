@@ -296,6 +296,18 @@ func (m *zapret2) startArm(file string, p armPool, c armChoice, active string) {
 		}
 		p = readArmPool(file)
 		p.update(c.i, c.v, res, time.Now())
+		obs := searchObservation{Method: strategySteps(candidate.Args), Source: "component", At: time.Now().UTC(), Reason: label, Checks: map[string]string{}, Verdict: "unknown"}
+		if res.Measured {
+			obs.Verdict = "observed"
+			if res.Passed {
+				obs.Verdict = "pass"
+			}
+			obs.mark([]string{"yt_tcp", "dc_gateway", "yt_player", "yt_quic"}[c.i], res.Passed)
+			obs.classify()
+		}
+		if err := rememberSearch(m.mediaNetwork(), obs, ""); err != nil {
+			Log("WARN", "Компоненты: %v", err)
+		}
 		if err := saveJSON(file, p); err != nil {
 			m.poolStatus = "Ошибка сохранения пула компонентов"
 			return

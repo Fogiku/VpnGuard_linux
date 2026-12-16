@@ -105,6 +105,8 @@ def endurance_probe(job, python, client, proc, initial):
     discord = sample.get('discord_gateway') == 'hello'
     detail = (f"Оконный Chromium: просмотр от начала {seconds:g}/90 с, CDN {report['cdn_bytes']} Б, "
               f"HTTP CDN {report['cdn_http']}, Discord {sample.get('discord_gateway')}, HTTPS {sample['control_http']}")
+    stages = {'yt_playback': 'ok' if video else 'fail',
+              'dc_gateway': 'ok' if discord else 'fail', 'control': 'ok'}
     if not video:
         codes = sorted(report['cdn_http'])
         finding = ''
@@ -112,11 +114,11 @@ def endurance_probe(job, python, client, proc, initial):
             finding = 'cdn_http_' + '_'.join(codes)
         elif 0 < seconds < 90 and report['cdn_bytes'] and any(c.startswith('2') for c in codes):
             finding = 'short_watchtime'
-        outcome = dict(result(False, False, detail), RetryEndurance=True)
+        outcome = dict(result(False, False, detail), RetryEndurance=True, Stages=stages)
         if finding and discord:
             outcome['EnduranceFinding'] = finding
         return outcome
-    return dict(result(discord, True, detail), Focus='' if discord else 'discord')
+    return dict(result(discord, True, detail), Stages=stages, Focus='' if discord else 'discord')
 
 
 def network_check(job, client, proc, previous, score=None):
@@ -136,6 +138,15 @@ def network_check(job, client, proc, previous, score=None):
         return network
     return dict(score, Screen=network.get('Screen'), Detail=' · '.join(
         text for text in (score.get('Detail'), network.get('Detail')) if text))
+
+
+def joint_playback(job, score, python, client, proc, previous):
+    # Keep the independent site/network observations even if Chromium is missing.
+    try:
+        playback = endurance_probe(job, python, client, proc, previous)
+        return dict(score, Stages=playback.get('Stages', {}), BrowserDetail=playback['Detail'])
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return dict(score, BrowserDetail='Нет замера Chromium. Проверьте установку испытательного браузера и Xvfb.')
 
 
 def verify(job):
@@ -189,6 +200,14 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
         def client(cmd, data, timeout, **options):
             return subprocess.run(cmd, input=data, text=True, capture_output=True, timeout=timeout,
                                   user=user.pw_uid, group=user.pw_gid, extra_groups=[], env=env, cwd=home, **options)
+        if job.get('directLoad'):
+            # Fixed public HTTP/3 endpoint, no profile process or routing changes.
+            if not job.get('networkScreen') or job.get('networkPlan') not in ('4', '8', '12'):
+                raise ValueError('Неверный состав контрольного теста HTTP/3')
+            run = client([job['exe'], '--reserve-network-screen'], job['networkPlan'], 95)
+            if run.returncode:
+                raise ValueError('Не завершена контрольная загрузка')
+            return json.loads(run.stdout)
         if not endpoints and not job.get('compare'):
             ready = client([python, '-c', 'from playwright.sync_api import sync_playwright\n'
                             'with sync_playwright() as p: p.chromium.launch(chromium_sandbox=True).close()'], '', 35)
@@ -303,7 +322,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         if not 200 <= (sample.get('control_http') or 0) < 300:
                             return result(False, False, 'Короткая проверка: HTTPS-контроль · ' + control_failure(sample))
                         ok = (sample.get('discord_gateway') == 'hello' if screen == 'discord' else
-                              sample.get('playback') == 'playing' and bool(sample.get('media_network', {}).get('peers')))
+                              sample.get('playback') == 'playing' and sample.get('continuous_seconds', 0) >= 5
+                              and bool(sample.get('media_network', {}).get('peers')))
                         return result(ok, True, screen + (' проходит' if ok else ' не проходит'))
                     query = [job['exe'], '--reserve-target-check', address, '--reserve-score',
                              '--reserve-video', job['video'], '--reserve-cdn', job.get('cdn', ''),
@@ -319,7 +339,13 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                         raise ValueError('Нет подтверждённых результатов проверки целей в испытательной сети')
                     score = json.loads(sites.stdout)
                     if job.get('compare') and job.get('networkPlan') and not job.get('phase'):
-                        return network_check(job, client, proc, before_browser, score)
+                        checked = network_check(job, client, proc, before_browser, score)
+                        if job.get('playback') and score['Passed']:
+                            after_network = queue(proc.pid)
+                            if not after_network or after_network[:2] != initial[:2] or proc.poll() is not None:
+                                raise ValueError('Очередь изменилась перед проверкой просмотра')
+                            return joint_playback(job, checked, python, client, proc, after_network)
+                        return checked
                     if job.get('compare') or not score['Passed']:
                         return score
                     progress(job, 'Короткие пробы · HTTPS, Discord и воспроизведение YouTube', 1, 3)
@@ -334,7 +360,9 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     if any(not 200 <= (s.get('control_http') or 0) < 300 for s in samples):
                         details = ', '.join(control_failure(s) for s in samples if not 200 <= (s.get('control_http') or 0) < 300)
                         return result(False, False, 'Контроль HTTPS коротких проб · ' + details)
-                    ok = len(samples) == 2 and all(sample_ok(s) for s in samples)
+                    if len(samples) != 2:
+                        return result(False, False, 'Нет двух коротких браузерных замеров')
+                    ok = all(sample_ok(s) for s in samples)
                     detail = ('Все цели шлюза, YouTube и Discord подтверждены' if ok
                               else 'Успешные проверки из двух: HTTPS %d, Discord Hello %d, видео ≥5 с с адресом CDN %d' % (
                                   sum(200 <= (s.get('control_http') or 0) < 300 for s in samples),
@@ -344,6 +372,8 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                     if ok:
                         progress(job, 'Длительная проба · 90 секунд просмотра видео, CDN и Discord', 2, 3)
                         outcome = endurance_probe(job, python, client, proc, final)
+                        outcome.setdefault('Stages', {})['yt_short'] = 'ok'
+                        outcome['SiteOutcomes'] = score['Outcomes']
                         if outcome['Passed'] and job.get('networkPlan') and not job.get('phase'):
                             before = queue(proc.pid)
                             if not before or before[:2] != initial[:2]:
@@ -364,7 +394,10 @@ add rule inet {table} test meta skuid @users udp dport 443 ct original packets 1
                                        f"readyState {gap['ready_state']}, paused {gap['paused']}, seeking {gap['seeking']}, "
                                        f"последний HTTP CDN {observation['media_network'].get('last_http', 'нет ответа')}")
                             break
-                    return dict(result(False, True, detail), Focus=focus)
+                    stages = {'yt_short': 'ok' if video_ok else 'fail', 'control': 'ok',
+                              'dc_gateway': 'ok' if discord_ok else 'fail'}
+                    return dict(result(False, bool(focus), detail), Focus=focus,
+                                Stages=stages, SiteOutcomes=score['Outcomes'])
                 finally:
                     subprocess.run(['nft','delete','table','inet',table],check=True)
             finally:
@@ -431,6 +464,9 @@ def service_target(target):
     except ValueError:
         return ''
     if url.scheme == 'https' and any(host == domain or host.endswith('.' + domain)
+                                     for domain in ('youtube.com', 'googlevideo.com', 'ytimg.com')):
+        return 'video'
+    if url.scheme == 'https' and any(host == domain or host.endswith('.' + domain)
                                      for domain in ('discord.com', 'discord.gg', 'discordapp.com',
                                                     'discordapp.net', 'discord.media')):
         return 'discord'
@@ -438,6 +474,22 @@ def service_target(target):
 
 
 def qualify(job, probe=verify):
+    # Preserve the first candidate's measurements across paired comparisons.
+    # Neither a repeat nor the reference can contribute a successful stage.
+    captured = {}
+    def observe(config):
+        report = probe(config)
+        if config is job:
+            captured.update(Stages=report.get('Stages', {}),
+                            SiteOutcomes=report.get('SiteOutcomes', report.get('Outcomes', [])))
+        return report
+    outcome = qualify_trial(job, observe)
+    if not any(job.get(k) for k in ('compare', 'component', 'application', 'applications', 'networkScreen')):
+        outcome.update(captured)
+    return outcome
+
+
+def qualify_trial(job, probe):
     started = time.monotonic()
     if job.get('networkScreen'):
         return probe(job)
@@ -481,25 +533,26 @@ def qualify(job, probe=verify):
             return first
         if not first['Passed']:
             base = probe(dict(quick, args=job['baseline'], phase='Действующий профиль'))
-            if not base['Passed']:
-                return result(False, False, 'Короткая проверка: действующий профиль также не подтвердил ' + focus)
+            if not base['Passed'] or not base['Measured']:
+                return dict(result(False, False, 'Короткая проверка · действующий профиль также не подтвердил ' + focus),
+                            Common=bool(base['Measured']), Stages={'yt_short' if focus == 'video' else 'dc_gateway': 'fail'})
             repeat = probe(dict(quick, phase='Повтор кандидата'))
             if not repeat['Measured']:
                 return repeat
             if not repeat['Passed']:
-                return dict(result(False, True, 'Короткая проверка: ' + focus + ' дважды не прошёл у кандидата, у действующего профиля прошёл'), Focus=focus)
+                return dict(result(False, True, 'Короткая проверка: ' + focus + ' дважды не прошёл у кандидата, у действующего профиля прошёл'), Focus=focus, Paired=True, Stages={'yt_short' if focus == 'video' else 'dc_gateway': 'fail'})
     first = probe(job)
-    if (first.get('Focus') == 'discord' and first.get('Measured') and not first['Passed']
+    if (first.get('Focus') in ('discord', 'video') and first.get('Measured') and not first['Passed']
             and not job.get('compare') and not first.get('Outcomes')):
-        # Discord Hello can fail transiently even after a successful short test.
-        # Compare only the affected service. A common outage is inconclusive.
+        focus = first['Focus']
         if not job.get('baseline') or job['baseline'] == job['args']:
-            return result(False, False, first['Detail'] + ' · Нет сравнения Gateway')
+            return result(False, False, first['Detail'] + ' · Нет сравнения с рабочим профилем')
         for label, args in [('Действующий профиль', job['baseline']), ('Повтор кандидата', job['args'])]:
-            sample = probe(dict(job, screen='discord', args=args, phase=label))
+            sample = probe(dict(job, screen=focus, args=args, phase=label))
             if not sample['Measured'] or sample['Passed'] != (args == job['baseline']):
-                return result(False, False, first['Detail'] + ' · Различие Gateway не подтверждено')
-        return dict(first, Detail=first['Detail'] + ' · Сбой Gateway повторился только у кандидата')
+                return dict(result(False, False, first['Detail'] + ' · Различие не подтверждено'),
+                            Common=bool(sample['Measured'] and not sample['Passed']))
+        return dict(first, Paired=True, Detail=first['Detail'] + ' · Сбой повторился только у кандидата')
     finding = first.get('EnduranceFinding')
     if (finding and job.get('baseline') and job['baseline'] != job['args']
             and not job.get('compare') and not job.get('enduranceOnly')):
@@ -519,7 +572,7 @@ def qualify(job, probe=verify):
             elif observed.get('EnduranceFinding') == finding:
                 if finding == 'short_watchtime':
                     return dict(result(False, False, detail + ' · Повторно получен неполный отчёт просмотра'), RetryEndurance=True)
-                return dict(result(False, True, detail + ' · Исход воспроизведён дважды только у кандидата'), Focus='video')
+                return dict(result(False, True, detail + ' · Исход воспроизведён дважды только у кандидата'), Focus='video', Paired=True)
         return dict(result(False, False, detail + ' · Прежний исход при повторе не воспроизведён'), RetryEndurance=True)
     if job.get('compare') or not first.get('Outcomes') or first['Passed']:
         return first
@@ -553,9 +606,10 @@ def qualify(job, probe=verify):
     focus = ''
     if len(confirmed) == len(failed) and set(confirmed) == {'discord'}:
         focus = 'discord'
-    elif confirmed and len(failed) == 1 and failed[0][0] == 'ytvideo':
-        focus = 'video'
-    return dict(result(False, bool(confirmed), detail), Focus=focus)
+    elif len(confirmed) == len(failed) and set(confirmed) == {'video'}:
+        focus = 'player' if all(t == 'ytspeed' for t, _ in failed) else 'video'
+    shared = not confirmed and any(not a and not b for a, b in zip(base['Outcomes'], repeat['Outcomes']))
+    return dict(result(False, bool(confirmed), detail), Focus=focus, Paired=bool(confirmed), Common=shared)
 
 
 if __name__ == '__main__':

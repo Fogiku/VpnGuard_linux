@@ -20,6 +20,8 @@ const (
 	screenVideo
 	screenSites
 	screenWeb
+	screenJoint
+	screenPlayback
 	screenNetwork     = screenGateway | screenSTUN | screenLight | screenVideo | screenWeb
 	discordSearchPlan = screenSites | screenGateway | screenWeb | screenSTUN
 	screenAll         = screenNetwork | screenSites
@@ -144,7 +146,13 @@ func (l *strategyLab) setScreenField(z *zapret2, key, value string) error {
 }
 
 func (r *strategyScreen) good() bool {
-	if r == nil || r.Plan == 0 || r.Plan&^screenAll != 0 {
+	if r == nil || r.Plan == 0 {
+		return false
+	}
+	if r.Plan&^screenAll != 0 && r.Plan&^screenPlayback != (discordSearchPlan|screenJoint) {
+		return false
+	}
+	if r.Plan&screenPlayback != 0 && !r.Playback {
 		return false
 	}
 	if r.Plan&screenSites != 0 && (r.SiteTotal == 0 || r.SiteOK != r.SiteTotal) {
@@ -187,6 +195,14 @@ func newScreenReport(p zStrategy, network string, plan screenPlan, result isolat
 			lines = append(lines, "Нет полного сетевого замера")
 		}
 	}
+	if plan&screenPlayback != 0 {
+		r.Playback = result.Stages["yt_playback"] == "ok" && result.Stages["control"] == "ok" && result.Stages["dc_gateway"] == "ok"
+		if r.Playback {
+			lines = append(lines, "YouTube · просмотр 90 с подтверждён")
+		} else {
+			lines = append(lines, "Просмотр и контрольные проверки не подтверждены", result.BrowserDetail)
+		}
+	}
 	if (r.Sample == nil && plan&screenNetwork != 0 || r.SiteTotal == 0 && plan&screenSites != 0) && result.Detail != "" {
 		lines = append(lines, result.Detail)
 	}
@@ -195,6 +211,9 @@ func newScreenReport(p zStrategy, network string, plan screenPlan, result isolat
 }
 
 func (p screenPlan) bind(job map[string]any) {
+	if p&screenPlayback != 0 {
+		job["playback"] = true
+	}
 	if net := p & screenNetwork; net != 0 {
 		job["networkPlan"] = strconv.Itoa(int(net))
 	}

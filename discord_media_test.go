@@ -190,6 +190,10 @@ func TestDiscordConfirmedSession(t *testing.T) {
 	if allowed() {
 		t.Fatal("failed stream accepted")
 	}
+	history := readSearchHistory(m.mediaNetwork(), time.Now())
+	if len(history) != 4 || history[3].Checks["dc_stream"] != "fail" || history[0].Checks["dc_voice"] != "ok" {
+		t.Fatal("invalid or duplicate media feedback", history)
+	}
 	issue(discordStream, "b")
 	m.mediaPending.measured = time.Now().Add(-2 * time.Minute)
 	answer("yes", "yes", false)
