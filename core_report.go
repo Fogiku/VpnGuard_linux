@@ -1,0 +1,51 @@
+package main
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"sync/atomic"
+	"time"
+
+	"vpnguard/internal/command"
+)
+
+// The audited collector is part of the binary, including on repository upgrades.
+// No paths, arguments or external addresses are accepted from the request.
+//
+//go:embed tools/corecheck/core_snapshot.py
+var coreSnapshotScript string
+
+var collectingCoreReport atomic.Bool
+
+type coreReport struct {
+	Schema      string                     `json:"schema"`
+	Version     string                     `json:"version"`
+	Simulation  bool                       `json:"simulation"`
+	CapturedUTC string                     `json:"capturedUtc"`
+	Inventory   map[string]json.RawMessage `json:"inventory"`
+}
+
+func collectCoreReport(ctx context.Context, _ map[string]json.RawMessage) (any, error) {
+	if !collectingCoreReport.CompareAndSwap(false, true) {
+		return nil, errors.New("отчёт Core уже формируется, повторите через несколько секунд")
+	}
+	defer collectingCoreReport.Store(false)
+	report := coreReport{Schema: "vpnguard.core-report.v1", Version: Version, Simulation: Sim, CapturedUTC: time.Now().UTC().Format(time.RFC3339)}
+	if Sim {
+		// A simulator must not inspect the host running it.
+		return report, nil
+	}
+	parent, release := gatewayCommands.Bind(ctx)
+	defer release()
+	output, _, code := command.Run(parent, 40*time.Second, coreSnapshotScript, "/usr/bin/python3",
+		[]string{"-I", "-B", "-", "--data=" + DataDir}, true, nil)
+	if code != 0 || len(output) > 128<<10 || json.Unmarshal([]byte(output), &report.Inventory) != nil ||
+		string(report.Inventory["schema"]) != `"vpnguard.inventory.v1"` {
+		return nil, errors.New("не удалось собрать отчёт Core. Проверьте доступность Python 3 на шлюзе и повторите сбор")
+	}
+	// Only the standalone baseline tool compares to the historic 1.9.173 tag.
+	delete(report.Inventory, "runningMatches1_9_173")
+	return report, nil
+}

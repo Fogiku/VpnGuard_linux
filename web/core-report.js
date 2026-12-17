@@ -1,0 +1,81 @@
+import { $ } from './common.js';
+
+export function reportSummary(report) {
+  if (report.simulation) return 'Имитация. Сведения с физического шлюза не собирались.';
+  const info = report.inventory;
+  const notes = [];
+  if (info.sameBinary === false) notes.push('Запущенный и установленный файлы различаются.');
+  if (info.service?.options?.dataMatches === false) notes.push('Каталог данных службы отличается.');
+  if (Object.values(info.pendingFiles || {}).some(Boolean)) notes.push('Обнаружены незавершённые операции.');
+  if (Object.values(info.activeTimers || {}).some(Boolean)) notes.push('Есть активные таймеры VpnGuard.');
+  if (JSON.stringify(info).includes(':null')) notes.push('Часть сведений недоступна и отмечена null.');
+  return ['Снимок шлюза · ' + report.version + ' · ' + report.capturedUtc, ...notes].join(' ');
+}
+
+export async function copyReport(field) {
+  try {
+    await navigator.clipboard.writeText(field.value);
+    return true;
+  } catch {
+    // Clipboard API may be unavailable on an HTTP gateway in the LAN.
+    field.focus();
+    field.select();
+    try { return document.execCommand('copy'); }
+    catch { return false; }
+  }
+}
+
+export function createCoreReport({ modal, closeModal, requestCoreReport }) {
+  let request;
+  function cancel() {
+    request?.abort();
+    request = null;
+  }
+  async function show() {
+    modal(`<div class="sec">Отчёт для Platform Core</div>
+      <p class="sub">В отчёте есть версия, контрольные суммы, оборудование и счётчики сети. Адреса, имена устройств, ключи и пароли не включаются. Проверьте текст перед передачей.</p>
+      <p id="core-status" role="status">Собираем сведения на шлюзе…</p>
+      <textarea id="core-json" aria-label="Отчёт Core в JSON" rows="12" readonly hidden spellcheck="false"></textarea>
+      <div class="row"><button type="button" class="p" id="core-copy" disabled>Скопировать отчёт</button>
+        <button type="button" id="core-save" disabled>Скачать JSON</button>
+        <button type="button" id="core-retry" hidden>Повторить</button>
+        <button type="button" id="core-close">Закрыть</button></div>
+      <p class="sub" role="status" id="core-feedback"></p>`);
+    const field = $('core-json'), status = $('core-status'), feedback = $('core-feedback');
+    const copy = $('core-copy'), save = $('core-save'), retry = $('core-retry');
+    $('core-close').onclick = closeModal;
+    retry.onclick = show;
+    const current = request = new AbortController();
+    const timer = setTimeout(() => current.abort(), 45000);
+    try {
+      const report = await requestCoreReport(current.signal);
+      if (!field.isConnected) return;
+      if (report?.schema !== 'vpnguard.core-report.v1' || (!report.simulation && !report.inventory)) {
+        throw new Error('Шлюз вернул неизвестный формат отчёта.');
+      }
+      status.textContent = reportSummary(report);
+      field.value = JSON.stringify(report, null, 2);
+      field.hidden = false;
+      copy.disabled = save.disabled = false;
+      copy.onclick = async () => {
+        feedback.textContent = await copyReport(field) ? 'Отчёт скопирован.' :
+          'Текст выделен. Нажмите Ctrl+C или выберите «Копировать» в меню устройства.';
+      };
+      save.onclick = () => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([field.value], {type:'application/json'}));
+        link.download = 'vpnguard-core-' + report.capturedUtc.replace(/:/g, '-') + '.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+      };
+    } catch (error) {
+      if (!field.isConnected) return;
+      status.textContent = current.signal.aborted ? 'Время сбора истекло.' : 'Не удалось получить отчёт. ' + error.message;
+      retry.hidden = false;
+    } finally {
+      clearTimeout(timer);
+      if (request === current) request = null;
+    }
+  }
+  return {show, cancel};
+}

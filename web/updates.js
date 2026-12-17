@@ -1,6 +1,6 @@
 import { $, esc, stateLabel } from './common.js';
 
-export function createUpdatesPage({ exitLabel, ui, setHtml, developmentHtml, get, post, toast, ask }) {
+export function createUpdatesPage({ coreReport, exitLabel, ui, setHtml, developmentHtml, get, post, toast, ask }) {
   let dependencyScan, dependencyPending = false, dependencyError = '';
   function dependenciesHtml() {
     const versions = {unknown:'Не определён',missing:'Отсутствует',detected:'Найден',compatible:'Совместим',incompatible:'Несовместим'};
@@ -35,7 +35,11 @@ export function createUpdatesPage({ exitLabel, ui, setHtml, developmentHtml, get
         ${repositoryRelease.available ? `<ul>${(repositoryRelease.changes || []).map(c => `<li>${esc(c)}</li>`).join('')}</ul><a href="https://github.com/Fogiku/VpnGuard_linux/blob/v${encodeURIComponent(repositoryRelease.version)}/CHANGELOG.md">Журнал доступной версии</a>` : ''}` : ''}
       ${job.status ? `<p>${job.version ? esc(job.version) + ' · ' : ''}${esc(jobStatus[job.status] || job.status)} ${esc(job.message || '')}</p>` : ''}
       ${repositoryError ? `<p class="err">${esc(repositoryError)}</p>` : ''}</div>`;
-    setHtml(`<div class="card"><div class="sec">Linux · ${esc(ui.data.version)}</div><p class="sub">Для первого перехода со старой версии можно использовать Windows.</p><div class="row"><a href="Update-VpnGuard.ps1" download>Скачать скрипт для Windows</a><a href="https://github.com/Fogiku/VpnGuard_linux#обновление-шлюза-из-windows">Инструкция по обновлению</a></div></div>` + actions + dependenciesHtml() + developmentHtml() +
+    setHtml(`<div class="card"><div class="sec">Linux · ${esc(ui.data.version)}</div><p class="sub">Для первого перехода со старой версии можно использовать Windows.</p><div class="row"><a href="Update-VpnGuard.ps1" download>Скачать скрипт для Windows</a><a href="https://github.com/Fogiku/VpnGuard_linux#обновление-шлюза-из-windows">Инструкция по обновлению</a></div></div>` + actions +
+      `<div class="card"><div class="sec">Platform Core v2.0 · подготовка</div>
+      <p>Этап 00 · Сверка шлюза. Этап 01 · Проект архитектуры подготовлен, решение G1 открыто.</p>
+      <p class="sub">Сформируйте сводку для проверки текущей установки. Её можно скопировать или скачать. Автоматической отправки нет.</p>
+      <button type="button" id="core-report">Отчёт Core</button></div>` + dependenciesHtml() + developmentHtml() +
       (ui.data.releases || []).map(r => `<div class="card"><div class="sec">${esc(r.version)} · ${esc(r.date)}</div><ul>${r.changes.map(c => `<li>${esc(c)}</li>`).join('')}</ul></div>`).join('') +
       `<div class="sec">История установки</div><div class="card">${(ui.data.updates || []).length ? `<table><tr><th>Время</th><th>Версия</th><th>Результат</th><th>Описание</th></tr>${ui.data.updates.slice().reverse().map(e => `<tr><td style="white-space:nowrap">${esc(new Date(e.at).toLocaleString('ru-RU'))}</td><td>${esc(e.version)}</td><td>${esc(statuses[e.status] || e.status)}</td><td>${esc(e.description)}</td></tr>`).join('')}</table>` : '<p class="sub">Установки с журналированием ещё не выполнялись.</p>'}</div>`);
     async function request(action) {
@@ -62,6 +66,7 @@ export function createUpdatesPage({ exitLabel, ui, setHtml, developmentHtml, get
       catch (err) { dependencyError = err.message; }
       finally { dependencyPending = false; if (ui.page === 'updates') pUpdates(); }
     };
+    $('core-report').onclick = coreReport.show;
     $('rcheck').onclick = () => request('check');
     if ($('rinstall')) $('rinstall').onclick = async () => {
       if (await ask('Агент перезапустится. После восстановления страницы подтвердите обновление в течение четырёх минут, иначе шлюз вернёт прежнюю версию.', 'Установить обновление')) request('install');

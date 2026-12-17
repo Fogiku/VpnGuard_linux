@@ -82,6 +82,7 @@ def replay(binary, executable):
                     assert anonymous_setup.request.get(f"{url}/api/recovery/catalog").status == 401
                     assert anonymous_setup.request.post(f"{url}/api/recovery/trial", headers={"X-VG": "1"}).status == 401
                     assert anonymous_setup.request.post(f"{url}/api/ingress/enroll", headers={"X-VG": "1"}).status == 401
+                    assert anonymous_setup.request.post(f"{url}/api/diag/core-report", headers={"X-VG": "1"}).status == 401
                     anonymous_setup.close()
                     initial.click()
                     expect(page.locator("#title")).to_have_text("Первичная настройка")
@@ -591,7 +592,41 @@ def replay(binary, executable):
                         visit(name)
                         expect(content.locator(anchor).first).to_be_visible()
 
+                        if name == "Диагностика":
+                            expect(content.locator("#dreport")).to_be_visible()
+                            content.locator("#core-report").click()
+                            field = page.locator("#core-json")
+                            expect(field).to_be_visible()
+                            text = field.input_value()
+                            report = json.loads(text)
+                            assert report["schema"] == "vpnguard.core-report.v1"
+                            assert report["simulation"] and report["inventory"] is None
+                            assert token not in text and directory not in text
+                            with page.expect_download() as download:
+                                page.locator("#core-save").click()
+                            assert download.value.path().read_text() == text
+                            # LAN HTTP pages may have no Clipboard API. Check manual selection.
+                            page.evaluate("""() => {
+                              Object.defineProperty(navigator, 'clipboard', {configurable:true, value:undefined});
+                              document.execCommand = () => false;
+                            }""")
+                            page.locator("#core-copy").click()
+                            expect(page.locator("#core-feedback")).to_contain_text("Ctrl+C")
+                            assert field.evaluate("e => e.selectionStart===0 && e.selectionEnd===e.value.length")
+                            page.evaluate("() => {delete navigator.clipboard; delete document.execCommand}")
+                            page.locator("#core-close").click()
+
                     visit("Зависимости и обновления")
+                    content.locator("#core-report").click()
+                    expect(page.locator("#core-json")).to_be_visible()
+                    page.evaluate("""() => Object.defineProperty(navigator, 'clipboard',
+                        {configurable:true, value:{writeText: async text => {window.savedReport = text}}})""")
+                    page.locator("#core-copy").click()
+                    expect(page.locator("#core-feedback")).to_have_text("Отчёт скопирован.")
+                    assert page.evaluate("window.savedReport") == page.locator("#core-json").input_value()
+                    page.evaluate("() => {delete navigator.clipboard; delete window.savedReport}")
+                    page.keyboard.press("Escape")
+                    expect(page.locator("#core-json")).to_have_count(0)
                     content.get_by_role("button", name="Проверить компоненты").click()
                     expect(content.get_by_text("wireguard-tools", exact=True)).to_be_visible()
 

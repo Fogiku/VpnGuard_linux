@@ -622,7 +622,7 @@ func webHandler(addr string) http.Handler {
 				authError(w, r, code, retry, "нужен пароль")
 				return
 			}
-			if path == "flows/reset" {
+			if path == "flows/reset" || path == "diag/core-report" {
 				token := webToken()
 				if !panelSessionValid(r, token) && (token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-VG-Token")), []byte(token)) != 1) {
 					authError(w, r, http.StatusUnauthorized, 0, "нужен вход в панель")
@@ -677,7 +677,7 @@ func webHandler(addr string) http.Handler {
 	})
 	registerOverviewAPI(api, str)
 	registerRecoveryAPI(api, apiContext, str, routeProtocol)
-	registerDiagnosticsAPI(api, str, routeProtocol)
+	registerDiagnosticsAPI(api, apiContext, str, routeProtocol)
 	registerExperimentsAPI(api, str)
 	registerModuleAPI(api, str, routeProtocol)
 	registerNetworkAPI(api, str, routeProtocol)
@@ -833,11 +833,12 @@ func registerRecoveryAPI(api apiRegistrar, apiContext contextRegistrar, str apiT
 	})
 }
 
-func registerDiagnosticsAPI(api apiRegistrar, str apiText, routeProtocol apiProtocol) {
+func registerDiagnosticsAPI(api apiRegistrar, apiContext contextRegistrar, str apiText, routeProtocol apiProtocol) {
 	api("nft", false, func(map[string]json.RawMessage) (any, error) {
 		s, ip := Compile()
 		return map[string]any{"script": s, "ip": ip}, nil
 	})
+	apiContext("diag/core-report", true, collectCoreReport)
 	api("diag", false, func(map[string]json.RawMessage) (any, error) {
 		diagMu.Lock()
 		defer diagMu.Unlock()

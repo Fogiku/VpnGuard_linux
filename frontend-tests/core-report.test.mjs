@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { reportSummary } from '../web/core-report.js';
+import { createRequests } from '../web/requests.js';
+
+test('Core summary distinguishes missing readings, changes and simulator', () => {
+  const partial = { version: '1.9', capturedUtc: 'now', inventory: {
+    sameBinary: false, service: null, pendingFiles: { routes: true }, activeTimers: { update: 1 }
+  }};
+  const note = reportSummary(partial);
+  for (const expected of ['различаются', 'незавершённые', 'активные таймеры', 'null']) {
+    assert.ok(note.includes(expected), expected);
+  }
+  assert.match(reportSummary({simulation: true, inventory: null}), /Имитация/);
+});
+
+test('Core snapshot uses the authenticated panel API without a route confirmation or refresh', async t => {
+  const request = {schema: 'vpnguard.core-report.v1'};
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    assert.equal(path, '/api/diag/core-report');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers['X-VG'], '1');
+    assert.equal(options.headers['X-VG-Route-Confirm'], undefined);
+    assert.deepEqual(JSON.parse(options.body), {});
+    return {status: 200, json: async () => ({result: request})};
+  });
+  const { requestCoreReport } = createRequests({refresh: () => assert.fail('unexpected refresh')});
+  assert.deepEqual(await requestCoreReport(), request);
+});

@@ -6,6 +6,7 @@ import { createClientsPage } from './clients.js';
 import { createServicesPage } from './route-services.js';
 import { createRoutesPage } from './routes.js';
 import { createJournalPage } from './journal.js';
+import { createCoreReport } from './core-report.js';
 import { createUpdatesPage } from './updates.js';
 import { createLogsPage } from './logs.js';
 import { startResources } from './resources.js';
@@ -142,6 +143,7 @@ function modal(html) {
   if (first) first.focus();
 }
 function closeModal() {
+  coreReport.cancel();
   MODAL = null;
   $('modal').style.display = 'none';
   $('mbody').replaceChildren();
@@ -1591,7 +1593,7 @@ async function refreshDiagnostics(run) {
   if (ui.page !== 'diag' || DIAGNEW || diagnosticRunQueued) return;
   const analysis = explanation ? `<div class="card"><div class="sec">Объяснение состояния</div><p>${esc(explanation.summary)}</p>${explanation.observations.length ? `<ul>${explanation.observations.map(text => `<li>${esc(text)}</li>`).join('')}</ul>` : ''}</div>` : '';
   const bad = res.filter(r => !r.ok);
-  $('page').innerHTML = hero(bad.length ? 1 : 0, bad.length ? 'Найдено проблем: ' + bad.length : 'Проблем не найдено', `Проверок: ${res.length}. Модули чинят себя сами по лестнице восстановления; здесь видно, что именно не так и что делать руками.`, '<div class="row"><button type="button" class="p" id="drun">⟳ Проверить сейчас</button><button type="button" id="dreport">Скачать отчёт проверки</button></div>') +
+  $('page').innerHTML = hero(bad.length ? 1 : 0, bad.length ? 'Найдено проблем: ' + bad.length : 'Проблем не найдено', `Проверок: ${res.length}. Модули чинят себя сами по лестнице восстановления; здесь видно, что именно не так и что делать руками.`, '<div class="row"><button type="button" class="p" id="drun">⟳ Проверить сейчас</button><button type="button" id="dreport">Скачать отчёт проверки</button><button type="button" id="core-report">Отчёт Core</button></div>') +
     analysis + `<div class="card"><table><tr><th></th><th>Модуль</th><th>Проверка</th><th>Что проверено</th><th>Что делать</th><th></th></tr>${res.map(r => `<tr><td><span class="dot ${r.ok ? 'l0' : 'l2'}"></span></td><td>${esc(r.module)}</td><td>${esc(r.title)}</td><td class="muted">${esc(r.text)}</td><td>${esc(r.hint || '')}</td><td class="act">${r.fixTitle ? `<button type="button" class="sq" data-fix="${r.id}">${esc(r.fixTitle)}</button>` : ''}</td></tr>`).join('')}</table></div>` +
     (ui.data.faults ? `<div class="sec">Имитация сбоев</div><div class="card"><div class="sub" style="margin-bottom:8px">Включите сбой и посмотрите, как агент его находит и что делает. Проверки идут раз в 10–30 секунд.</div>${ui.data.faults.map(f => `<div class="row" style="padding:4px 0"><button type="button" class="sq${f.on ? ' bad' : ''}" data-fault="${f.id}" data-on="${f.on ? '' : '1'}">${f.on ? 'Убрать сбой' : 'Включить'}</button><span class="${f.on ? 'c2' : ''}">${esc(f.title)}</span></div>`).join('')}</div>` : '') +
     '<div class="card row"><a href="#settings">Настройки шлюза</a><a href="#remote-api">Внешний API</a><a href="#recovery">Резервы и восстановление</a></div>' +
@@ -1602,6 +1604,7 @@ async function refreshDiagnostics(run) {
   document.querySelectorAll('[data-mod]').forEach(el => bindModule(M(el.dataset.mod), el, 'x' + el.dataset.mod));
   $('drun').onclick = () => pDiag(true);
   const reportState = ui.data;
+  $('core-report').onclick = coreReport.show;
   $('dreport').onclick = () => downloadDiagnosticReport(res, reportState);
   document.querySelectorAll('[data-fix]').forEach(b => { b.onclick = async () => { await post('fix', { id: b.dataset.fix }); pDiag(true); }; });
   document.querySelectorAll('[data-fault]').forEach(b => { b.onclick = async () => { await post('sim', { id: b.dataset.fault, on: !!b.dataset.on }); setTimeout(() => pDiag(true), 2500); }; });
@@ -1706,13 +1709,14 @@ $('video-trace').onclick = async () => {
   } finally { button.disabled = false; stop.hidden = true; }
 };
 window.addEventListener('hashchange',refreshWatch);
-const { get, post } = createRequests({ login, toast, refresh });
+const { get, post, requestCoreReport } = createRequests({ login, toast, refresh });
 const { pSSHConsole, closeWebTerminal } = createTerminalPage({ ui, setHtml });
 const { pClients, lanProfileOptions, selectClientTab } = createClientsPage({ ui, profileNote, lanStatus, setHtml, M, blockHtml, profileOrigin, moduleLink, bindManagedFlowReset, render, modal, post, closeModal });
 const { pRouteServices, trafficOptions } = createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, closeModal, get, post, toast });
 const { pRoutes, editGlobalEgress } = createRoutesPage({ ui, ruleList, featureVisible, profileOrigin, lanStatusText, exitLabel, xopts, M, setHtml, hero, trafficOptions, decisions, toast, modal, post, get, render, RT, saveRT, ask, closeModal, globalModes });
 const { pAIJournal } = createJournalPage({ get, ui, M, moduleActionsHtml, aiAction, fieldsHtml, selectModuleTables, aiTable, blockHtml, setHtml, bindModule });
-const { pUpdates } = createUpdatesPage({ exitLabel, ui, setHtml, developmentHtml, get, post, toast, ask });
+const coreReport = createCoreReport({ modal, closeModal, requestCoreReport });
+const { pUpdates } = createUpdatesPage({ coreReport, exitLabel, ui, setHtml, developmentHtml, get, post, toast, ask });
 const { pLogs } = createLogsPage({ ui, busyUI, get, routeEventsHtml, decisions });
 startResources({ get });
 
