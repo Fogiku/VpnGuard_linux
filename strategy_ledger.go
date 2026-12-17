@@ -129,6 +129,7 @@ func readLedger(scope string, now time.Time) (*strategyLedger, error) {
 			r.Next = now
 		}
 	}
+	b.restoreEndpointQueue(rtcConfig(), now)
 	return b, nil
 }
 func (b *strategyLedger) begin(r *strategyRecord, now time.Time) {

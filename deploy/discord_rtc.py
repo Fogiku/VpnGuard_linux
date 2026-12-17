@@ -10,7 +10,6 @@ import ssl
 import struct
 import sys
 import time
-from urllib.parse import urlsplit
 
 STEPS = ('bot_api gateway_dns gateway_tcp gateway_tls gateway_ws authorization gateway_ready '
          'permissions voice_state voice_server voice_dns voice_tcp voice_tls voice_ws '
@@ -38,13 +37,34 @@ def require(condition, code='TEST_ENVIRONMENT_ERROR'):
         raise Failure(code)
 
 
-def endpoint(value):
-    parsed = urlsplit('//' + value)
-    host = parsed.hostname or ''
-    require(re.fullmatch(r'[a-z0-9.-]+\.discord\.(media|gg|com)', host)
-            and parsed.username is None and not parsed.path and not parsed.query
-            and not parsed.fragment and parsed.port != 0, 'VOICE_SERVER_INVALID')
-    return host, parsed.port or 443
+def endpoint(value, report=None):
+    """Keep the numeric routing path on the WebSocket only, never in DNS or logs."""
+    def check(ok, reason):
+        if not ok:
+            if report is not None:
+                report['Cause'] = reason
+            raise Failure('VOICE_SERVER_INVALID')
+
+    check(isinstance(value, str) and 0 < len(value) <= 320 and value.isascii()
+          and all(32 < ord(c) < 127 for c in value), 'ENDPOINT_FORMAT')
+    if value[:6].lower() == 'wss://':
+        value = value[6:]
+    check('://' not in value, 'ENDPOINT_SCHEME')
+    check(not any(c in value for c in '@?#\\%'), 'ENDPOINT_FORMAT')
+    authority, _, route = value.partition('/')
+    name, separator, raw_port = authority.partition(':')
+    host = name.lower().removesuffix('.')
+    check(len(host) <= 253 and re.fullmatch(
+        r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+discord\.(?:media|gg|com)', host),
+        'ENDPOINT_HOST')
+    port = 443
+    if separator:
+        check(re.fullmatch(r'[0-9]{1,5}', raw_port) and 0 < int(raw_port) <= 65535, 'ENDPOINT_PORT')
+        port = int(raw_port)
+    if route:
+        check(re.fullmatch(r'[1-9][0-9]{0,19}/?', route) and int(route.rstrip('/')) < 2**64,
+              'ENDPOINT_PATH')
+    return host, port, '/' + route
 
 
 def discovery_response(data, ssrc):
@@ -208,7 +228,7 @@ class Probe:
             api.close()
         self.done()
 
-    def connect(self, host, port, voice):
+    def connect(self, host, port, voice, path='/'):
         from websockets.sync.client import connect
         key = 'voice' if voice else 'gateway'
         self.enter(key + '_dns')
@@ -245,7 +265,7 @@ class Probe:
 
         tls = TracedTLS(ssl.PROTOCOL_TLS_CLIENT)
         tls.load_default_certs()
-        url = f'wss://{host}:{port}/?' + ('v=8' if voice else 'v=10&encoding=json')
+        url = f'wss://{host}:{port}{path}?' + ('v=8' if voice else 'v=10&encoding=json')
         ws = connect(url, sock=sock, ssl=tls, proxy=None, ping_interval=None, close_timeout=2,
                      open_timeout=self.left(), max_size=8 << 20, compression=None)
         self.done()
@@ -306,15 +326,17 @@ class Probe:
             _, data, name = self.event()
             if name not in ('VOICE_SERVER_UPDATE', 'VOICE_STATE_UPDATE') or data['guild_id'] != self.guild:
                 continue
-            if name == 'VOICE_SERVER_UPDATE' and data.get('endpoint'):
-                server = data
+            if name == 'VOICE_SERVER_UPDATE':
+                # Null revokes a previously assigned endpoint until Discord replaces it.
+                server = data if data.get('endpoint') is not None else None
             elif name == 'VOICE_STATE_UPDATE' and data['user_id'] == self.uid:
                 require(data.get('channel_id') == self.channel, 'BOT_PERMISSION_ERROR')
                 session = data['session_id']
-        host, port = endpoint(server['endpoint'])
+        host, port, path = endpoint(server['endpoint'], self.report)
+        self.report['Routed'] = path != '/'
         self.report['Host'] = host
         self.done()
-        self.voice = self.connect(host, port, True)
+        self.voice = self.connect(host, port, True, path)
         self.enter('voice_identify')
         self.voice.send(0, dict(server_id=self.guild, user_id=self.uid, session_id=session,
                                 token=server['token'], max_dave_protocol_version=1))

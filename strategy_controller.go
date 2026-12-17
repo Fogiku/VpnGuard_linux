@@ -387,7 +387,7 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 	l.setSt(0, false, c.task, c.reason)
 	video, targets := cfg("zapret.reserveVideo", "jNQXAC9IVRw"), screenTargets(fullPlan)
 	running := m.running
-	firstRTC := task.record != nil && rtc.mandatory() && b.rtcHistory(rtc, now).first(p, task.record)
+	firstRTC := task.record != nil && rtc.mandatory() && b.startWithRTC(rtc, now, p, task.record)
 	cleanup := func() {
 		cancel()
 		m.setProgress("reserve", "", 0, 0)
@@ -621,9 +621,9 @@ func (m *zapret2) recordQualification(b *strategyLedger, r *strategyRecord, p zS
 		}
 	}
 	if q.result == testUnclear {
-		// A dispatch error already delays this record. Other profiles are
-		// independent. Shared failures still back off the whole search.
-		if len(q.rtc) == 0 || q.rtc[len(q.rtc)-1].Code != "PROFILE_NOT_MATCHED" {
+		// Delay only this profile for an invalid endpoint or dispatch error.
+		// Shared failures still back off the whole search.
+		if len(q.rtc) == 0 || !q.rtc[len(q.rtc)-1].localRetry() {
 			b.Pause = at.Add(time.Minute)
 		}
 	}

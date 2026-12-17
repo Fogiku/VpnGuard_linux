@@ -90,8 +90,13 @@ func (b *strategyLedger) keepRTC(r rtcReport, at time.Time) {
 		b.RTCNext, b.RTCHold = b.RateUntil, b.RateUntil
 		return
 	}
+	if r.endpointRejected() {
+		// Parsing precedes Voice DNS and UDP. Another unprocessed baseline
+		// cannot confirm a candidate or repair a rejected endpoint.
+		b.RTCHold = time.Time{}
+		return
+	}
 	if r.Code == "PROFILE_NOT_MATCHED" && r.Kind != "baseline" {
-		// Only this recipe failed to dispatch. Other candidates may proceed.
 		return
 	}
 	if r.verdict() == testUnclear {
@@ -120,7 +125,11 @@ func (b *strategyLedger) rtcTask(c rtcSettings, now time.Time, manual bool) stra
 		return strategyTask{rtcBaseline, "Проверка настроек и голосового подключения", nil}
 	}
 	if c.Required && now.Before(b.RTCHold) {
-		return strategyTask{why: "Повтор Discord RTC после " + strategyClock(b.RTCHold)}
+		why := "Проверка Discord RTC отложена"
+		if n := len(b.RTC); n > 0 && b.RTC[n-1].Scope == c.scope() {
+			why += " · " + b.RTC[n-1].safeFailure()
+		}
+		return strategyTask{why: why + " · повтор в " + strategyClock(b.RTCHold)}
 	}
 	return strategyTask{}
 }
@@ -142,4 +151,57 @@ func (r *strategyRecord) coverage(c rtcSettings) string {
 		detail = "PARTIALLY_VERIFIED · " + detail
 	}
 	return detail
+}
+
+func (r rtcReport) endpointRejected() bool {
+	return r.Code == "VOICE_SERVER_INVALID" && r.Failed == "voice_server" && r.Sent == 0 && r.ObservedCode != "DISCORD_RATE_LIMIT"
+}
+
+func (r rtcReport) localRetry() bool {
+	return r.endpointRejected() || r.Code == "PROFILE_NOT_MATCHED" && r.ObservedCode != "DISCORD_RATE_LIMIT"
+}
+
+func (r rtcReport) safeFailure() string {
+	e := r.evidence(rtcVariant{}, 0, 0)
+	return strings.TrimSpace(e.Stage + " " + e.Code + " " + e.Cause)
+}
+
+// Only the last candidate can trigger this fast path. Stop front-loading
+// the session once a candidate has progressed beyond endpoint validation.
+func (b *strategyLedger) startWithRTC(c rtcSettings, now time.Time, p zStrategy, row *strategyRecord) bool {
+	for i := len(b.RTC) - 1; i >= 0; i-- {
+		r := b.RTC[i]
+		if r.Kind == "baseline" || r.Scope != c.scope() || r.Epoch != b.Epoch || r.At.After(now) {
+			continue
+		}
+		if r.endpointRejected() && now.Sub(r.At) <= rtcWindow {
+			return true
+		}
+		break
+	}
+	return b.rtcHistory(c, now).first(p, row)
+}
+
+// 1.9.170 persisted a global hold and overwrote the daily baseline deadline
+// after VOICE_SERVER_INVALID. Repair just that pair, for this RTC revision.
+// Never erase unrelated cooldowns, Discord limits or proof requirements.
+func (b *strategyLedger) restoreEndpointQueue(c rtcSettings, now time.Time) {
+	if !c.Enabled || len(b.RTC) == 0 || b.RTCHold.IsZero() || !b.RTCHold.Equal(b.RTCNext) || now.Before(b.RateUntil) {
+		return
+	}
+	r := b.RTC[len(b.RTC)-1]
+	if !r.endpointRejected() || r.Scope != c.scope() || r.Epoch != b.Epoch || b.RTCBase.Scope != r.Scope || b.RTCBase.At.IsZero() {
+		return
+	}
+	b.RTCHold = time.Time{}
+	b.RTCNext = b.RTCBase.At.Add(verificationPeriod())
+	if row := b.Rows[r.Strategy]; row != nil && row.RTCID == r.ID && row.RTCScope == r.Scope && row.Result == testUnclear {
+		if b.Pause.Equal(row.Last.Add(time.Minute)) {
+			b.Pause = time.Time{}
+		}
+		if row.Next.Equal(row.Last.Add(retryPeriod())) || row.Next.Equal(row.Last.Add(6*time.Hour)) {
+			row.Next = now
+		}
+	}
+	b.appendEvent(strategyEvent{At: now.UTC(), Kind: "Возобновление", Detail: "Снята общая пауза после VOICE_SERVER_INVALID. Допуск требует полной проверки RTC"})
 }

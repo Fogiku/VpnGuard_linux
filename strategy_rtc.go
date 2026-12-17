@@ -167,6 +167,7 @@ type rtcTransport struct {
 	Family, Port       int
 }
 type rtcReport struct {
+	Routed                                                                                                                                 bool   `json:",omitempty"`
 	IdentifyAgeMS                                                                                                                          *int   `json:",omitempty"`
 	Decision, Parent, Trial                                                                                                                string `json:",omitempty"`
 	Epoch, WebRuns, Streak                                                                                                                 int

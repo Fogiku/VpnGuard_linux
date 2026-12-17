@@ -81,9 +81,12 @@ func (b *strategyLedger) finishTrial(task strategyTask, at time.Time, valid bool
 			}
 		}
 		if n := len(q.rtc); n > 0 {
-			ev := q.rtc[n-1].evidence(rtcVariant{}, 0, 0)
-			if ev.Code != "" {
-				details = append(details, strings.TrimSpace(ev.Code+" "+ev.Cause))
+			last := q.rtc[n-1]
+			if last.Code != "" {
+				details = append(details, last.safeFailure())
+				if last.endpointRejected() {
+					details = append(details, "Адрес отклонён до UDP. Остальная очередь доступна")
+				}
 			}
 		}
 		if !r.Next.IsZero() && r.Result != testPass {
@@ -91,7 +94,7 @@ func (b *strategyLedger) finishTrial(task strategyTask, at time.Time, valid bool
 		}
 	case report.RTC != nil:
 		e.Outcome = report.RTC.Status
-		details = append(details, report.RTC.evidence(rtcVariant{}, 0, 0).Code)
+		details = append(details, report.RTC.safeFailure())
 	case task.kind == "blockcheck2" && report.Measured:
 		e.Outcome = "Завершено"
 		details = append(details, fmt.Sprintf("Групп с вариантами · %d", len(report.Suggestions)))

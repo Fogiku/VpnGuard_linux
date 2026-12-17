@@ -81,7 +81,14 @@ func (m *zapret2) rtcTables(now time.Time) []Table {
 					comparison += " · цели различаются или неизвестны"
 				}
 			}
-			history.Rows = append(history.Rows, []string{strategyTime(r.At), r.Name, r.Kind, r.Status + " " + r.diagnosis(), r.Failed, r.Host, fmt.Sprintf("%s · %d", r.IP, r.Port), strconv.Itoa(r.Family), fmt.Sprintf("%d / %d", r.Sent, r.Received), r.Queue + " · " + r.Profile + fmt.Sprintf(" · Lua ×%d", r.LuaCalls), r.DAVE, fmt.Sprintf("%d / %d", r.StableMS, r.TotalMS), comparison})
+			voice, udp, family := r.Host, "—", "—"
+			if r.Routed {
+				voice += " · с путём маршрутизации"
+			}
+			if r.IP != "" && r.Port != 0 {
+				udp, family = fmt.Sprintf("%s · %d", r.IP, r.Port), strconv.Itoa(r.Family)
+			}
+			history.Rows = append(history.Rows, []string{strategyClock(r.At), r.Name, r.Kind, r.Status + " " + r.diagnosis(), r.Failed, voice, udp, family, fmt.Sprintf("%d / %d", r.Sent, r.Received), r.Queue + " · " + r.Profile + fmt.Sprintf(" · Lua ×%d", r.LuaCalls), r.DAVE, fmt.Sprintf("%d / %d", r.StableMS, r.TotalMS), comparison})
 			if len(b.RTC)-i > 5 {
 				continue
 			}
@@ -96,6 +103,12 @@ func (m *zapret2) rtcTables(now time.Time) []Table {
 					if t.Host != "" {
 						note = fmt.Sprintf("%s · %s:%d · %s %s", t.Host, t.IP, t.Port, t.TLS, strings.Join(t.Answers, ", "))
 					}
+				case "voice_server":
+					if r.endpointRejected() {
+						note = "Формат адреса отклонён до подключения к голосовому серверу. UDP не проверялся"
+					} else if r.Routed {
+						note = "Числовой путь передан Voice Gateway"
+					}
 				case "udp_discovery":
 					note = fmt.Sprintf("NFQUEUE %d · ответ %d Б", r.Packets, r.Bytes)
 				case "session_description":
@@ -106,7 +119,10 @@ func (m *zapret2) rtcTables(now time.Time) []Table {
 					note = r.Tools
 				}
 				if r.Failed == s.Name {
-					note += fmt.Sprintf(" %s · %s · WS %d", r.Code, r.TLSFailure, r.Close)
+					note = strings.TrimSpace(note + " " + r.diagnosis() + " " + r.TLSFailure)
+					if r.Close != 0 {
+						note += fmt.Sprintf(" · WS %d", r.Close)
+					}
 				}
 				details.Rows = append(details.Rows, []string{r.ID[:min(8, len(r.ID))], r.Name, s.Name, s.Status, strconv.Itoa(s.MS), note})
 			}

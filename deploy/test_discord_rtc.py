@@ -21,10 +21,32 @@ class RTC(unittest.TestCase):
         self.probe = Probe(dict(Guild='1', Channel='2', Token='synthetic', Timeout=10, Duration=0))
 
     def test_validate(self):
-        self.assertEqual(endpoint('test.discord.media:2048'), ('test.discord.media', 2048))
+        self.assertEqual(endpoint('test.discord.media:2048'), ('test.discord.media', 2048, '/'))
+        for value, expected in [
+                ('test.discord.media', ('test.discord.media', 443, '/')),
+                ('voice.discord.gg:443/', ('voice.discord.gg', 443, '/')),
+                ('WSS://TEST.discord.media.:2087/123456789/', ('test.discord.media', 2087, '/123456789/')),
+                ('seas.discord.media:443/123456789012345678', ('seas.discord.media', 443, '/123456789012345678'))]:
+            self.assertEqual(endpoint(value), expected)
         for bad in ['localhost', 'discord.media.example.org', 'user@host.discord.gg', 'host.discord.media/foo']:
             with self.assertRaises(Failure):
                 endpoint(bad)
+        for value, cause in [
+                (None, 'ENDPOINT_FORMAT'), ('', 'ENDPOINT_FORMAT'),
+                ('ws://test.discord.media', 'ENDPOINT_SCHEME'),
+                ('test.discord.media:65536', 'ENDPOINT_PORT'), ('test.discord.media:bad', 'ENDPOINT_PORT'),
+                ('test.discord.media:0', 'ENDPOINT_PORT'), ('test.discord.media:', 'ENDPOINT_PORT'),
+                ('test.discord.media.example.com', 'ENDPOINT_HOST'), ('127.0.0.1', 'ENDPOINT_HOST'),
+                ('test..discord.media', 'ENDPOINT_HOST'), ('-host.discord.media', 'ENDPOINT_HOST'),
+                ('test.discord.media/123?token=private', 'ENDPOINT_FORMAT'),
+                ('test.discord.media/123#x', 'ENDPOINT_FORMAT'), ('test.discord.media/%2f', 'ENDPOINT_FORMAT'),
+                ('test.discord.media/1\n', 'ENDPOINT_FORMAT'), ('test.discord.media//123', 'ENDPOINT_PATH'),
+                ('test.discord.media/1/2', 'ENDPOINT_PATH'), ('test.discord.media/../1', 'ENDPOINT_PATH'),
+                ('test.discord.media/18446744073709551616', 'ENDPOINT_PATH')]:
+            report = {}
+            with self.assertRaisesRegex(Failure, 'VOICE_SERVER_INVALID'):
+                endpoint(value, report)
+            self.assertEqual(report, {'Cause': cause})
         room = guild()
         check_channel(room, '3', '2')
         room['channels'][0]['permission_overwrites'] = [dict(id='1', deny='1024', allow='0')]
@@ -96,8 +118,10 @@ class RTC(unittest.TestCase):
         main = stream(False, [msg(10, hello), msg(11, None),
                              msg(0, dict(user=dict(id='3', bot=True), guilds=[dict(id='1')]), 'READY'),
                              msg(0, guild(), 'GUILD_CREATE'),
-                             msg(0, dict(guild_id='1', endpoint='test.discord.media', token='ephemeral'), 'VOICE_SERVER_UPDATE'),
-                             msg(0, dict(guild_id='1', user_id='3', channel_id='2', session_id='opaque'), 'VOICE_STATE_UPDATE')])
+                             msg(0, dict(guild_id='1', endpoint='old.discord.media', token='revoked'), 'VOICE_SERVER_UPDATE'),
+                             msg(0, dict(guild_id='1', endpoint=None), 'VOICE_SERVER_UPDATE'),
+                             msg(0, dict(guild_id='1', user_id='3', channel_id='2', session_id='opaque'), 'VOICE_STATE_UPDATE'),
+                             msg(0, dict(guild_id='1', endpoint='test.discord.media', token='ephemeral'), 'VOICE_SERVER_UPDATE')])
         voice = stream(True, [msg(8, hello), None, msg(2, dict(ip='8.8.8.8', port=50000, ssrc=123, modes=MODES)),
                               b'\x00\x01\x19' + sender,
                               msg(4, dict(mode=MODES[0], secret_key=list(range(32)), dave_protocol_version=1))])
@@ -109,6 +133,8 @@ class RTC(unittest.TestCase):
             self.assertEqual(r['Status'], 'PASS', r)
             self.assertEqual([s['Name'] for s in r['Steps'] if s['Status'] != 'PASS'],
                              [p+'_'+s for p in ('gateway', 'voice') for s in ('dns','tcp','tls','ws')])
+            self.assertEqual(r['Host'], 'test.discord.media')
+            self.assertFalse(r['Routed'])
             self.assertEqual(r['Received'], 2)
             self.assertEqual(r['Audio'], 'NOT_TESTED')
             self.assertIsNone(json.loads(main.ws.send.call_args.args[0])['d']['channel_id'])
@@ -128,10 +154,13 @@ class RTC(unittest.TestCase):
 
         sender = b'\x40\x41' + davey.generate_p256_keypair().public + b'\x00\x01\x08' + bytes(8)
         seen = []
+        left = threading.Event()
         def gateway(ws):
             def send(op, data, name=None):
                 ws.send(json.dumps(dict(op=op, d=data, t=name)))
             voice = 'v=8' in ws.request.path
+            if voice:
+                seen.append(ws.request.path)
             send(8 if voice else 10, dict(heartbeat_interval=1500))
             try:
                 for raw in ws:
@@ -154,9 +183,9 @@ class RTC(unittest.TestCase):
                         send(0, guild(), 'GUILD_CREATE')
                     elif op == 4 and data['channel_id']:
                         send(0, dict(guild_id='1', user_id='3', channel_id='2', session_id='opaque'), 'VOICE_STATE_UPDATE')
-                        send(0, dict(guild_id='1', endpoint='test.discord.media', token='ephemeral'), 'VOICE_SERVER_UPDATE')
+                        send(0, dict(guild_id='1', endpoint='test.discord.media:443/123456789012345678', token='ephemeral'), 'VOICE_SERVER_UPDATE')
                     elif op == 4:
-                        seen.append('left')
+                        left.set()
             except ConnectionClosed:
                 pass
 
@@ -172,9 +201,11 @@ class RTC(unittest.TestCase):
                             '-subj','/CN=test','-addext','subjectAltName=DNS:gateway.discord.gg,DNS:test.discord.media',
                             '-keyout',key,'-out',cert],check=True,capture_output=True)
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            # Keep post-handshake TLS tickets out of the synchronous WS fixture.
+            ctx.num_tickets = 0
             ctx.load_cert_chain(cert,key)
             udp.bind(('127.0.0.1', 0))
-            udp.settimeout(8)
+            udp.settimeout(12)
             with serve(gateway,'127.0.0.1',0,ssl=ctx) as server:
                 target = server.socket.getsockname()
                 getaddrinfo = socket.getaddrinfo
@@ -191,14 +222,22 @@ class RTC(unittest.TestCase):
                         api.status = 200
                         api.read.return_value = b'{"id":"3","bot":true}'
                         r = self.probe.run()
+                    # The listener and WebSocket handlers run on different threads.
+                    # Closing the connection does not join the handler reading op 4.
+                    if r['Status'] == 'PASS':
+                        self.assertTrue(left.wait(timeout=3), 'gateway did not receive disconnect')
                 finally:
                     server.shutdown()
                     thread.join()
                 self.assertEqual(r['Status'], 'PASS', r)
                 self.assertGreaterEqual(r['VoiceACK'], 2)
                 self.assertTrue(all(s['Status']=='PASS' for s in r['Steps']))
+                self.assertIn('/123456789012345678?v=8', seen)
+                self.assertTrue(r['Routed'])
+                self.assertEqual(r['Host'], 'test.discord.media')
+                self.assertEqual(r['Voice']['SNI'], 'test.discord.media')
+                self.assertNotIn('123456789012345678', json.dumps(r))
                 self.assertIn(('key',26), seen)
-                self.assertIn('left', seen)
                 self.assertEqual(seen.count(74), 2)
 
     def test_separate_heartbeat_mapping_and_recheck(self):
