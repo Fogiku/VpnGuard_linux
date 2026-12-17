@@ -77,7 +77,7 @@ f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/Fogiku/VpnGuard_linu
 
 [План развития до 2.0 и критерии приёмки](ROADMAP_2_0.md)
 
-Аудит базовой версии 1.9 и этапы перехода к 2.0 описаны в [программе развития](PLATFORM_INTEGRATION_READINESS.md).
+Главный приоритет разработки — [Platform Core v2.0](docs/core-v2/README.md). Для сравнения доступен [исторический аудит версии 1.9](PLATFORM_INTEGRATION_READINESS.md).
 
 Порядок выбора задачи и передачи работы между исполнителями описан в [AGENTS.md](AGENTS.md).
 

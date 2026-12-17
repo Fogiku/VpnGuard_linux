@@ -1,0 +1,14 @@
+package,go_files,test_files,pass,skip,fail,imports_internal,imports_external
+vpnguard,183,152,413,35,0,vpnguard/internal/command vpnguard/internal/dnsmodel vpnguard/internal/flowml vpnguard/internal/panelapi vpnguard/internal/probe vpnguard/internal/provider vpnguard/internal/provider/amnezia vpnguard/internal/provider/meduza vpnguard/internal/provider/wireguard vpnguard/internal/routing vpnguard/internal/storage vpnguard/internal/work,github.com/gorilla/websocket github.com/quic-go/quic-go github.com/quic-go/quic-go/http3 golang.org/x/crypto/ssh golang.org/x/net/dns/dnsmessage
+vpnguard/internal/command,3,2,5,0,0,,
+vpnguard/internal/dnsmodel,2,1,2,0,0,,golang.org/x/net/dns/dnsmessage
+vpnguard/internal/flowml,1,1,5,0,0,,
+vpnguard/internal/panelapi,1,1,1,0,0,,
+vpnguard/internal/probe,2,1,4,0,0,vpnguard/internal/work,
+vpnguard/internal/provider,1,1,1,0,0,,
+vpnguard/internal/provider/amnezia,1,0,0,0,0,vpnguard/internal/provider/wireguard,
+vpnguard/internal/provider/meduza,1,0,0,0,0,,
+vpnguard/internal/provider/wireguard,1,0,0,0,0,,
+vpnguard/internal/routing,1,1,1,0,0,vpnguard/internal/dnsmodel,
+vpnguard/internal/storage,3,1,3,0,0,,
+vpnguard/internal/work,4,2,5,0,0,,

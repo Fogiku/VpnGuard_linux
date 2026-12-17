@@ -1,0 +1,126 @@
+file,nft,ip,flow,vpn,unit,sysctl,store
+adaptive_applications.go,,,,,,,164
+ai_journal.go,,,,,,,54 77
+core.go,,,,,,,155 159 172 177
+dependencies.go,81,80,82,84 87 88 155 196,97,,
+deploy/audit_conntrack_marks.py,,,2 30 34 47 62,,,,
+deploy/build_release.py,,,,,,,58
+deploy/capture_baseline.py,35,26 33 34,,25 39 48 50,36 47,,38 57
+deploy/compare_client_profiles.py,,,,,,29,
+deploy/flow_events.py,,,2 47,,,,
+deploy/flow_snapshot.py,253 379 461 462 469 470 474 560 719,520,2 55 58 82 91 99 149 162 182 191 725,267,,,
+deploy/guarded_update.py,141 143 168,91 147 159 161 162 165 167 382,,22 127 180 181 187 188 191 199 329,185 265 268 304 308 321 332 339 369 374 375 377 393 450 508,,49 52 250 261 266 276 313 319 333
+deploy/install_ubuntu.py,28 359,480,29,292 294 295 300 356 456 480,306 413 444 448 449 453 456 457,387 391 445 447 459,75 77
+deploy/install_whitelist_bypass.py,,,,,51,,29 31
+deploy/local_ai_setup.py,,,,,86 109 110 115 119,,108
+deploy/ndpi_offline_probe.py,,,,,,,76
+deploy/olcrtc-link-up.sh,,3 4,,,,,
+deploy/passive_dpi.py,,67,,211,,,
+deploy/probe_live_wireguard.py,42 70 72 73 74 75 85 86 99 100 102 106,65 67 78 79 80 110 111,,37 45 46 49 50 51 52 68 77 108 114,,,
+deploy/probe_route_confirmation.py,,,,,31,,42 52
+deploy/probe_update_timer.py,,,,,45,,24 37 38 39 40 41
+deploy/replay_blockcheck.py,,16 18,,,,,26
+deploy/replay_gateway_boundary.py,,,,59 60,,,23
+deploy/replay_panel_navigation.py,369 370,,,,,,40 42
+deploy/replay_setup_web.py,,,,57,,,39
+deploy/repository_install.py,,,,,,,17
+deploy/reserve_pool_net.py,,25 27 34 57,38,,,38,21 37 38
+deploy/reserve_pool_probe.py,309 373 374 411 412 419 420 423 430 470 488 659,402,431 432,,,431,59 308 309
+deploy/reserve_pool_setup.sh,7,,,,,38,
+deploy/route_guard.py,138 141,104 121 123 126 133 136,,47,192 200 240,,37 149 226 228
+deploy/route_trial.py,38 40,17 26 27 28 29 35 41,,,,,
+deploy/run_client_comparison.sh,,60,,,,,
+deploy/session_path.py,13 14 29 43 47 50 68,,1,,,,
+deploy/setup_web.py,396,59 67,,,,,142 150 151
+deploy/trace_video_path.py,87 89 95 100 101 110 126,64,,,,,
+deploy/vpnguard-ingress-guard.service,5,,,,12,,
+deploy/vpnguard-nfqws2.service,,,,,9,,
+deploy/vpnguard-olcrtc-adapter.service,,,,,8,,
+deploy/vpnguard-olcrtc-peer@.service,,,,,10,,
+deploy/vpnguard-whitelist-bypass.service,,,,,12,,
+deploy/vpnguard.service,,,,,10,,
+deploy/zapret_trial.py,31 32 90,80,,,,,
+development.go,,,17 18,,,,
+diagnostic_events.go,,,,40,,,
+diagnostic_snapshot.go,,,,31,,,
+dns_coverage.go,43 56 71 128,,,,,,
+dns_policy.go,323 330,,,,,,
+dpi_history.go,,,84,,,,
+egress.go,88 90 96,,,92,,,
+egress_experience.go,,,,,,,27
+egress_recovery.go,118 167,,,,,,
+egress_registry_report.go,,,94,,,,
+egress_standby.go,,,,143 150,158 173 196 228,,
+flow_feedback.go,,,,,,,192
+flow_reset.go,,,66,,,,
+import_commit.go,,,,,,,87
+ingress.go,161 207 281 297,,,121,,,
+ingress_boot_unit.go,,,,,21 31 37,,49
+ingress_enroll.go,244,302,,,,,256
+ingress_service.go,,,,16 18,153,,139
+internal/provider/meduza/cli.go,,77,,,,,
+internal/storage/atomic.go,,,,,,,49
+internal/storage/log.go,,,,,,,41 73
+lan_discovery.go,60 74,,,,,,198
+lan_presence.go,,21,,,,,
+lan_topology.go,,29,,,,,
+main.go,190,41,,36 497,,,501
+mod_awg.go,,,,41 155 161 276 309 365 368 403 435 565,444 445,,467 508 579
+mod_basic.go,,38,,100,,225 228,
+mod_dns.go,,265,,,,,
+mod_flows.go,436,,86 90 178 182 192 413 419,,,,
+mod_meduza.go,,1423,,132 151 395 491 542,614 951 1195 1378 1383,,426 943 950
+mod_olcrtc_server.go,,,,,286 349 351,,391 415
+mod_remote.go,370 440 451,66 439,,445 448 467 475 476,461 462 470,441,
+mod_strategies.go,,,,,,,443
+mod_tunnel_exit.go,209 221,101,,89,89,,
+mod_wg.go,,,,70 72 75 475 480,474 1010 1011,,197 202
+mod_whitelist_bypass.go,,,,,31 118 119 129 146 150,,
+mod_zapret2.go,182 184 188 285 286 287 290,175 271 291 295,,,732 805,,255 542 726 821 836
+module_lifecycle.go,,,,46 278,150 155 361 411,,
+netplan_preflight.go,,47 67 101 151,,,,,
+netplan_transaction.go,,22 23 126 199 290 292 488,,,289,95,173 180 185 188
+network_telemetry.go,116 366 381 384 431 474 476,,,,,,
+olcrtc_status.go,,,,,18,,
+panel_features.go,,,,32 59,,,
+recovery_application_search.go,,,,,,,179 184
+recovery_optimizer.go,,,,,,,45
+recovery_strategies.go,,,,,,,85
+releases.go,71 86 117,82,56 67 71 112,,,,
+repository_update.go,,,,,155 202 207,,192
+reserve_pool.go,,,,,,,252 369
+reserve_search.go,,,,,,,76
+route_assignments.go,,108 112,,,,,209
+route_journal.go,147,,,,170 284,,77 81 153 163 215 219 231 262 268 277 413
+route_kernel_check.go,25 27 67,,,,,,
+route_reconcile.go,125 150 184 200,,,,,,
+route_resources.go,,,,22,,,
+route_snapshot.go,13 22 29 42 53 55 58 60 66 124 126 185 190 192,141 151 154 157 159 175 180,,,,,
+route_trial.go,22 68 87 96,,,,,,
+routes.go,411 423 457 460 462 463 496 500 666 843 848 850 883 906 974 981 985 1038 1083 1112 1113 1121 1161 1168 1169 1386,1150 1173,,95,,,122 125 1255 1343
+service_learning.go,,,,,,,212
+session_path.go,68,,27,,,,
+setup.go,,,,47,,,
+sim.go,199 201,,,44 128 221 228 243 245 290 491 502 505,83 175,252,538 544
+strategy_analysis.go,,,,,,,266
+strategy_controller.go,69,69,,,,,610
+strategy_ledger.go,,,,,,,94
+strategy_rtc.go,,,,,,,111 137 262 267
+strategy_rtc_dashboard.go,33 123,,,,,,
+sys.go,,,,,101,,24 25 74 75 77
+telemetry.go,,,,,,,106 237
+traffic_window.go,,,,135,,,
+video_path.go,44,,,,,,
+web.go,837,742,,110 421,,,516
+web_network.go,,94,,,,,
+wg_boot_guard.go,29 48 116 126 144,,,120 145,149,,
+wg_commit.go,,,,88 103 105 108 114 204,96 97 198,,138 210
+wg_journal.go,,,,,,,53 73 86 102 107 109 122 156 158
+wg_module.go,92 101 110,,,34 101,54 64 106,,102
+zapret_application_profiles.go,,,,,164,,160 326 379
+zapret_compare.go,,,,,,,213 270 434
+zapret_draft.go,,,,,,,109 307
+zapret_learning.go,,,,,,,87
+zapret_recovery_probe.go,62 63 76 81 118 121 127,80 122 125,,,,,
+zapret_reserve.go,,,,,,,234
+zapret_trial.go,76 81,,,,,,
