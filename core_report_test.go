@@ -41,7 +41,7 @@ func TestCoreReportPanelBoundary(t *testing.T) {
 				OK     bool
 				Result coreReport
 			}
-			if json.Unmarshal(rec.Body.Bytes(), &v) != nil || !v.OK || !v.Result.Simulation || v.Result.Inventory != nil || v.Result.Version != Version || rec.Header().Get("Cache-Control") != "no-store" {
+			if json.Unmarshal(rec.Body.Bytes(), &v) != nil || !v.OK || !v.Result.Simulation || v.Result.Inventory != nil || v.Result.RoutingIPv4 != nil || v.Result.Version != Version || rec.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("unexpected simulator report: %s", rec.Body.String())
 			}
 		}
@@ -65,11 +65,41 @@ func TestCoreReportEmbeddedCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := raw.(coreReport)
-	if out.Simulation || out.Inventory["network"] == nil || out.Inventory["runningMatches1_9_173"] != nil {
+	if out.Simulation || out.RoutingIPv4 == nil || out.Inventory["cpu"] == nil || out.Inventory["network"] == nil || out.Inventory["runningMatches1_9_173"] != nil {
 		t.Fatal("invalid report fields")
 	}
 	b, _ := json.Marshal(out)
 	if strings.Contains(string(b), DataDir) {
 		t.Fatal("local path in report")
+	}
+}
+
+func TestCoreRouteInventory(t *testing.T) {
+	entries := append(legacyRouteResources(), routeResource{"private", 0x22, 0xffffffff, "103", 1103})
+	rules := "0: from all lookup 255\n1103: from all fwmark 0x22 lookup 103\n" +
+		"1201: from all fwmark 0x40000000/0x40000000 lookup 254\n" +
+		"1200: from all fwmark 0x13 lookup 254\n1200: from all fwmark 0x14 lookup main\n" +
+		"1103: from 192.0.2.1 fwmark 0x22 lookup 103\n1199: from all fwmark 0x10/0xf0 lookup 555"
+	routes := "default dev private table 103\n192.0.2.1 dev private table 103\n"
+	out := summarizeCoreRoutes(entries, true, &rules, &routes)
+	if *out.UnmatchedRules != 3 || *out.OverlappingMarks != 2 || *out.Resources[6].DedicatedRoutes != 2 || out.Resources[2].DedicatedRoutes != nil || out.Resources[4].MatchingRules != nil {
+		t.Fatal("incorrect shared table or overlap attribution")
+	}
+	for _, i := range []int{2, 3, 5, 6} {
+		if *out.Resources[i].MatchingRules != 1 {
+			t.Fatalf("incorrect match %d", i)
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil || strings.Contains(string(b), "private") || strings.Contains(string(b), "192.0.2.1") || entries[6].Owner != "private" {
+		t.Fatal("private data or registry mutation")
+	}
+	partial := summarizeCoreRoutes(entries, false, nil, nil)
+	if partial.Source != "fallback" || partial.UnmatchedRules != nil || partial.Resources[0].DedicatedRoutes != nil || partial.Resources[1].MatchingRules != nil {
+		t.Fatal("missing readings reported as zero")
+	}
+	entries[0].Owner = "private"
+	if summarizeCoreRoutes(entries, true, &rules, &routes) != nil {
+		t.Fatal("invalid registry accepted")
 	}
 }

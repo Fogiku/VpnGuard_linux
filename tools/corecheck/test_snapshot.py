@@ -11,6 +11,8 @@ import core_snapshot as snap
 class FieldSnapshot(unittest.TestCase):
     def test_no_secrets_or_identifiers(self):
         def output(*cmd):
+            if cmd[0] == "ethtool":
+                raise FileNotFoundError()
             if cmd[0] == "ip":
                 return '[{"address":"192.0.2.1","ifname":"private"}]'
             if cmd[0] == "nft":
@@ -85,3 +87,65 @@ class FieldSnapshot(unittest.TestCase):
         with patch.object(snap, "LIMIT", 8):
             self.assertIsNone(snap.probe(lambda: snap.command("printf", "123456789")))
         self.assertIsNone(snap.probe(lambda: snap.command("false")))
+
+    def test_cpu_memory_and_nic(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(snap, "PROC", Path(d)), \
+                patch.object(snap, "SYS", Path(d)):
+            def put(file, text):
+                p = Path(d) / file
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text + "\n")
+
+            put("cpuinfo", "model name\t: Intel(R) N200\ncpu MHz\t: 818.5\nflags\t: fpu")
+            put("class/hwmon/hwmon1/name", "coretemp")
+            put("class/hwmon/hwmon1/temp1_input", "44100")
+            put("meminfo", "MemTotal:    8000000 kB\nSwapTotal: 0 kB")
+            put("devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq", "3700000")
+            put("class/net/private/device/vendor", "0x10ec")
+            put("class/net/private/device/current_link_speed", "5.0 GT/s PCIe")
+            put("class/net/private/device/msi_irqs/40", "msi")
+            put("irq/40/effective_affinity_list", "0-3")
+            put("class/net/private/speed", "-1")
+            put("class/net/private/queues/rx-0/test", "")
+            with patch.object(snap, "command", side_effect=FileNotFoundError):
+                info = snap.snapshot(Path(d))
+            self.assertTrue(info["intelN200"])
+            self.assertEqual(info["cpu"]["sampleMHzMin"], 818.5)
+            self.assertEqual(info["cpu"]["maxMHz"], 3700)
+            self.assertEqual(info["cpu"]["hottestC"], 44.1)
+            self.assertIsNone(info["memory"]["MemAvailableKiB"])
+            self.assertEqual(info["memory"]["SwapTotalKiB"], 0)
+            self.assertEqual(info["nics"][0]["irq"]["effectiveCPULists"], ["0-3"])
+            self.assertIsNone(info["nics"][0]["speedMbps"])
+            self.assertIsNone(info["nics"][0]["offloads"])
+            self.assertEqual(info["nics"][0]["pci"]["linkGTs"], 5.0)
+            with patch.object(snap, "command", side_effect=[
+                    '[{"ifname":"private","xdp":{"attached":"drv"}}]',
+                    "rx-hashing: on\ntx-checksumming: off [fixed]\nprivate: on",
+                    "Combined: 4\nCurrent hardware settings:\nCombined: 2"]):
+                card, = snap.nic_inventory()
+            self.assertEqual(card["xdp"], "driver")
+            self.assertEqual(card["channels"]["active"]["combined"], 2)
+            self.assertTrue(card["offloads"]["rx-hashing"])
+            self.assertFalse(card["offloads"]["tx-checksumming"])
+            self.assertNotIn("private", json.dumps([card, info]))
+            put("cpuinfo", "Hardware: ARM")
+            self.assertIsNone(snap.cpu_info()["model"])
+
+    def test_timer_roles_and_permissions(self):
+        with patch.object(snap, "command", side_effect=[
+                "vpnguard-timer-probe-private.timer loaded active waiting",
+                "Triggers=vpnguard-timer-probe-private.service\nTransient=yes\nFragmentPath=/run/private",
+                "LoadState=loaded\nUser=private\nNoNewPrivileges=yes\nCapabilityBoundingSet=cap_net_admin"]):
+            counts, details = snap.timers()
+        self.assertEqual(counts["other"], 1)
+        self.assertEqual(details[0]["roleHint"], "timer-probe")
+        self.assertTrue(details[0]["pairedService"])
+        self.assertFalse(details[0]["service"]["root"])
+        self.assertTrue(details[0]["service"]["netAdminBound"])
+        self.assertNotIn("private", json.dumps(details))
+        with patch.object(snap, "command", side_effect=[
+                "vpnguard-private.timer loaded active waiting", "Triggers=private.service"]):
+            _, details = snap.timers()
+        self.assertEqual(details[0]["roleHint"], "unknown")
+        self.assertIsNone(details[0]["service"])

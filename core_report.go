@@ -25,6 +25,7 @@ type coreReport struct {
 	Simulation  bool                       `json:"simulation"`
 	CapturedUTC string                     `json:"capturedUtc"`
 	Inventory   map[string]json.RawMessage `json:"inventory"`
+	RoutingIPv4 *coreRouteReport           `json:"routingIPv4"`
 }
 
 func collectCoreReport(ctx context.Context, _ map[string]json.RawMessage) (any, error) {
@@ -38,6 +39,8 @@ func collectCoreReport(ctx context.Context, _ map[string]json.RawMessage) (any, 
 		return report, nil
 	}
 	parent, release := gatewayCommands.Bind(ctx)
+	parent, cancel := context.WithTimeout(parent, 40*time.Second)
+	defer cancel()
 	defer release()
 	output, _, code := command.Run(parent, 40*time.Second, coreSnapshotScript, "/usr/bin/python3",
 		[]string{"-I", "-B", "-", "--data=" + DataDir}, true, nil)
@@ -47,5 +50,6 @@ func collectCoreReport(ctx context.Context, _ map[string]json.RawMessage) (any, 
 	}
 	// Only the standalone baseline tool compares to the historic 1.9.173 tag.
 	delete(report.Inventory, "runningMatches1_9_173")
+	report.RoutingIPv4 = collectCoreRouting(parent)
 	return report, nil
 }

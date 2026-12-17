@@ -64,3 +64,33 @@ class PolicyContract(unittest.TestCase):
             for missing in item:
                 with self.subTest(kind=item["kind"], missing=missing):
                     self.assertFalse(self.validate.is_valid({k: v for k, v in item.items() if k != missing}))
+
+
+class PlatformContract(unittest.TestCase):
+    def test_messages(self):
+        schema = json.loads((CONTRACTS / "platform.schema.json").read_text())
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema, format_checker=FORMATS)
+        messages = json.loads((CONTRACTS / "platform.example.json").read_text())
+        for msg in messages:
+            validator.validate(msg)
+        manifest, observation, command, receipt = messages
+        self.assertEqual(manifest["moduleId"], observation["producer"])
+        for k in ("operationId", "correlationId", "phase", "epoch", "planDigest"):
+            self.assertEqual(command[k], receipt[k])
+        _, result, event = json.loads((CONTRACTS / "example.json").read_text())
+        self.assertEqual(result["planDigest"], receipt["planDigest"])
+        self.assertEqual(event["generation"], command["generation"])
+        validator.validate(dict(receipt, status="refused", error="stale_epoch"))
+        validator.validate(dict(receipt, status="unknown", error="timeout"))
+        for msg, change in [
+            (manifest, dict(permissions=["network.write"])), (manifest, dict(apiVersions=[])),
+            (manifest, dict(limits={})), (manifest, dict(artifactDigest="invalid")),
+            (observation, dict(confidence=101)), (observation, dict(clientId="")),
+            (observation, dict(route="direct")), (observation, dict(expiresAt="never")),
+            (command, dict(epoch=0)), (command, dict(owner="classifier")),
+            (command, dict(shell="untrusted")), (receipt, dict(status="committed")),
+            (receipt, dict(error="timeout")), (receipt, dict(status="unknown")),
+        ]:
+            with self.subTest(change=change):
+                self.assertFalse(validator.is_valid(dict(msg, **change)))

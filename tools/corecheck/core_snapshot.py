@@ -21,12 +21,16 @@ REFERENCE = {
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "SYSTEMD_COLORS": "0"}
 LIMIT = 4 << 20
 JOURNALS = ("routes", "netplan", "release", "wg")
+DEADLINE = None
 TIMERS = ("routes", "netplan", "update")
 
 
 def command(*args):
     """Bound local command output and runtime. Never forward diagnostics."""
-    deadline = time.monotonic() + 5
+    now = time.monotonic()
+    deadline = min(now + (1 if args[0] == "ethtool" else 4), DEADLINE or now + 5)
+    if now >= deadline:
+        raise OSError("budget")
     output = bytearray()
     with subprocess.Popen(args, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as proc, selectors.DefaultSelector() as poll:
@@ -50,7 +54,7 @@ def command(*args):
 def probe(read):
     try:
         return read()
-    except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired, RecursionError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired, RecursionError):
         return None
 
 
@@ -131,10 +135,41 @@ def live_binary(data):
     return {"activePid": True, "sha256": sha, "options": options}
 
 
+def properties(unit, keys):
+    raw = command("systemctl", "show", unit, "--property=" + ",".join(keys), "--no-pager")
+    return dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+
+
+def service_summary(unit):
+    props = properties(unit, ["ActiveState", "LoadState", "User", "NoNewPrivileges", "CapabilityBoundingSet"])
+    if props.get("LoadState") != "loaded":
+        return None
+    user = props.get("User")
+    caps = props.get("CapabilityBoundingSet")
+    return {"active": props.get("ActiveState") == "active" if "ActiveState" in props else None,
+            "root": user in ("", "root", "0") if user is not None else None,
+            "noNewPrivileges": {"yes": True, "no": False}.get(props.get("NoNewPrivileges")),
+            "netAdminBound": "cap_net_admin" in caps.lower().split() if caps is not None else None}
+
+
+def timer_summary(unit):
+    props = properties(unit, ["Triggers", "Transient", "FragmentPath"])
+    path = props.get("FragmentPath", "")
+    service = props.get("Triggers", "")
+    linked = re.fullmatch(r"vpnguard-[\w.-]{1,220}\.service", service)
+    purpose = next((role for role in (*TIMERS, "timer-probe", "cleanup", "backup", "health", "maintenance")
+                    if unit.startswith(("vpnguard-" + role + "-", "vpnguard-" + role + "."))), "unknown")
+    return {"roleHint": purpose, "transient": {"yes": True, "no": False}.get(props.get("Transient")),
+            "source": next((k for k in ("run", "etc", "usr", "lib") if path.startswith("/" + k + "/")), None),
+            "pairedService": service == unit[:-6] + ".service" if service else None,
+            "service": probe(lambda: service_summary(service)) if linked else None}
+
+
 def timers():
     lines = command("systemctl", "list-units", "--type=timer", "--state=active,activating",
                     "--plain", "--no-pager", "--no-legend", "vpnguard-*.timer")
     counts = dict.fromkeys((*TIMERS, "other"), 0)
+    details = []
     for line in lines.splitlines():
         if not line.strip():
             continue
@@ -143,7 +178,9 @@ def timers():
             raise ValueError()
         key = next((k for k in TIMERS if name.startswith("vpnguard-" + k + "-")), "other")
         counts[key] += 1
-    return counts
+        if len(details) < 8 and re.fullmatch(r"vpnguard-[\w.-]{1,220}\.timer", name):
+            details.append(probe(lambda: timer_summary(name)))
+    return counts, details
 
 
 def journals(directory):
@@ -163,24 +200,164 @@ def nft_tables():
     if not isinstance(items, list) or any(not isinstance(i, dict) for i in items):
         raise ValueError()
     tables = [i["table"] for i in items if "table" in i]
-    return {"total": len(tables), "inetVpnGuard": any(
-        t["family"] == "inet" and t["name"] == "vpnguard" for t in tables)}
+    roles = dict.fromkeys(("policy", "ingress", "boot", "probe", "other"), 0)
+    for table in tables:
+        name = table["name"]
+        role = "other"
+        if table["family"] == "inet" and isinstance(name, str):
+            role = {"vpnguard": "policy", "vpnguard_ingress": "ingress",
+                    "vpnguard_zapret_probe": "probe"}.get(name, "other")
+            if name.startswith("vpnguard_boot_"):
+                role = "boot"
+        roles[role] += 1
+    return {"total": len(tables), "inetVpnGuard": bool(roles["policy"]), "roleHints": roles}
+
+
+SYS = Path("/sys")
+PROC = Path("/proc")
+OFFLOADS = ("rx-checksumming", "tx-checksumming", "tcp-segmentation-offload",
+            "generic-segmentation-offload", "generic-receive-offload",
+            "large-receive-offload", "rx-hashing", "hw-tc-offload")
+CONFIG = ("BPF", "BPF_SYSCALL", "BPF_JIT", "DEBUG_INFO_BTF", "XDP_SOCKETS",
+          "NET_CLS_BPF", "NET_ACT_BPF", "NET_SCH_INGRESS", "NF_TABLES",
+          "NF_FLOW_TABLE", "NF_CONNTRACK", "NETFILTER_NETLINK_QUEUE")
+
+
+def value(path):
+    return probe(lambda: path.read_text().strip())
+
+
+def number(path):
+    n = probe(lambda: int(path.read_text()))
+    return n if n is not None and n >= 0 else None
+
+
+def cpu_info():
+    text = value(PROC / "cpuinfo") or ""
+    match = re.search(r"^model name\s*:\s*([a-zA-Z0-9 @+_.()/,-]{1,100})$", text, re.M)
+    model = " ".join(match[1].split()) if match else None
+    flags = re.search(r"^flags\s*:\s*(.*)$", text, re.M)
+    freqs = [float(f) for f in re.findall(r"^cpu MHz\s*:\s*(\d{1,6}(?:\.\d+)?)$", text, re.M)]
+    result = {"model": model, "hypervisorFlag": "hypervisor" in flags[1].split() if flags else None,
+              "sampleMHzMin": min(freqs, default=None), "sampleMHzMax": max(freqs, default=None)}
+    policies = list((SYS / "devices/system/cpu/cpufreq").glob("policy[0-9]*"))
+    for field, file, agg in (("minMHz", "cpuinfo_min_freq", min), ("maxMHz", "cpuinfo_max_freq", max)):
+        result[field] = agg((n / 1000 for p in policies if (n := number(p / file))), default=None)
+    current = [n / 1000 for p in policies if (n := number(p / "scaling_cur_freq"))]
+    if current:
+        result.update(sampleMHzMin=min(current), sampleMHzMax=max(current))
+    sensors = [p / "temp" for p in (SYS / "class/thermal").glob("thermal_zone*")
+               if value(p / "type") in {"x86_pkg_temp", "cpu-thermal"}]
+    for chip in (SYS / "class/hwmon").glob("hwmon*"):
+        if value(chip / "name") in {"coretemp", "k10temp", "zenpower"}:
+            sensors.extend(chip.glob("temp*_input"))
+    result["hottestC"] = max((n / 1000 for p in sensors if (n := number(p)) is not None and n <= 150000),
+                             default=None)
+    return result
+
+
+def memory_info():
+    readings = dict(re.findall(r"^(\w+):\s+(\d+) kB$", (PROC / "meminfo").read_text(), re.M))
+    return {k + "KiB": int(readings[k]) if k in readings else None
+            for k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")}
+
+
+def kernel_features():
+    release = platform.release()
+    config = value(Path("/boot") / ("config-" + release)) if re.fullmatch(r"[\w.+-]+", release) else None
+    features = {}
+    lines = set((config or "").splitlines())
+    for name in CONFIG:
+        match = re.search(r"^CONFIG_" + name + r"=([ymn])$", config or "", re.M)
+        disabled = "# CONFIG_" + name + " is not set" in lines
+        features[name] = match[1] if match else ("n" if disabled else None)
+    mounts = value(PROC / "mounts")
+    return {"config": features, "btfReadable": os.access(SYS / "kernel/btf/vmlinux", os.R_OK),
+            "bpffsMounted": any(l.split()[2:3] == ["bpf"] for l in mounts.splitlines()) if mounts else None,
+            "jitEnable": number(PROC / "sys/net/core/bpf_jit_enable")}
+
+
+def offloads(name):
+    output = command("ethtool", "-k", name)
+    parsed = dict(re.findall(r"^([\w-]+): (on|off)(?: \[fixed\])?$", output, re.M))
+    return {key: parsed[key] == "on" if key in parsed else None for key in OFFLOADS}
+
+
+def channels(name):
+    raw = command("ethtool", "-l", name)
+    limit, sep, active = raw.partition("Current hardware settings:")
+    if not sep:
+        return None
+
+    def parse(block):
+        return {k.lower(): int(v) for k, v in re.findall(r"^(RX|TX|Combined):\s*(\d+)$", block, re.M)}
+
+    return {"limit": parse(limit), "active": parse(active)}
+
+
+def interrupts(device):
+    entries = probe(lambda: list((device / "msi_irqs").iterdir()))
+    if entries is None:
+        return {"msiVectors": None, "legacyOrFirstIRQ": number(device / "irq")}
+    affinity = set()
+    for irq in entries:
+        if irq.name.isdecimal():
+            cpus = value(PROC / "irq" / irq.name / "effective_affinity_list")
+            if cpus and re.fullmatch(r"[0-9,-]{1,128}", cpus):
+                affinity.add(cpus)
+    return {"msiVectors": len(entries), "effectiveCPULists": sorted(affinity)[:32]}
+
+
+def pci_info(device):
+    def identifier(file):
+        code = value(device / file)
+        return code if code and re.fullmatch(r"0x[0-9a-f]{4}", code) else None
+
+    def rate(file):
+        m = re.fullmatch(r"(\d{1,3}(?:\.\d+)?) GT/s(?: PCIe)?", value(device / file) or "")
+        return float(m[1]) if m else None
+
+    return {"vendor": identifier("vendor"), "device": identifier("device"),
+            "linkGTs": rate("current_link_speed"), "width": number(device / "current_link_width"),
+            "maxLinkGTs": rate("max_link_speed"), "maxWidth": number(device / "max_link_width")}
+
+
+def xdp_modes():
+    rows = json.loads(command("ip", "-j", "-details", "link", "show"))
+    modes = {}
+    for row in rows:
+        xdp = row.get("xdp")
+        mode = xdp.get("attached") if isinstance(xdp, dict) else None
+        modes[row["ifname"]] = ({"drv": "driver", "generic": "generic", "offload": "offload",
+                                 "multi": "multi"}.get(mode, "present") if xdp else "notReported")
+    return modes
 
 
 def nic_inventory():
-    # Do not export interface names, addresses, PCI paths or serial numbers.
+    # Only numeric controller IDs and known module names can leave the collector.
     rows = []
-    for path in Path("/sys/class/net").iterdir():
-        if not (path / "device").exists():
+    modes = probe(xdp_modes) or {}
+    for path in (SYS / "class/net").iterdir():
+        device = path / "device"
+        if not device.exists():
             continue
-        driver = probe(lambda: (path / "device/driver").resolve(strict=True).name)
+        driver = probe(lambda: (device / "driver").resolve(strict=True).name)
+        valid = re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}", path.name)
         rows.append({
-            "driver": driver if driver in {"igc", "igb", "e1000e", "ixgbe", "i40e", "ice",
-                                           "r8169", "r8125", "r8152", "virtio_net"} else "other",
+            "driver": driver if driver in {"igc", "igb", "e1000", "e1000e", "ixgbe", "i40e", "ice",
+                                           "r8169", "r8168", "r8125", "r8126", "r8152", "virtio_net",
+                                           "tg3", "bnx2", "atlantic", "mlx5_core", "iwlwifi", "igbvf",
+                                           "ax88179_178a", "cdc_ether", "cdc_ncm", "xhci_hcd"} else "other",
             "rxQueues": len(list((path / "queues").glob("rx-*"))),
             "txQueues": len(list((path / "queues").glob("tx-*"))),
-            "mtu": probe(lambda: int((path / "mtu").read_text())),
+            "mtu": number(path / "mtu"), "speedMbps": number(path / "speed"),
+            "pci": pci_info(device), "irq": interrupts(device),
+            "offloads": probe(lambda: offloads(path.name)) if valid else None,
+            "channels": probe(lambda: channels(path.name)) if valid else None,
+            "xdp": modes.get(path.name),
         })
+        if len(rows) == 32:
+            break
     return sorted(rows, key=lambda item: json.dumps(item, sort_keys=True))
 
 
@@ -197,16 +374,21 @@ def snapshot(data):
             "rules": probe(lambda: ip_count("-" + family, "rule", "show")),
             "routes": probe(lambda: ip_count("-" + family, "route", "show", "table", "all")),
         }
+    cpu = probe(cpu_info)
+    model = (cpu or {}).get("model")
+    counts, details = probe(timers) or (None, None)
     return {
         "schema": "vpnguard.inventory.v1",
         "capturedUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "arch": arch, "kernel": release[0] if release else None,
-        "intelN200": probe(lambda: bool(re.search(r"\bIntel\b.*\bN200\b", Path("/proc/cpuinfo").read_text()))),
+        "cpu": cpu, "memory": probe(memory_info), "linux": probe(kernel_features),
+        "intelN200": bool(re.search(r"\bIntel\b.*\bN200\b", model, re.I)) if model else None,
         "logicalCPUs": os.cpu_count(), "nics": probe(nic_inventory),
         "installedSha256": installed, "service": live,
         "sameBinary": running == installed if running and installed else None,
         "runningMatches1_9_173": running == REFERENCE[arch] if running and arch in REFERENCE else None,
-        "activeTimers": probe(timers),
+        "activeTimers": counts, "timerDetails": details,
+        "daemonPrivileges": probe(lambda: service_summary("vpnguard.service")),
         "pendingFiles": probe(lambda: journals(data)) if options.get("dataMatches") else None,
         "network": network,
     }
@@ -215,4 +397,5 @@ def snapshot(data):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("/var/lib/vpnguard"))
-    print(json.dumps(snapshot(parser.parse_args().data), indent=2))
+    DEADLINE = time.monotonic() + 25
+    print(json.dumps(snapshot(parser.parse_args().data)))

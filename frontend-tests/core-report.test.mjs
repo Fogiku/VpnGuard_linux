@@ -27,3 +27,13 @@ test('Core snapshot uses the authenticated panel API without a route confirmatio
   const { requestCoreReport } = createRequests({refresh: () => assert.fail('unexpected refresh')});
   assert.deepEqual(await requestCoreReport(), request);
 });
+
+test('Hardware notes distinguish observations from a missing reading', () => {
+  const inventory = {cpu:{model:'Intel(R) N200'}, memory:{MemTotalKiB:8388608},
+    timerDetails:[null, {roleHint:'unknown'}]};
+  const text = reportSummary({inventory, routingIPv4:{overlappingMarks:1}});
+  for (const part of ['Intel(R) N200', '8.0 ГиБ', 'таймеров неизвестно', 'пересечения меток']) {
+    assert.ok(text.includes(part));
+  }
+  assert.doesNotMatch(reportSummary({inventory:{memory:{MemTotalKiB:null}}}), /ГиБ|пересечения/);
+});

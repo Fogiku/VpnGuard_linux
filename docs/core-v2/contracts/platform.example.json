@@ -1,0 +1,29 @@
+[
+  {
+    "kind":"module.manifest", "schemaVersion":1, "moduleId":"classifier", "version":"1.0.0",
+    "artifactDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "signatureId":"sig-1", "apiVersions":[1], "sdkVersions":[1], "dependencies":[],
+    "capabilities":["flow.classifier"], "permissions":["flow.observe"],
+    "limits":{"memoryMiB":64,"cpuMillis":250,"fds":64,"queueBytes":262144},
+    "dataVersion":1, "migrationVersion":1
+  },
+  {
+    "kind":"flow.observed", "schemaVersion":1, "eventId":"seen-1", "producer":"classifier",
+    "profileId":"home", "clientId":"pc1", "flowId":"flow-5", "generation":23, "sequence":1,
+    "timestamp":"2026-12-17T08:00:06Z", "expiresAt":"2026-12-17T08:00:36Z",
+    "correlationId":"session-43", "causationId":"sample-5", "classification":"restricted",
+    "application":"discord", "confidence":80
+  },
+  {
+    "kind":"broker.execute", "schemaVersion":1, "operationId":"op-18", "correlationId":"session-42",
+    "owner":"core.policy", "phase":"apply", "epoch":3, "generation":23,
+    "planDigest":"ffeeddccbbaa00998877665544332211ffeeddccbbaa00998877665544332211",
+    "resourceSetDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "deadline":"2026-12-17T08:01:00Z"
+  },
+  {
+    "kind":"broker.receipt", "schemaVersion":1, "operationId":"op-18", "correlationId":"session-42",
+    "phase":"apply", "epoch":3, "planDigest":"ffeeddccbbaa00998877665544332211ffeeddccbbaa00998877665544332211",
+    "status":"executed"
+  }
+]

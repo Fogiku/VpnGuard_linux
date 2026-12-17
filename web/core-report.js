@@ -4,6 +4,11 @@ export function reportSummary(report) {
   if (report.simulation) return 'Имитация. Сведения с физического шлюза не собирались.';
   const info = report.inventory;
   const notes = [];
+  if (info.cpu?.model) notes.push(info.cpu.model + '.');
+  const ram = info.memory?.MemTotalKiB;
+  if (Number.isFinite(ram)) notes.push('ОЗУ ' + (ram / 1048576).toFixed(1) + ' ГиБ.');
+  if (report.routingIPv4?.overlappingMarks > 0) notes.push('Есть пересечения меток IPv4. Проверьте правила.');
+  if (info.timerDetails?.some(timer => timer?.roleHint === 'unknown')) notes.push('Назначение одного из таймеров неизвестно.');
   if (info.sameBinary === false) notes.push('Запущенный и установленный файлы различаются.');
   if (info.service?.options?.dataMatches === false) notes.push('Каталог данных службы отличается.');
   if (Object.values(info.pendingFiles || {}).some(Boolean)) notes.push('Обнаружены незавершённые операции.');
@@ -33,7 +38,7 @@ export function createCoreReport({ modal, closeModal, requestCoreReport }) {
   }
   async function show() {
     modal(`<div class="sec">Отчёт для Platform Core</div>
-      <p class="sub">В отчёте есть версия, контрольные суммы, оборудование и счётчики сети. Адреса, имена устройств, ключи и пароли не включаются. Проверьте текст перед передачей.</p>
+      <p class="sub">В отчёте есть версия, контрольные суммы, характеристики CPU, памяти и сети, сведения о службах и сверка правил IPv4. Адреса, имена устройств, ключи и пароли не включаются. Проверьте текст перед передачей.</p>
       <p id="core-status" role="status">Собираем сведения на шлюзе…</p>
       <textarea id="core-json" aria-label="Отчёт Core в JSON" rows="12" readonly hidden spellcheck="false"></textarea>
       <div class="row"><button type="button" class="p" id="core-copy" disabled>Скопировать отчёт</button>
