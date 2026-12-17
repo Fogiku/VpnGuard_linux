@@ -39,6 +39,9 @@ type strategyTask struct {
 }
 
 func (c *strategyController) stop() {
+	if c.book != nil {
+		c.book.endWait(time.Now().UTC())
+	}
 	if c.cancelAdvice != nil {
 		c.cancelAdvice()
 	}
@@ -146,7 +149,7 @@ func (m *zapret2) schedule(b *strategyLedger, now time.Time) strategyTask {
 	search := cfgBool("strategies.search", true)
 	if recheck.record == nil && refill && search {
 		for _, r := range rows {
-			if r.Status == candidateState && r.Uncertain > 0 && !now.Before(r.Next) {
+			if r.Status == candidateState && r.Uncertain > 0 && !now.Before(r.Next) && !b.deferDiscovery(r, rtc, now) {
 				recheck = strategyTask{"Перепроверка", "Повтор незавершённого испытания", r}
 				break
 			}
@@ -500,6 +503,8 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 			c.book = nil
 		} else if task.record != nil && task.record.RTCResult == testFail && len(q.rtc) > 0 && ctx.Err() == nil && task.record.RTCID == q.rtc[len(q.rtc)-1].ID {
 			m.requestRTCAdvice(l, b, rtc, at)
+		} else if resume && task.record != nil && len(q.rtc) > 0 && ctx.Err() == nil && q.rtc[len(q.rtc)-1].discoveryIssue() {
+			m.diagnoseDiscovery(b, rtc, at)
 		}
 		if strategyEnabled() {
 			l.setSt(0, false, "Ожидание", m.poolStatus)
@@ -621,7 +626,7 @@ func (m *zapret2) recordQualification(b *strategyLedger, r *strategyRecord, p zS
 		}
 	}
 	if q.result == testUnclear {
-		// Delay only this profile for an invalid endpoint or dispatch error.
+		// Delay only this profile for local parser or dispatch errors.
 		// Shared failures still back off the whole search.
 		if len(q.rtc) == 0 || !q.rtc[len(q.rtc)-1].localRetry() {
 			b.Pause = at.Add(time.Minute)
@@ -641,6 +646,12 @@ func (m *zapret2) recordQualification(b *strategyLedger, r *strategyRecord, p zS
 		r.History = r.History[len(r.History)-32:]
 	}
 	b.finish(r, q.result, q.detail, at)
+	if q.result == testUnclear && len(q.rtc) > 0 && q.rtc[len(q.rtc)-1].discoveryIssue() {
+		v, _ := parseRTC(r.Args)
+		if until := b.discoveryDelay(rtc, v.udp, at); until.After(r.Next) && r.Before == candidateState {
+			r.Next = until
+		}
+	}
 	if q.result == testPass || q.result == testFail {
 		if o.Focus == "rtc" && r.RTCResult == testFail {
 			// Optional RTC cannot turn its own failure into a learned success

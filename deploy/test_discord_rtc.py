@@ -128,7 +128,8 @@ class RTC(unittest.TestCase):
         with patch('http.client.HTTPSConnection') as conn, patch.object(Probe, 'connect', side_effect=[main, voice]), \
              patch('socket.socket') as udp:
             conn.return_value.getresponse.return_value = api
-            udp.return_value.recv.return_value = struct.pack('!HHI64sH', 2, 70, 123, b'127.0.0.1', 10001)
+            packet = struct.pack('!HHI64sH', 2, 70, 123, b'127.0.0.1', 10001)
+            udp.return_value.recv.side_effect = [packet, BlockingIOError, packet]
             r = self.probe.run()
             self.assertEqual(r['Status'], 'PASS', r)
             self.assertEqual([s['Name'] for s in r['Steps'] if s['Status'] != 'PASS'],
@@ -193,6 +194,10 @@ class RTC(unittest.TestCase):
             for _ in range(2):
                 packet, addr = udp.recvfrom(1024)
                 seen.append(len(packet))
+                if len([v for v in seen if v == 74]) == 2:
+                    udp.sendto(b'other', addr)
+                    udp.sendto(struct.pack('!HHI64sH', 2, 70, 18, b'127.0.0.1', addr[1]), addr)
+                    udp.sendto(b'\x00\x02short', addr)
                 udp.sendto(struct.pack('!HHI64sH', 2, 70, 17, b'127.0.0.1', addr[1]), addr)
 
         with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
@@ -239,6 +244,45 @@ class RTC(unittest.TestCase):
                 self.assertNotIn('123456789012345678', json.dumps(r))
                 self.assertIn(('key',26), seen)
                 self.assertEqual(seen.count(74), 2)
+                self.assertEqual((r['Unrelated'], r['Malformed'], r['Received']), (2, 1, 2))
+
+    def test_discovery_recheck_diagnostics(self):
+        def reply(ssrc=123, ip=b'127.0.0.1', port=9000):
+            return struct.pack('!HHI64sH', 2, 70, ssrc, ip, port)
+        for data, reason, code in [
+                (b'other', 'UDP_OTHER', 'UDP_DISCOVERY_UNRELATED'),
+                (reply(321), 'UDP_SSRC', 'UDP_DISCOVERY_UNRELATED'),
+                (b'\x00\x02bad', 'UDP_LENGTH', 'UDP_DISCOVERY_INVALID'),
+                (reply(ip=b'bad'), 'UDP_ADDRESS', 'UDP_DISCOVERY_INVALID'),
+                (reply(port=0), 'UDP_PORT', 'UDP_DISCOVERY_INVALID')]:
+            with self.subTest(reason=reason):
+                p = Probe(self.probe.cfg)
+                p.udp, p.ssrc = Mock(), 123
+                p.report.update(Sent=1, Received=1)
+                p.udp.recv.side_effect = [reply(), BlockingIOError, data, TimeoutError]
+                with self.assertRaisesRegex(Failure, code):
+                    p.check_mapping()
+                self.assertEqual(p.report['Cause'], reason)
+                self.assertEqual((p.report['Stale'], p.report['Sent'], p.report['Received']), (1, 2, 1))
+                self.assertEqual(p.udp.send.call_count, 1)
+
+    def test_fixed_deadline_and_packet_limit(self):
+        p = self.probe
+        p.udp, p.ssrc = Mock(), 123
+        p.udp.recv.return_value = b'other'
+        with patch('discord_rtc.time.monotonic', side_effect=[p.start+i*0.25 for i in range(40)]):
+            with self.assertRaisesRegex(Failure, 'UDP_DISCOVERY_UNRELATED'):
+                p.discover()
+        self.assertLess(p.udp.recv.call_count, 15)
+        self.assertEqual(p.udp.send.call_count, 1)
+        p = Probe(self.probe.cfg)
+        p.udp, p.ssrc = Mock(), 123
+        p.udp.recv.return_value = b'other'
+        with self.assertRaisesRegex(Failure, 'UDP_DISCOVERY_INVALID'):
+            p.discover()
+        self.assertEqual(p.report['Cause'], 'UDP_PACKET_LIMIT')
+        self.assertEqual(p.udp.recv.call_count, 512)
+        self.assertEqual(p.report['Received'], 0)
 
     def test_separate_heartbeat_mapping_and_recheck(self):
         voice = Socket(Mock(), True, self.probe.report)

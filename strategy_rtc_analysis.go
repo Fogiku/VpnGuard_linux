@@ -98,6 +98,8 @@ func (r rtcReport) component() string {
 // This projection is also sent to the local adviser. Never pass a report,
 // endpoint, credentials, operator text or raw subprocess output to the model.
 type rtcEvidence struct {
+	Confidence, LastDrop                                                                   string
+	Unrelated, Malformed, Stale, ConnectedMS, Repetitions                                  int
 	Component, Stage, Code, Cause, Queue, Profile                                          string
 	UDPVariant, TLSVariant, Sent, Received, Queued, LuaCalls, VoiceACK, StableMS, Failures int
 	WebRuns                                                                                int
@@ -105,11 +107,14 @@ type rtcEvidence struct {
 
 func (r rtcReport) evidence(v rtcVariant, webRuns, failures int) *rtcEvidence {
 	e := &rtcEvidence{Component: r.component(), UDPVariant: v.udp, TLSVariant: v.tls, Sent: r.Sent, Received: r.Received, Queued: r.Packets, LuaCalls: r.LuaCalls, VoiceACK: r.VoiceACK, StableMS: r.StableMS, WebRuns: webRuns, Failures: failures}
+	e.Unrelated, e.Malformed, e.Stale, e.ConnectedMS = r.Unrelated, r.Malformed, r.Stale, r.ConnectedMS
+	e.LastDrop = safeDiscoveryCause(r.LastDrop)
+	e.Confidence = r.confidence()
 	if slices.Contains(rtcSteps, r.Failed) {
 		e.Stage = r.Failed
 	}
 	switch r.Code {
-	case "VOICE_TCP_TIMEOUT", "VOICE_TCP_RESET", "VOICE_TLS_FAILURE", "VOICE_WS_FAILURE", "VOICE_READY_TIMEOUT", "UDP_DISCOVERY_TIMEOUT", "UDP_ICMP_ERROR", "RTC_DISCONNECTED", "RTC_UNSTABLE", "GATEWAY_TIMEOUT", "GATEWAY_RESET", "GATEWAY_WS_FAILURE", "GATEWAY_TLS_FAILURE", "NFQUEUE_NOT_MATCHED", "PROFILE_NOT_MATCHED", "DAVE_NEGOTIATION_FAILURE", "UDP_DISCOVERY_INVALID", "DISCORD_RATE_LIMIT", "BOT_AUTH_FAILED", "BOT_PERMISSION_ERROR", "BOT_CONFIG_ERROR", "BOT_CHANNEL_BUSY", "BOT_API_UNAVAILABLE", "DISCORD_SESSION_INVALID", "DISCORD_SERVICE_ERROR", "VOICE_DNS_FAILURE", "GATEWAY_DNS_FAILURE", "UDP_ROUTE_FAILURE", "VOICE_VERSION_UNSUPPORTED", "VOICE_SERVER_CHANGED", "VOICE_SERVER_INVALID", "VOICE_SERVER_UPDATE_TIMEOUT", "TEST_ENVIRONMENT_ERROR", "INCOMPLETE_REPORT":
+	case "VOICE_TCP_TIMEOUT", "VOICE_TCP_RESET", "VOICE_TLS_FAILURE", "VOICE_WS_FAILURE", "VOICE_READY_TIMEOUT", "UDP_DISCOVERY_TIMEOUT", "UDP_ICMP_ERROR", "RTC_DISCONNECTED", "RTC_UNSTABLE", "GATEWAY_TIMEOUT", "GATEWAY_RESET", "GATEWAY_WS_FAILURE", "GATEWAY_TLS_FAILURE", "NFQUEUE_NOT_MATCHED", "PROFILE_NOT_MATCHED", "DAVE_NEGOTIATION_FAILURE", "UDP_DISCOVERY_INVALID", "UDP_DISCOVERY_UNRELATED", "DISCORD_RATE_LIMIT", "BOT_AUTH_FAILED", "BOT_PERMISSION_ERROR", "BOT_CONFIG_ERROR", "BOT_CHANNEL_BUSY", "BOT_API_UNAVAILABLE", "DISCORD_SESSION_INVALID", "DISCORD_SERVICE_ERROR", "VOICE_DNS_FAILURE", "GATEWAY_DNS_FAILURE", "UDP_ROUTE_FAILURE", "VOICE_VERSION_UNSUPPORTED", "VOICE_SERVER_CHANGED", "VOICE_SERVER_INVALID", "VOICE_SERVER_UPDATE_TIMEOUT", "TEST_ENVIRONMENT_ERROR", "INCOMPLETE_REPORT":
 		e.Code = r.Code
 	default:
 		if r.Code != "" {
@@ -119,6 +124,8 @@ func (r rtcReport) evidence(v rtcVariant, webRuns, failures int) *rtcEvidence {
 	switch r.Cause {
 	case "VOICE_HEARTBEAT", "GATEWAY_HEARTBEAT", "UDP_MAPPING_CHANGED", "UDP_RECHECK_TIMEOUT", "STABILITY_TIMEOUT", "ENDPOINT_HOST", "ENDPOINT_FORMAT", "ENDPOINT_PATH", "ENDPOINT_PORT", "ENDPOINT_SCHEME":
 		e.Cause = r.Cause
+	default:
+		e.Cause = safeDiscoveryCause(r.Cause)
 	}
 	switch r.Queue {
 	case "VERIFIED", "NFQUEUE_NOT_MATCHED", "N/A":
@@ -229,7 +236,7 @@ func (b *strategyLedger) rtcOptions(c rtcSettings, now time.Time) []rtcOption {
 		count = len(rtcUDP)
 	}
 	for j := 1; j < count; j++ {
-		if j == failure.variant.key(component) {
+		if j == failure.variant.key(component) || (component == "UDP" && b.discoveryDelay(c, j, now).After(now)) {
 			continue
 		}
 		v := failure.variant

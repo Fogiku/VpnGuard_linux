@@ -69,6 +69,11 @@ type lifecycleEvent struct {
 	Name, From, To, Why string
 }
 type strategyLedger struct {
+	Activity                                             []trialActivity `json:",omitempty"`
+	WaitSince                                            time.Time       `json:"-"`
+	ProgressScope                                        string
+	ProgressEpoch, BestStage                             int
+	Improved                                             time.Time
 	LastRecheck                                          bool
 	Journal                                              []strategyEvent `json:",omitempty"`
 	RTC                                                  []rtcReport
@@ -129,7 +134,7 @@ func readLedger(scope string, now time.Time) (*strategyLedger, error) {
 			r.Next = now
 		}
 	}
-	b.restoreEndpointQueue(rtcConfig(), now)
+	b.restoreParserQueue(rtcConfig(), now)
 	return b, nil
 }
 func (b *strategyLedger) begin(r *strategyRecord, now time.Time) {

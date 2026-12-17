@@ -31,6 +31,9 @@ func (b *strategyLedger) appendEvent(e strategyEvent) {
 
 // A periodic tick must not create another disk write for the same wait.
 func (b *strategyLedger) recordWait(at time.Time, why string) bool {
+	if b.WaitSince.IsZero() {
+		b.WaitSince = at
+	}
 	if n := len(b.Journal); n > 0 {
 		prev := b.Journal[n-1]
 		if prev.Kind == "Ожидание" && prev.Detail == why {
@@ -49,6 +52,7 @@ func (b *strategyLedger) recoverJournal() {
 }
 
 func (b *strategyLedger) startTrial(task strategyTask, at time.Time) {
+	b.endWait(at)
 	e := strategyEvent{At: at.UTC(), Kind: task.kind, Outcome: testingState}
 	if r := task.record; r != nil {
 		e.ID, e.Method = draftHash(r.Args)[:12], strategySteps(r.Args)
@@ -82,12 +86,23 @@ func (b *strategyLedger) finishTrial(task strategyTask, at time.Time, valid bool
 		}
 		if n := len(q.rtc); n > 0 {
 			last := q.rtc[n-1]
+			if n <= len(b.RTC) && b.RTC[len(b.RTC)-1].ID == last.ID {
+				current := b.RTC[len(b.RTC)-1]
+				if n == 1 && current.Decision != "" {
+					details = append(details, current.Decision)
+				}
+				details = append(details, b.rtcDiagnosis(current, at))
+			}
 			if last.Code != "" {
 				details = append(details, last.safeFailure())
 				if last.endpointRejected() {
 					details = append(details, "Адрес отклонён до UDP. Остальная очередь доступна")
 				}
 			}
+		}
+		if task.kind == "Проверка" && b.Used > 0 && (r.Result == testError || (r.Result == testUnclear && len(q.rtc) > 0 && q.rtc[len(q.rtc)-1].testerError())) {
+			b.Used--
+			details = append(details, "Ошибка проверки · лимит возвращён")
 		}
 		if !r.Next.IsZero() && r.Result != testPass {
 			details = append(details, "Повтор профиля с "+strategyClock(r.Next))
@@ -108,6 +123,7 @@ func (b *strategyLedger) finishTrial(task strategyTask, at time.Time, valid bool
 		details = append(details, "Пауза поиска до "+strategyClock(b.Pause))
 	}
 	e.Detail = strings.Join(details, " · ")
+	b.trackTrial(*e, at, q, report.RTC)
 }
 
 func (b *strategyLedger) journalTable(h searchHistory, now time.Time) Table {

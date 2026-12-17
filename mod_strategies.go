@@ -496,6 +496,6 @@ func (l *strategyLab) Tables() []Table {
 	if b != nil && b.Scope != network {
 		b = nil
 	}
-	tables := []Table{table, b.journalTable(history, now), b.candidateTable()}
+	tables := []Table{table, b.activityTable(now), b.journalTable(history, now), b.candidateTable()}
 	return append(append(tables, z.controllerTables(now)...), analysisTables(history)...)
 }

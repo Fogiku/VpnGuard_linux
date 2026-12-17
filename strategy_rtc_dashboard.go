@@ -34,7 +34,13 @@ func (m *zapret2) rtcTables(now time.Time) []Table {
 	details := Table{ID: "rtc-details", Title: "Этапы последних сеансов", Cols: []string{"Запуск", "Стратегия", "Этап", "Результат", "мс", "Сведения"}, Empty: "Нет измерений RTC"}
 	decisions := Table{ID: "rtc-decisions", Title: "Почему выбран кандидат", Cols: []string{"Время", "Исходный профиль", "Кандидат", "Причина и изменение", "Первый этап", "Веб-проверок", "Итог испытания"}, Empty: "Пока нет направленных испытаний", Note: "Одна строка на испытание. Успех отдельной сессии ещё не даёт допуска."}
 	if b := m.controller.book; b != nil {
+		for udp := 1; udp < len(rtcUDP); udp++ {
+			if until := b.discoveryDelay(c, udp, now); until.After(now) {
+				summary.Rows = append(summary.Rows, []string{fmt.Sprintf("Повторные сбои U%d", udp), "Новые варианты U" + strconv.Itoa(udp) + " отложены до " + strategyClock(until) + " · остальные доступны"})
+			}
+		}
 		skipped := 0
+		diagnosisShown := false
 		ok, bad := 0, 0
 		var last time.Time
 		for _, row := range b.Rows {
@@ -48,6 +54,10 @@ func (m *zapret2) rtcTables(now time.Time) []Table {
 		for i := len(b.RTC) - 1; i >= 0; i-- {
 			r := b.RTC[i]
 			if r.Scope == c.scope() && c.Enabled {
+				if !diagnosisShown && r.Kind != "baseline" && r.Epoch == b.Epoch {
+					summary.Rows = append(summary.Rows, []string{"Последняя проверка кандидата", r.Name + " · " + r.Status + " " + r.safeFailure()}, []string{"Результат анализа", b.rtcDiagnosis(r, now)})
+					diagnosisShown = true
+				}
 				if r.Early && r.WebRuns == 0 && r.Status != testPass {
 					skipped += 2
 				}
@@ -118,7 +128,13 @@ func (m *zapret2) rtcTables(now time.Time) []Table {
 				case "cleanup":
 					note = r.Tools
 				}
+				if (s.Name == "stability" || s.Name == "udp_discovery" && r.Failed == s.Name) && s.Status != testSkipped && r.drops() != "" {
+					note += " · за сеанс · " + r.drops()
+				}
 				if r.Failed == s.Name {
+					if r.Hypothesis != "" {
+						note += " · Гипотеза Ollama · " + r.Hypothesis
+					}
 					note = strings.TrimSpace(note + " " + r.diagnosis() + " " + r.TLSFailure)
 					if r.Close != 0 {
 						note += fmt.Sprintf(" · WS %d", r.Close)

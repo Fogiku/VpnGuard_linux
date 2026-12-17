@@ -67,15 +67,29 @@ def endpoint(value, report=None):
     return host, port, '/' + route
 
 
+class InvalidDiscovery(Failure):
+    def __init__(self, reason):
+        super().__init__('UDP_DISCOVERY_INVALID')
+        self.reason = reason
+
+
 def discovery_response(data, ssrc):
-    require(len(data) == 74 and data[:8] == struct.pack('!HHI', 2, 70, ssrc),
-            'UDP_DISCOVERY_INVALID')
+    if data[:2] != b'\x00\x02':
+        raise InvalidDiscovery('UDP_OTHER')
+    if len(data) != 74 or struct.unpack_from('!H', data, 2)[0] != 70:
+        raise InvalidDiscovery('UDP_LENGTH')
+    if data[4:8] != struct.pack('!I', ssrc):
+        raise InvalidDiscovery('UDP_SSRC')
     try:
-        addr = str(ipaddress.ip_address(data[8:72].split(b'\0', 1)[0].decode('ascii')))
+        field = data[8:72].split(b'\0', 1)[0].decode('ascii')
+        if '%' in field:
+            raise ValueError
+        addr = str(ipaddress.ip_address(field))
     except ValueError:
-        raise Failure('UDP_DISCOVERY_INVALID')
+        raise InvalidDiscovery('UDP_ADDRESS') from None
     port, = struct.unpack('!H', data[-2:])
-    require(port, 'UDP_DISCOVERY_INVALID')
+    if not port:
+        raise InvalidDiscovery('UDP_PORT')
     return addr, port
 
 
@@ -178,6 +192,7 @@ class Probe:
         self.report = dict(Status='ERROR', Code='', Protocol=8, Plugin='1',
                            Steps=[dict(Name=s, Status='SKIPPED', MS=0) for s in STEPS],
                            Audio='NOT_TESTED', Stream='NOT_TESTED', Sent=0, Received=0,
+                           Unrelated=0, Malformed=0, Stale=0,
                            Reconnects=0, GatewayACK=0, VoiceACK=0, DAVE='NOT_TESTED')
         self.step = self.main = self.voice = self.udp = self.external = None
         self.joined = False
@@ -390,14 +405,52 @@ class Probe:
         self.done()
 
     def discover(self):
+        # The connected socket filters the peer. Discovery has no nonce:
+        # queued replies from a previous check cannot prove a fresh mapping.
+        end = time.monotonic() + self.left(6)
+        if self.report['Sent']:
+            self.udp.setblocking(False)
+            for _ in range(512):
+                try:
+                    self.udp.recv(2048)
+                except BlockingIOError:
+                    break
+                self.report['Stale'] += 1
+            else:
+                self.report['Cause'] = 'UDP_PACKET_LIMIT'
+                raise Failure('UDP_DISCOVERY_INVALID')
         self.udp.settimeout(self.left(6))
         self.udp.send(struct.pack('!HHI66x', 1, 70, self.ssrc))
         self.report['Sent'] += 1
-        data = self.udp.recv(2048)
-        self.report['Bytes'] = len(data)
-        result = discovery_response(data, self.ssrc)
-        self.report['Received'] += 1
-        return result
+        invalid = unrelated = ''
+        for _ in range(512):
+            try:
+                remaining = min(self.left(6), end - time.monotonic())
+                if remaining <= 0:
+                    raise TimeoutError
+                self.udp.settimeout(remaining)
+                data = self.udp.recv(2048)
+            except TimeoutError:
+                if not (invalid or unrelated):
+                    raise
+                self.report['Cause'] = invalid or unrelated
+                raise Failure('UDP_DISCOVERY_INVALID' if invalid else 'UDP_DISCOVERY_UNRELATED') from None
+            try:
+                result = discovery_response(data, self.ssrc)
+            except InvalidDiscovery as exc:
+                if exc.reason in ('UDP_OTHER', 'UDP_SSRC'):
+                    unrelated = exc.reason
+                    self.report['Unrelated'] += 1
+                else:
+                    invalid = exc.reason
+                    self.report['Malformed'] += 1
+                self.report['LastDrop'] = exc.reason
+                continue
+            self.report['Bytes'] = len(data)
+            self.report['Received'] += 1
+            return result
+        self.report['Cause'] = 'UDP_PACKET_LIMIT'
+        raise Failure('UDP_DISCOVERY_INVALID')
 
     def monitor(self):
         op, data, _ = self.event(True)

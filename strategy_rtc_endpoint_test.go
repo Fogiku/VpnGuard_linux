@@ -113,13 +113,13 @@ func TestEndpointBackoffsPreserved(t *testing.T) {
 	r.ObservedCode = "DISCORD_RATE_LIMIT"
 	r.Retry = 1200
 	b.keepRTC(r, now)
-	b.restoreEndpointQueue(c, now)
+	b.restoreParserQueue(c, now)
 	if !b.RateUntil.Equal(now.Add(20*time.Minute)) || b.rtcTask(c, now, true).kind != "" {
 		t.Fatal("Discord cooldown bypassed")
 	}
 	now = b.RateUntil
 	b.keepRTC(rtcReport{Kind: "baseline", Scope: c.scope(), Code: "BOT_PERMISSION_ERROR", Failed: "permissions", Status: testFail}, now)
-	b.restoreEndpointQueue(c, now)
+	b.restoreParserQueue(c, now)
 	task := b.rtcTask(c, now, false)
 	if !strings.Contains(task.why, "BOT_PERMISSION_ERROR") || !b.RTCHold.Equal(now.Add(6*time.Hour)) {
 		t.Fatal("configuration hold", task.why)

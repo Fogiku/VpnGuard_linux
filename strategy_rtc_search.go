@@ -90,9 +90,9 @@ func (b *strategyLedger) keepRTC(r rtcReport, at time.Time) {
 		b.RTCNext, b.RTCHold = b.RateUntil, b.RateUntil
 		return
 	}
-	if r.endpointRejected() {
-		// Parsing precedes Voice DNS and UDP. Another unprocessed baseline
-		// cannot confirm a candidate or repair a rejected endpoint.
+	if r.independentRTC() {
+		// An inconclusive reply or malformed endpoint is local to this
+		// session. Retain the normal baseline deadline.
 		b.RTCHold = time.Time{}
 		return
 	}
@@ -158,7 +158,7 @@ func (r rtcReport) endpointRejected() bool {
 }
 
 func (r rtcReport) localRetry() bool {
-	return r.endpointRejected() || r.Code == "PROFILE_NOT_MATCHED" && r.ObservedCode != "DISCORD_RATE_LIMIT"
+	return r.independentRTC() || r.Code == "PROFILE_NOT_MATCHED" && r.ObservedCode != "DISCORD_RATE_LIMIT"
 }
 
 func (r rtcReport) safeFailure() string {
@@ -167,14 +167,14 @@ func (r rtcReport) safeFailure() string {
 }
 
 // Only the last candidate can trigger this fast path. Stop front-loading
-// the session once a candidate has progressed beyond endpoint validation.
+// the session when the latest result no longer indicates a parser problem.
 func (b *strategyLedger) startWithRTC(c rtcSettings, now time.Time, p zStrategy, row *strategyRecord) bool {
 	for i := len(b.RTC) - 1; i >= 0; i-- {
 		r := b.RTC[i]
 		if r.Kind == "baseline" || r.Scope != c.scope() || r.Epoch != b.Epoch || r.At.After(now) {
 			continue
 		}
-		if r.endpointRejected() && now.Sub(r.At) <= rtcWindow {
+		if r.independentRTC() && now.Sub(r.At) <= rtcWindow {
 			return true
 		}
 		break
@@ -182,15 +182,15 @@ func (b *strategyLedger) startWithRTC(c rtcSettings, now time.Time, p zStrategy,
 	return b.rtcHistory(c, now).first(p, row)
 }
 
-// 1.9.170 persisted a global hold and overwrote the daily baseline deadline
-// after VOICE_SERVER_INVALID. Repair just that pair, for this RTC revision.
+// Older releases overwrote the baseline deadline on parser failures.
+// Repair just that pair, for this RTC revision.
 // Never erase unrelated cooldowns, Discord limits or proof requirements.
-func (b *strategyLedger) restoreEndpointQueue(c rtcSettings, now time.Time) {
+func (b *strategyLedger) restoreParserQueue(c rtcSettings, now time.Time) {
 	if !c.Enabled || len(b.RTC) == 0 || b.RTCHold.IsZero() || !b.RTCHold.Equal(b.RTCNext) || now.Before(b.RateUntil) {
 		return
 	}
 	r := b.RTC[len(b.RTC)-1]
-	if !r.endpointRejected() || r.Scope != c.scope() || r.Epoch != b.Epoch || b.RTCBase.Scope != r.Scope || b.RTCBase.At.IsZero() {
+	if !r.independentRTC() || r.Scope != c.scope() || r.Epoch != b.Epoch || b.RTCBase.Scope != r.Scope || b.RTCBase.At.IsZero() {
 		return
 	}
 	b.RTCHold = time.Time{}
@@ -203,5 +203,5 @@ func (b *strategyLedger) restoreEndpointQueue(c rtcSettings, now time.Time) {
 			row.Next = now
 		}
 	}
-	b.appendEvent(strategyEvent{At: now.UTC(), Kind: "Возобновление", Detail: "Снята общая пауза после VOICE_SERVER_INVALID. Допуск требует полной проверки RTC"})
+	b.appendEvent(strategyEvent{At: now.UTC(), Kind: "Возобновление", Detail: "Снята общая пауза после " + r.Code + ". Допуск требует полной проверки RTC"})
 }

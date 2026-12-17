@@ -167,6 +167,9 @@ type rtcTransport struct {
 	Family, Port       int
 }
 type rtcReport struct {
+	Hypothesis                                                                                                                             string `json:",omitempty"`
+	Unrelated, Malformed, Stale                                                                                                            int    `json:",omitempty"`
+	LastDrop                                                                                                                               string `json:",omitempty"`
 	Routed                                                                                                                                 bool   `json:",omitempty"`
 	IdentifyAgeMS                                                                                                                          *int   `json:",omitempty"`
 	Decision, Parent, Trial                                                                                                                string `json:",omitempty"`

@@ -20,7 +20,7 @@ var controllerOptions = []strategyOption{
 	{"strategies.refill", "Пополнение резерва", 1, 0, 0},
 	{"strategies.monitor", "Анализ изменений сети", 1, 0, 0},
 	{"strategies.details", "Подробная диагностика", 1, 0, 0},
-	{"strategies.rtcAdvice", "Совет локальной Ollama при равных вариантах RTC", 1, 0, 0},
+	{"strategies.rtcAdvice", "Диагностика повторных сбоев и совет локальной Ollama при равных вариантах RTC", 1, 0, 0},
 	{"strategies.count", "Цель по резервам", 3, 1, 10},
 	{"strategies.hours", "Проверка каждые N часов", 24, 1, 24},
 	{"strategies.retries", "Количество повторов", 3, 1, 6},
