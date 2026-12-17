@@ -42,6 +42,7 @@ type checkProgress struct {
 type zapret2 struct {
 	controller            strategyController
 	reserveProgressPath   string
+	rtcIdentifyAfter      time.Time
 	progress              map[string]checkProgress
 	compareBusy           bool
 	compareNext           time.Time

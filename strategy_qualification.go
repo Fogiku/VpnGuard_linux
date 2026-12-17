@@ -61,6 +61,9 @@ func verdict(r isolatedResult, targets []string) string {
 	if !r.Screen.good() || !r.Passed {
 		return testFail
 	}
+	if r.Stages["control"] == "ok" && r.Stages["dc_gateway"] == "fail" && r.BrowserIssue == "gateway_failed" {
+		return testFail
+	}
 	if r.Stages["control"] != "ok" || r.Stages["yt_playback"] == "" {
 		return testError
 	}
@@ -189,7 +192,7 @@ func (r isolatedResult) qualificationTraces(targets []string, at time.Time) []se
 			status = testUnclear
 		}
 	default:
-		if r.Passed && r.Screen != nil && r.Screen.good() {
+		if r.Passed && r.Screen != nil && r.Screen.good() && r.BrowserIssue != "gateway_failed" {
 			status, code = testError, "TEST_ERROR"
 		}
 	}

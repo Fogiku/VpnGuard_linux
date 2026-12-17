@@ -70,6 +70,7 @@ func (m *zapret2) configureController(key, value string) (bool, error) {
 				m.controller.cancelAdvice()
 			}
 			m.controller.advice = rtcAdvice{}
+			m.controller.awaitingAdvice = ""
 		} else if value == "false" && key != "strategies.details" {
 			m.controller.stop()
 		}
@@ -113,6 +114,9 @@ func (m *zapret2) controllerTables(now time.Time) []Table {
 		}
 	}
 	if b := c.book; b != nil {
+		if b.Pause.After(now) {
+			status.Rows = append(status.Rows, []string{"Пауза после неполной проверки или ошибки", b.Pause.UTC().Format("15:04:05 UTC")})
+		}
 		if cfgBool("strategies.details", true) {
 			trace("Без обработки", b.Baseline)
 		}

@@ -161,6 +161,7 @@ class Probe:
                            Reconnects=0, GatewayACK=0, VoiceACK=0, DAVE='NOT_TESTED')
         self.step = self.main = self.voice = self.udp = self.external = None
         self.joined = False
+        self.identified_at = None
         self.guild, self.channel = cfg['Guild'], cfg['Channel']
 
     def enter(self, name):
@@ -278,6 +279,7 @@ class Probe:
         require(self.event()[0] == 10, 'GATEWAY_WS_FAILURE')
         self.main.send(2, dict(token=self.cfg['Token'], intents=129,
                                properties=dict(os='linux', browser='VpnGuard', device='VpnGuard')))
+        self.identified_at = time.monotonic()
         while True:
             _, ready, name = self.event()
             if name == 'READY':
@@ -486,6 +488,8 @@ class Probe:
                     except Exception:
                         self.report.update(Status='ERROR', Code='TEST_ENVIRONMENT_ERROR')
             self.done()
+            if self.identified_at is not None:
+                self.report['IdentifyAgeMS'] = int((time.monotonic() - self.identified_at) * 1000)
             self.report['TotalMS'] = round((time.monotonic() - self.start) * 1000)
         return self.report
 

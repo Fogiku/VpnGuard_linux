@@ -84,7 +84,6 @@ func TestLifecycleRecoveryArchive(t *testing.T) {
 }
 func completedSample() isolatedResult {
 	sample := jointFixture(fullPlan)
-	sample.PlaybackMS, sample.MediaBytes = 90000, 1<<20
 	for _, key := range []string{"control", "dc_gateway", "dc_api", "dc_cdn", "yt_home"} {
 		sample.Screen.Traces = append(sample.Screen.Traces, serviceTrace{Stage: key, Status: testPass})
 	}

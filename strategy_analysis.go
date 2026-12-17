@@ -11,6 +11,8 @@ import (
 // Only canonical methods and fixed stage labels enter the experiment log.
 // URLs, addresses, client identities and the worker's free-form output stay out.
 type searchObservation struct {
+	ProfileID                               string       `json:",omitempty"`
+	DurationMS                              int64        `json:",omitempty"`
 	RTC                                     *rtcEvidence `json:",omitempty"`
 	ZeroLoad                                bool         `json:",omitempty"`
 	At                                      time.Time
@@ -124,7 +126,7 @@ func diagnosticCause(text string) string {
 }
 
 func observeSearch(p zStrategy, source string, plan screenPlan, r isolatedResult, targets []string, why string, now time.Time) searchObservation {
-	o := searchObservation{Method: strategySteps(p.Args), At: now.UTC(), Source: source, Plan: plan, Checks: map[string]string{}, Reason: why, Verdict: "unknown"}
+	o := searchObservation{ProfileID: draftHash(p.Args)[:12], Method: strategySteps(p.Args), At: now.UTC(), Source: source, Plan: plan, Checks: map[string]string{}, Reason: why, Verdict: "unknown"}
 	var symptoms []string
 	outcomes := r.Outcomes
 	if source == "reserve" {
@@ -142,6 +144,9 @@ func observeSearch(p zStrategy, source string, plan screenPlan, r isolatedResult
 		}
 	}
 	for _, stage := range searchStages {
+		if stage == "yt_playback" && plan&screenPlayback != 0 && r.Stages[stage] == "ok" && (r.PlaybackMS < 90000 || r.MediaBytes <= 0) {
+			continue
+		}
 		if v := r.Stages[stage]; v == "ok" || v == "fail" {
 			o.mark(stage, v == "ok")
 		}

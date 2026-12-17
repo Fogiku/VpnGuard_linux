@@ -167,6 +167,7 @@ type rtcTransport struct {
 	Family, Port       int
 }
 type rtcReport struct {
+	IdentifyAgeMS                                                                                                                          *int   `json:",omitempty"`
 	Decision, Parent, Trial                                                                                                                string `json:",omitempty"`
 	Epoch, WebRuns, Streak                                                                                                                 int
 	Early                                                                                                                                  bool
@@ -233,6 +234,18 @@ func (c rtcSettings) run(ctx context.Context, p zStrategy, quick bool) rtcReport
 	if err != nil || Sim || ctx.Err() != nil || !c.Enabled || (p.Args != "" && !eligiblePoolArgs(p.Args)) {
 		return r
 	}
+	// Only consecutive short bot sessions can require a residual IDENTIFY
+	// interval. The worker holds the sole trial slot, never the UI lock.
+	m := mod("zapret").(*zapret2)
+	if delay := time.Until(m.rtcIdentifyAfter); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return r
+		case <-timer.C:
+		}
+	}
 	duration := c.Stability
 	if quick {
 		duration = c.Quick
@@ -249,7 +262,6 @@ func (c rtcSettings) run(ctx context.Context, p zStrategy, quick bool) rtcReport
 		// Unlinking the progress file signals the already-open descriptor.
 		stop := context.AfterFunc(ctx, func() { _ = os.Remove(path) })
 		defer stop()
-		m := mod("zapret").(*zapret2)
 		m.mu.Lock()
 		m.reserveProgressPath = path
 		m.mu.Unlock()
@@ -261,6 +273,9 @@ func (c rtcSettings) run(ctx context.Context, p zStrategy, quick bool) rtcReport
 		return r
 	}
 	r = *out.RTC
+	if r.IdentifyAgeMS != nil && *r.IdentifyAgeMS >= 0 && *r.IdentifyAgeMS < 5000 {
+		m.rtcIdentifyAfter = time.Now().Add(time.Duration(5000-*r.IdentifyAgeMS) * time.Millisecond)
+	}
 	if r.Status == testPass && (!r.complete(duration, p.Args == "") || strings.Contains(p.Args, "--payload=discord_ip_discovery") && r.Profile != "discord_ip_discovery · fake") {
 		r.Status, r.Code = testError, "INCOMPLETE_REPORT"
 	}

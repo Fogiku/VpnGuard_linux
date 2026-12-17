@@ -188,7 +188,7 @@ func newScreenReport(p zStrategy, network string, plan screenPlan, result isolat
 		}
 	}
 	if plan&screenPlayback != 0 {
-		r.Playback = result.Stages["yt_playback"] == "ok" && result.Stages["control"] == "ok" && result.Stages["dc_gateway"] == "ok"
+		r.Playback = result.Stages["yt_playback"] == "ok" && result.Stages["control"] == "ok" && result.Stages["dc_gateway"] == "ok" && result.PlaybackMS >= 90000 && result.MediaBytes > 0
 		if r.Playback {
 			lines = append(lines, "YouTube · просмотр 90 с подтверждён")
 		} else {

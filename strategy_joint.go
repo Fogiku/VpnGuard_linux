@@ -144,7 +144,7 @@ func (h searchHistory) jointNext(plan screenPlan, attempted map[string]bool, bas
 			success, failed := 0, 0
 			for _, o := range h {
 				j, valid := readJoint(o.Method)
-				if !valid || j[i] != option || o.Source != "joint" || o.Plan != plan || o.Verdict == "shared" || o.Verdict == "unknown" {
+				if !valid || j[i] != option || (o.Source != "joint" && o.Source != "reserve") || o.Plan != plan || o.Verdict == "shared" || o.Verdict == "unknown" {
 					continue
 				}
 				switch serviceResult(o, i) {
@@ -230,10 +230,12 @@ func (l *strategyLab) jointRun(ctx context.Context, z *zapret2, network string, 
 			return
 		}
 		l.setSt(0, false, fmt.Sprintf("Проверка нового кандидата · %d из 6", n), choice.reason)
+		started := time.Now()
 		result := probe(ctx, p, plan)
 		z.tk.Lock()
 		err := l.storeScreen(ctx, z, p, network, plan, result)
 		observation := observeSearch(p, "joint", plan, result, screenTargets(plan), choice.reason, time.Now())
+		observation.DurationMS = observation.At.Sub(started).Milliseconds()
 		reference := ""
 		if best != nil {
 			reference = best.Method

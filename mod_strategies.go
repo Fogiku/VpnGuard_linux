@@ -368,6 +368,7 @@ func (l *strategyLab) screen(ctx context.Context, z *zapret2, profiles []zStrate
 		}
 		l.setSt(0, false, fmt.Sprintf("%s · %d из %d", l.searchTitle(), n+1, len(profiles)), p.Name)
 		z.tk.Unlock()
+		started := time.Now()
 		result := probe(ctx, p, plan)
 		z.tk.Lock()
 		err := l.storeScreen(ctx, z, p, network, plan, result)
@@ -376,7 +377,9 @@ func (l *strategyLab) screen(ctx context.Context, z *zapret2, profiles []zStrate
 			if l.discordMode {
 				source, why = "discord", "Контроль Discord и сайтов при неизменных параметрах профиля"
 			}
-			err = rememberSearch(network, observeSearch(p, source, plan, result, screenTargets(plan), why, time.Now()), "")
+			o := observeSearch(p, source, plan, result, screenTargets(plan), why, time.Now())
+			o.DurationMS = o.At.Sub(started).Milliseconds()
+			err = rememberSearch(network, o, "")
 		}
 		if index := z.index(p.Name); err == nil && index >= 0 && z.strat[index].Screen.good() {
 			passed++
@@ -488,5 +491,11 @@ func (l *strategyLab) Tables() []Table {
 		}
 		return strings.Compare(a[0], b[0])
 	})
-	return append(append([]Table{table}, z.controllerTables(now)...), analysisTables(readSearchHistory(network, now))...)
+	history := readSearchHistory(network, now)
+	b := z.controller.book
+	if b != nil && b.Scope != network {
+		b = nil
+	}
+	tables := []Table{table, b.journalTable(history, now), b.candidateTable()}
+	return append(append(tables, z.controllerTables(now)...), analysisTables(history)...)
 }

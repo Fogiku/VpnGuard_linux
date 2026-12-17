@@ -69,6 +69,8 @@ type lifecycleEvent struct {
 	Name, From, To, Why string
 }
 type strategyLedger struct {
+	LastRecheck                                          bool
+	Journal                                              []strategyEvent `json:",omitempty"`
 	RTC                                                  []rtcReport
 	RTCBase                                              rtcReport
 	RTCNext, RTCHold, RateUntil                          time.Time
@@ -117,6 +119,7 @@ func readLedger(scope string, now time.Time) (*strategyLedger, error) {
 	if !loadJSON(file, b) || b.Schema != 1 || b.Scope != scope || b.Rows == nil {
 		return nil, fmt.Errorf("не удалось открыть журнал %s", file)
 	}
+	b.recoverJournal()
 	for key, r := range b.Rows {
 		if r == nil || draftHash(r.Args) != key || !eligiblePoolArgs(r.Args) {
 			return nil, fmt.Errorf("повреждена запись %s", file)

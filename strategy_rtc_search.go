@@ -82,6 +82,14 @@ func (b *strategyLedger) keepRTC(r rtcReport, at time.Time) {
 		b.RTCBase = r
 		b.RTCNext = at.Add(verificationPeriod())
 	}
+	if r.Code == "DISCORD_RATE_LIMIT" || r.ObservedCode == "DISCORD_RATE_LIMIT" {
+		until := at.Add(time.Duration(max(300, min(86400, r.Retry))) * time.Second)
+		if until.After(b.RateUntil) {
+			b.RateUntil = until
+		}
+		b.RTCNext, b.RTCHold = b.RateUntil, b.RateUntil
+		return
+	}
 	if r.Code == "PROFILE_NOT_MATCHED" && r.Kind != "baseline" {
 		// Only this recipe failed to dispatch. Other candidates may proceed.
 		return
@@ -91,9 +99,6 @@ func (b *strategyLedger) keepRTC(r rtcReport, at time.Time) {
 		switch r.Code {
 		case "BOT_AUTH_FAILED", "BOT_CONFIG_ERROR", "BOT_PERMISSION_ERROR", "DAVE_NEGOTIATION_FAILURE", "VOICE_VERSION_UNSUPPORTED":
 			wait = 6 * time.Hour
-		case "DISCORD_RATE_LIMIT":
-			wait = time.Duration(max(300, min(86400, r.Retry))) * time.Second
-			b.RateUntil = at.Add(wait)
 		}
 		b.RTCNext = at.Add(wait)
 		b.RTCHold = at.Add(wait)
@@ -107,7 +112,7 @@ func (b *strategyLedger) rtcTask(c rtcSettings, now time.Time, manual bool) stra
 	}
 	if now.Before(b.RateUntil) {
 		if c.Required || manual {
-			return strategyTask{why: "Discord ограничил частоту запросов до " + strategyTime(b.RateUntil)}
+			return strategyTask{why: "Discord ограничил частоту запросов до " + strategyClock(b.RateUntil)}
 		}
 		return strategyTask{}
 	}
@@ -115,7 +120,7 @@ func (b *strategyLedger) rtcTask(c rtcSettings, now time.Time, manual bool) stra
 		return strategyTask{rtcBaseline, "Проверка настроек и голосового подключения", nil}
 	}
 	if c.Required && now.Before(b.RTCHold) {
-		return strategyTask{why: "Повтор Discord RTC после " + strategyTime(b.RTCHold)}
+		return strategyTask{why: "Повтор Discord RTC после " + strategyClock(b.RTCHold)}
 	}
 	return strategyTask{}
 }

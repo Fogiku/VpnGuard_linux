@@ -88,6 +88,15 @@ def endurance_probe(job, python, client, proc, initial):
     before = queue(proc.pid)
     if not before or before[:2] != initial[:2]:
         return result(False, False, 'Очередь недоступна перед запуском Chromium')
+    gateway = sample.get('discord_gateway')
+    if gateway != 'hello':
+        if before[2] == initial[2] or proc.poll() is not None:
+            return result(False, False, 'Трафик Discord не подтверждён испытательной очередью')
+        if gateway not in ('timeout', 'connection_error', 'closed_before_hello', 'unexpected_message'):
+            return result(False, False, 'Не завершено наблюдение Discord Gateway')
+        return dict(result(False, True, 'Discord Gateway · ' + gateway + ' · просмотр YouTube пропущен'),
+                    Focus='discord', BrowserIssue='gateway_failed',
+                    Stages={'control': 'ok', 'dc_gateway': 'fail'})
     with progress_channel(job) as fds:
         command = ['xvfb-run', '-a', 'sh', '-c', 'exec "$@" 2>/dev/null', 'native-probe',
                    python, '-', '--installed-chromium', '--video', 'aqz-KE-bpKQ']
@@ -102,11 +111,10 @@ def endurance_probe(job, python, client, proc, initial):
     report = json.loads(native.stdout)
     seconds = report['watchtime_from_start']
     video = report['result'] == 'watchtime_confirmed'
-    discord = sample.get('discord_gateway') == 'hello'
     detail = (f"Оконный Chromium: просмотр от начала {seconds:g}/90 с, CDN {report['cdn_bytes']} Б, "
               f"HTTP CDN {report['cdn_http']}, Discord {sample.get('discord_gateway')}, HTTPS {sample['control_http']}")
     stages = {'yt_playback': 'ok' if video else 'fail',
-              'dc_gateway': 'ok' if discord else 'fail', 'control': 'ok'}
+              'dc_gateway': 'ok', 'control': 'ok'}
     metrics = dict(MediaBytes=int(report['cdn_bytes']), PlaybackMS=round(seconds * 1000))
     if report.get("cdn_mbps") is not None:
         detail += f", средняя загрузка {report['cdn_mbps']} Мбит/с, разрывы просмотра {report['gaps']}, буфер {report['buffer_seconds']} с"
@@ -120,10 +128,10 @@ def endurance_probe(job, python, client, proc, initial):
         outcome = dict(result(False, False, detail), RetryEndurance=True, Stages=stages, BrowserIssue=finding or 'unknown', **metrics)
         if codes and all(code == '429' or code.startswith('5') for code in codes):
             outcome['BrowserIssue'] = 'unknown'
-        if finding and discord:
+        elif finding:
             outcome['EnduranceFinding'] = finding
         return outcome
-    return dict(result(discord, True, detail), Stages=stages, Focus='' if discord else 'discord', **metrics)
+    return dict(result(True, True, detail), Stages=stages, **metrics)
 
 
 def network_check(job, client, proc, previous, score=None):

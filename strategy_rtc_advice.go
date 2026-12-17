@@ -50,13 +50,13 @@ func (a rtcAdvice) pick(list []rtcOption) rtcOption {
 	return first
 }
 
-func (m *zapret2) requestRTCAdvice(b *strategyLedger, c rtcSettings, at time.Time) {
+func (m *zapret2) requestRTCAdvice(l *strategyLab, b *strategyLedger, c rtcSettings, at time.Time) {
 	model := rtcAdvisor()
 	if Sim || model == "" || !c.Enabled || !automationEnabled() || !cfgBool("strategies.search", true) || !cfgBool("strategies.refill", true) {
 		return
 	}
 	slots := m.poolSlots(m.index(m.running), at)
-	if len(slots) >= reserveTarget() {
+	if len(slots) >= reserveTarget() || at.Before(b.Reset) && b.Used >= hourlyCandidateBudget() {
 		return
 	}
 	options := m.rtcShortlist(b, c, at, slots)
@@ -91,6 +91,7 @@ func (m *zapret2) requestRTCAdvice(b *strategyLedger, c rtcSettings, at time.Tim
 	}
 	ctx, cancel := context.WithTimeout(workers.Context(), 15*time.Second)
 	m.controller.cancelAdvice = cancel
+	m.controller.awaitingAdvice = advice.run
 	if !workers.Go(func() {
 		defer draftRequest.Unlock()
 		defer cancel()
@@ -98,13 +99,22 @@ func (m *zapret2) requestRTCAdvice(b *strategyLedger, c rtcSettings, at time.Tim
 		m.tk.Lock()
 		defer m.tk.Unlock()
 		m.controller.cancelAdvice = nil
-		if err == nil && ctx.Err() == nil && m.controller.book == b && rtcConfig() == c && rtcAdvisor() == model {
-			advice.name = name
-			m.controller.advice = advice
+		if m.controller.awaitingAdvice != advice.run {
+			return
+		}
+		m.controller.awaitingAdvice = ""
+		if m.controller.book == b && rtcConfig() == c {
+			if err == nil && ctx.Err() == nil && rtcAdvisor() == model {
+				advice.name = name
+				m.controller.advice = advice
+			}
+			// Success, rejection, and timeout all unblock the same queue.
+			requestRefresh(l)
 		}
 	}) {
 		cancel()
 		m.controller.cancelAdvice = nil
+		m.controller.awaitingAdvice = ""
 		draftRequest.Unlock()
 	}
 }

@@ -25,6 +25,7 @@ func hourlyCandidateBudget() int {
 type strategyController struct {
 	advice               rtcAdvice
 	cancelAdvice         context.CancelFunc
+	awaitingAdvice       string
 	checkRTC             bool
 	book                 *strategyLedger
 	cancel               context.CancelFunc
@@ -42,6 +43,7 @@ func (c *strategyController) stop() {
 		c.cancelAdvice()
 	}
 	c.advice = rtcAdvice{}
+	c.awaitingAdvice = ""
 	if c.cancel != nil {
 		c.cancel()
 	}
@@ -133,48 +135,41 @@ func (m *zapret2) schedule(b *strategyLedger, now time.Time) strategyTask {
 		protected[diversityKey(m.strat[i].Args)] = true
 	}
 	rows := b.ordered()
-	if cfgBool("strategies.recheck", true) {
-		if rtc.Enabled {
-			for _, r := range rows {
-				if now.Before(r.Next) {
-					continue
-				}
-				if (r.Source == "Сохранённая" && r.Status == candidateState) || (r.Status == activeState && r.RTCScope != rtc.scope()) {
-					return strategyTask{"Перепроверка", "Проверка существующего профиля", r}
-				}
-			}
-		}
-		for _, r := range rows {
-			if r.Status == archivedState || r.Status == rejectedState || r.Status == candidateState || r.Status == testingState {
-				continue
-			}
-			if now.Before(r.Next) && (r.Success.IsZero() || now.Sub(r.Success) < verificationPeriod() || r.Status == retryState || r.Status == problemState || r.Result == testUnclear || r.Result == testError) {
-				continue
-			}
-			return strategyTask{"Перепроверка", r.Status, r}
-		}
-	}
-	if !cfgBool("strategies.refill", true) || len(slots) >= reserveTarget() {
-		return strategyTask{}
-	}
 	if !now.Before(b.Reset) {
 		b.Reset = now.Add(time.Hour)
 		b.Used = 0
 	}
-	for _, r := range rows {
-		if r.Status == candidateState && r.Uncertain > 0 && !now.Before(r.Next) && cfgBool("strategies.search", true) {
-			return strategyTask{"Перепроверка", "Повтор незавершённого испытания", r}
+	// Once a due retry has had a turn, give an unseen candidate the next
+	// slot if possible. No such candidate? Keep servicing overdue checks.
+	recheck := dueStrategyCheck(rows, rtc, now)
+	refill := cfgBool("strategies.refill", true) && len(slots) < reserveTarget()
+	search := cfgBool("strategies.search", true)
+	if recheck.record == nil && refill && search {
+		for _, r := range rows {
+			if r.Status == candidateState && r.Uncertain > 0 && !now.Before(r.Next) {
+				recheck = strategyTask{"Перепроверка", "Повтор незавершённого испытания", r}
+				break
+			}
 		}
 	}
-	if now.Before(m.poolNext) {
-		return strategyTask{why: "Ожидание следующего цикла поиска"}
+	if recheck.record != nil && (!b.LastRecheck || !refill || !search || now.Before(m.poolNext) || b.Used >= hourlyCandidateBudget()) {
+		return recheck
+	}
+	if !cfgBool("strategies.refill", true) {
+		return strategyTask{why: "Пополнение резерва выключено"}
+	}
+	if !refill {
+		return strategyTask{why: fmt.Sprintf("Цель по резервам достигнута · %d из %d", len(slots), reserveTarget())}
 	}
 	if b.Used >= hourlyCandidateBudget() {
 		m.poolNext = b.Reset
-		return strategyTask{why: "Часовой лимит новых кандидатов"}
+		return strategyTask{why: "Часовой лимит новых кандидатов до " + strategyClock(b.Reset)}
+	}
+	if now.Before(m.poolNext) {
+		return strategyTask{why: "Нет новых вариантов · повторный просмотр очереди в " + strategyClock(m.poolNext)}
 	}
 	for _, r := range rows {
-		if r.Status == candidateState && !now.Before(r.Next) && (cfgBool("strategies.search", true) || r.Source == "Сохранённая") {
+		if r.Status == candidateState && r.Uncertain == 0 && !now.Before(r.Next) && (search || r.Source == "Сохранённая") && !(recheck.record != nil && r.Source == "Сохранённая") {
 			return strategyTask{"Проверка", r.Reason, r}
 		}
 	}
@@ -183,6 +178,9 @@ func (m *zapret2) schedule(b *strategyLedger, now time.Time) strategyTask {
 	}
 	if options := m.rtcShortlist(b, rtc, now, slots); len(options) > 0 {
 		c.depth = len(options)
+		if len(options) > 1 && options[0].rank == options[1].rank && c.awaitingAdvice == options[0].run {
+			return strategyTask{why: "Ollama выбирает между равными вариантами RTC"}
+		}
 		pick := c.advice.pick(options)
 		r := b.enqueue(pick.profile, "Discord RTC", pick.reason, now)
 		r.Parent = pick.parent[:min(12, len(pick.parent))]
@@ -231,8 +229,17 @@ func (m *zapret2) schedule(b *strategyLedger, now time.Time) strategyTask {
 	}
 	c.depth = len(candidates)
 	if len(candidates) == 0 {
+		// Exhaustion of the short list does not imply exhaustion of the
+		// existing joint catalogue. Reuse its exact canonical entries.
+		candidates = b.untriedJoint(rtc, protected, h)
+		c.depth = len(candidates)
+	}
+	if len(candidates) == 0 {
 		m.poolNext = now.Add(10 * time.Minute)
-		return strategyTask{why: "Нет новых вариантов для этой сети"}
+		if recheck.record != nil {
+			return recheck
+		}
+		return strategyTask{why: "Нет новых вариантов · повторный просмотр очереди в " + strategyClock(m.poolNext)}
 	}
 	pick := candidates[0]
 	if pick.reason == "" {
@@ -303,6 +310,7 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 		b.Signature, b.Pending, b.Tools = "", "", ""
 		b.NextDiscovery = time.Time{}
 		b.Epoch++
+		m.poolNext = time.Time{}
 		b.RTCNext = time.Time{}
 		for _, r := range b.Rows {
 			if r.Status == verifiedState || r.Status == reserveState || r.Status == activeState {
@@ -316,7 +324,9 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 			return
 		}
 	}
-	if now.Before(b.Pause) && (!manual || now.Sub(c.started) < 30*time.Second) {
+	if now.Before(b.Pause) && !manual {
+		m.poolStatus = "Пауза после ошибки или неполного замера до " + strategyClock(b.Pause)
+		l.setSt(0, false, "Ожидание", m.poolStatus)
 		return
 	}
 	if !zapretTrialMu.TryLock() {
@@ -334,14 +344,18 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 		if m.poolStatus == "" {
 			m.poolStatus = "Нет срочных задач"
 		}
+		if b.recordWait(now, m.poolStatus) {
+			if err := b.save(); err != nil {
+				m.poolStatus = err.Error()
+				c.book = nil
+			}
+		}
+		l.setSt(0, false, "Ожидание", m.poolStatus)
 		return
 	}
 	var p zStrategy
 	ref := ""
 	if r := task.record; r != nil {
-		if task.kind == "Проверка" {
-			b.Used++
-		}
 		p = zStrategy{Name: r.Name, Args: r.Args}
 		if i := m.index(m.running); i >= 0 && m.strat[i].Args != p.Args && eligiblePoolArgs(m.strat[i].Args) {
 			ref = m.strat[i].Args
@@ -354,10 +368,11 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 				}
 			}
 		}
-		b.begin(r, now)
+		b.startCandidate(task, now)
 	} else {
 		b.note(now, task.kind, "", testingState, task.why)
 	}
+	b.startTrial(task, now)
 	if err := b.save(); err != nil {
 		zapretTrialMu.Unlock()
 		c.book = nil
@@ -368,11 +383,19 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 	c.cancel, c.started, c.task, c.reason = cancel, now, strings.TrimSpace(task.kind+" "+p.Name), task.why
 	m.poolBusy = true
 	m.poolStatus = c.task
+	m.setProgress("reserve", c.task, 0, 0)
 	l.setSt(0, false, c.task, c.reason)
 	video, targets := cfg("zapret.reserveVideo", "jNQXAC9IVRw"), screenTargets(fullPlan)
 	running := m.running
 	firstRTC := task.record != nil && rtc.mandatory() && b.rtcHistory(rtc, now).first(p, task.record)
-	cleanup := func() { cancel(); c.cancel = nil; c.task = ""; m.poolBusy = false; zapretTrialMu.Unlock() }
+	cleanup := func() {
+		cancel()
+		m.setProgress("reserve", "", 0, 0)
+		c.cancel = nil
+		c.task = ""
+		m.poolBusy = false
+		zapretTrialMu.Unlock()
+	}
 	if !workers.Go(func() {
 		var report isolatedResult
 		var q qualification
@@ -398,7 +421,12 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 		case "blockcheck2":
 			report = strategyDiagnostic(ctx, true)
 		default:
-			progress := func(label string) { m.tk.Lock(); c.reason = label + " · " + task.why; m.tk.Unlock() }
+			progress := func(label string) {
+				m.tk.Lock()
+				defer m.tk.Unlock()
+				c.reason = label + " · " + task.why
+				m.setProgress("reserve", c.task+" · "+label, 0, 0)
+			}
 			web := func() qualification {
 				round := 0
 				return qualifyProfile(ctx, p, ref, targets, video, func(ctx context.Context, args string, t []string, v, base string, plan screenPlan) isolatedResult {
@@ -420,8 +448,12 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 		defer m.tk.Unlock()
 		defer cleanup()
 		at := time.Now().UTC()
-		b.Pause = at.Add(30 * time.Second)
-		if ctx.Err() != nil || (!manual && (!automationEnabled() || !optimizerAllowsAutomatic())) || rtc != rtcConfig() || !cfgBool("zapret.enabled", true) || m.stopping.Load() || scope != m.mediaNetwork() || stamp != strategyTools() || m.running != running {
+		// The next tick acquires tk only after cleanup releases the trial slot.
+		b.Pause = time.Time{}
+		resume := true
+		expired := ctx.Err() == context.DeadlineExceeded && task.record != nil
+		if (ctx.Err() != nil && !expired) || (!manual && (!automationEnabled() || !optimizerAllowsAutomatic())) || rtc != rtcConfig() || !cfgBool("zapret.enabled", true) || m.stopping.Load() || scope != m.mediaNetwork() || stamp != strategyTools() || m.running != running {
+			resume = false
 			m.poolStatus = "Задача остановлена без изменения допуска"
 			if r := task.record; r != nil {
 				b.move(r, r.Before, m.poolStatus, at)
@@ -455,17 +487,27 @@ func (m *zapret2) runController(l *strategyLab, now time.Time) {
 			m.poolStatus = report.Detail
 			b.note(at, c.task, testingState, "", report.Detail)
 		} else {
+			if expired {
+				q = qualification{result: testError, detail: "Истекло время испытания"}
+			}
 			m.recordQualification(b, task.record, p, q, targets, at)
 		}
+		b.finishTrial(task, at, resume, report, q)
 		m.poolNext = b.Pause
 		if err := b.save(); err != nil {
+			resume = false
 			m.poolStatus = err.Error()
 			c.book = nil
 		} else if task.record != nil && task.record.RTCResult == testFail && len(q.rtc) > 0 && ctx.Err() == nil && task.record.RTCID == q.rtc[len(q.rtc)-1].ID {
-			m.requestRTCAdvice(b, rtc, at)
+			m.requestRTCAdvice(l, b, rtc, at)
 		}
 		if strategyEnabled() {
 			l.setSt(0, false, "Ожидание", m.poolStatus)
+			if resume && !b.Pause.After(at) {
+				// requestRefresh coalesces events. Tick takes tk and checks
+				// automation, manual requests, cooldowns and budgets again.
+				requestRefresh(l)
+			}
 		}
 	}) {
 		cleanup()
@@ -579,7 +621,11 @@ func (m *zapret2) recordQualification(b *strategyLedger, r *strategyRecord, p zS
 		}
 	}
 	if q.result == testUnclear {
-		b.Pause = at.Add(time.Minute)
+		// A dispatch error already delays this record. Other profiles are
+		// independent. Shared failures still back off the whole search.
+		if len(q.rtc) == 0 || q.rtc[len(q.rtc)-1].Code != "PROFILE_NOT_MATCHED" {
+			b.Pause = at.Add(time.Minute)
+		}
 	}
 	if len(q.rtc) > 0 && r.Source == "Discord RTC" {
 		b.RTC[len(b.RTC)-len(q.rtc)].Trial = q.result

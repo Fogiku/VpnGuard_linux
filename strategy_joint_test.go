@@ -15,6 +15,7 @@ func jointFixture(plan screenPlan) isolatedResult {
 		r.Rows = append(r.Rows, []string{"ok"})
 	}
 	if plan&screenPlayback != 0 {
+		r.PlaybackMS, r.MediaBytes = 90000, 1<<20
 		r.Stages = map[string]string{"control": "ok", "yt_playback": "ok", "dc_gateway": "ok"}
 	}
 	return r

@@ -738,11 +738,11 @@ function bindOptimizerControls() {
 }
 let strategyView = 'controller';
 function strategyLabViews(lab) {
-  const tabs = [['controller','Обзор'],['rtc','Discord RTC'],['lifecycle','Резерв'],['measurements','Измерения'],['events','Переходы'],['search-diagnosis','Диагностика'],['search-reasons','Выбор кандидата'],['search-history','История испытаний'],['search-changes','Сравнение'],['results','Кандидаты']];
+  const tabs = [['controller','Обзор'],['strategy-journal','Журнал'],['rtc','Discord RTC'],['lifecycle','Резерв'],['measurements','Измерения'],['events','Переходы'],['search-diagnosis','Диагностика'],['search-reasons','Выбор кандидата'],['search-history','История испытаний'],['search-changes','Сравнение'],['results','Кандидаты']];
   const bar = tabs.map(([id,text])=>`<button type="button" aria-pressed="${strategyView===id}" data-strategy-view="${id}" class="${strategyView===id?'primary':''}">${text}</button>`).join('');
   return `<section class="card"><div class="row" role="group" aria-label="Анализ стратегий">${bar}</div>
     <p class="sub">В совместном профиле методы указаны в порядке «видео YouTube / плеер / Discord». <a href="#ai">Гипотезы ИИ</a> · <a href="#experience">База опыта</a></p></section>` +
-    selectModuleTables(lab,t=>(t.id||'results')===strategyView || (strategyView==='rtc' && t.id?.startsWith('rtc-')));
+    selectModuleTables(lab,t=>(strategyView==='results' && t.id==='automatic-candidates') || (t.id||'results')===strategyView || (strategyView==='rtc' && t.id?.startsWith('rtc-')));
 }
 function pStrategies() {
   const m = M('zapret');
