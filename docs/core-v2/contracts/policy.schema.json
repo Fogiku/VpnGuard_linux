@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VpnGuard Core · Policy operations · draft 1",
+  "oneOf": [
+    {"$ref": "#/$defs/request"},
+    {"$ref": "#/$defs/result"},
+    {"$ref": "#/$defs/event"}
+  ],
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 64, "not": {"pattern": "[^a-zA-Z0-9_-]"}},
+    "counter": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "positive": {"$ref": "#/$defs/counter", "minimum": 1},
+    "time": {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", "maxLength": 20},
+    "digest": {"type": "string", "minLength": 64, "maxLength": 64, "not": {"pattern": "[^a-f0-9]"}},
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "kind", "commandId", "correlationId", "idempotencyKey", "action", "profileId", "expectedRevision", "candidateDigest", "deadline"],
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "kind": {"const": "policy.request"},
+        "commandId": {"$ref": "#/$defs/id"},
+        "correlationId": {"$ref": "#/$defs/id"},
+        "idempotencyKey": {"$ref": "#/$defs/id"},
+        "action": {"enum": ["policy.preview", "policy.apply"]},
+        "profileId": {"$ref": "#/$defs/id"},
+        "expectedRevision": {"$ref": "#/$defs/counter"},
+        "candidateDigest": {"$ref": "#/$defs/digest"},
+        "deadline": {"$ref": "#/$defs/time"}
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "kind", "commandId", "correlationId", "status"],
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "kind": {"const": "policy.result"},
+        "commandId": {"$ref": "#/$defs/id"},
+        "correlationId": {"$ref": "#/$defs/id"},
+        "operationId": {"$ref": "#/$defs/id"},
+        "status": {"enum": ["previewed", "accepted", "committed", "rejected", "compensated", "recovery_required"]},
+        "revision": {"$ref": "#/$defs/counter"},
+        "planDigest": {"$ref": "#/$defs/digest"},
+        "error": {"enum": ["validation", "denied", "conflict", "unavailable", "timeout", "incompatible", "verification", "recovery"]}
+      },
+      "oneOf": [
+        {"properties": {"status": {"const": "previewed"}, "operationId": false, "error": false}, "required": ["planDigest", "revision"]},
+        {"properties": {"status": {"const": "accepted"}, "error": false, "revision": false}, "required": ["operationId", "planDigest"]},
+        {"properties": {"status": {"const": "committed"}, "revision": {"$ref": "#/$defs/positive"}, "error": false}, "required": ["operationId", "planDigest", "revision"]},
+        {"properties": {"status": {"const": "rejected"}, "operationId": false, "planDigest": false, "revision": false}, "required": ["error"]},
+        {"properties": {"status": {"enum": ["compensated", "recovery_required"]}, "revision": false}, "required": ["operationId", "error"]}
+      ]
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "kind", "eventId", "producer", "profileId", "operationId", "generation", "revision", "sequence", "timestamp", "correlationId", "causationId", "classification"],
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "kind": {"const": "policy.committed"},
+        "eventId": {"$ref": "#/$defs/id"},
+        "producer": {"const": "core.policy"},
+        "profileId": {"$ref": "#/$defs/id"},
+        "operationId": {"$ref": "#/$defs/id"},
+        "generation": {"$ref": "#/$defs/positive"},
+        "revision": {"$ref": "#/$defs/positive"},
+        "sequence": {"$ref": "#/$defs/positive"},
+        "timestamp": {"$ref": "#/$defs/time"},
+        "correlationId": {"$ref": "#/$defs/id"},
+        "causationId": {"$ref": "#/$defs/id"},
+        "classification": {"const": "restricted"}
+      }
+    }
+  }
+}

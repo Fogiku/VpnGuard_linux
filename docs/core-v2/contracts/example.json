@@ -1,0 +1,39 @@
+[
+  {
+    "schemaVersion": 1,
+    "kind": "policy.request",
+    "commandId": "command-7",
+    "correlationId": "session-42",
+    "idempotencyKey": "change-7",
+    "action": "policy.apply",
+    "profileId": "home",
+    "expectedRevision": 16,
+    "candidateDigest": "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff",
+    "deadline": "2026-12-17T08:01:00Z"
+  },
+  {
+    "schemaVersion": 1,
+    "kind": "policy.result",
+    "commandId": "command-7",
+    "correlationId": "session-42",
+    "operationId": "op-18",
+    "status": "committed",
+    "revision": 17,
+    "planDigest": "ffeeddccbbaa00998877665544332211ffeeddccbbaa00998877665544332211"
+  },
+  {
+    "schemaVersion": 1,
+    "kind": "policy.committed",
+    "eventId": "event-85",
+    "producer": "core.policy",
+    "profileId": "home",
+    "operationId": "op-18",
+    "generation": 23,
+    "revision": 17,
+    "sequence": 85,
+    "timestamp": "2026-12-17T08:00:05Z",
+    "correlationId": "session-42",
+    "causationId": "command-7",
+    "classification": "restricted"
+  }
+]

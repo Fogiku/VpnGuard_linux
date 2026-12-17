@@ -1,0 +1,176 @@
+// Package corecheck checks the proposed Core boundaries without linking the gateway.
+package corecheck
+
+import (
+	"fmt"
+	"go/build"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+const module = "vpnguard"
+
+// Paths below describe roles. A role may depend on its own subpackages.
+// Keep the table in sync with docs/core-v2/DESIGN.md.
+var edges = map[string][]string{
+	"contracts":                {},
+	"sdk":                      {"contracts"},
+	"modules":                  {"contracts", "sdk"},
+	"adapters":                 {"contracts", "sdk"},
+	"internal/core/kernel":     {"contracts"},
+	"internal/core/routing":    {"contracts"},
+	"internal/core/store":      {"contracts", "internal/core/kernel"},
+	"internal/core/management": {"contracts", "internal/core/kernel"},
+	"internal/netapi":          {"contracts"},
+	"internal/executor/broker": {"internal/netapi", "contracts"},
+	"internal/executor/linux":  {"internal/netapi", "contracts"},
+	"cmd/vpnguard-core":        {"contracts", "internal/core/kernel", "internal/core/routing", "internal/core/store", "internal/core/management", "internal/netapi"},
+	"cmd/vpnguard-net":         {"internal/netapi", "internal/executor/broker", "internal/executor/linux"},
+}
+
+func role(dir string) string {
+	for prefix := range edges {
+		if dir == prefix || strings.HasPrefix(dir, prefix+"/") {
+			return prefix
+		}
+	}
+	if dir == "internal/core" || strings.HasPrefix(dir, "internal/core/") ||
+		dir == "internal/executor" || strings.HasPrefix(dir, "internal/executor/") {
+		return "unassigned"
+	}
+	return "legacy"
+}
+
+func allowed(dir, target string) bool {
+	from := role(dir)
+	if target != module && !strings.HasPrefix(target, module+"/") {
+		if from == "legacy" {
+			return true
+		}
+		// Initially no third-party imports in the new packages. Explicitly
+		// review exceptions when selecting the IPC and storage libraries.
+		if target == "C" || target == "unsafe" {
+			return false
+		}
+		if from == "contracts" || from == "internal/core/routing" {
+			switch target {
+			case "os", "os/exec", "syscall", "net", "net/http", "plugin":
+				return false
+			}
+		}
+		pkg, err := build.Default.Import(target, "", build.FindOnly)
+		return err == nil && pkg.Goroot
+	}
+	dst := strings.TrimPrefix(target, module+"/")
+	to := role(dst)
+	if from == to {
+		if from == "modules" || from == "adapters" {
+			return strings.Split(dir+"/", "/")[1] == strings.Split(dst+"/", "/")[1]
+		}
+		return true
+	}
+	return slices.Contains(edges[from], to)
+}
+
+// Inspect imports regardless of GOOS, build tags, aliases or test suffix.
+func check(tree fs.FS) ([]string, error) {
+	var violations []string
+	err := fs.WalkDir(tree, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "vendor" || d.Name() == "testdata" || d.Name() == "node_modules") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") {
+			return nil
+		}
+		dir := path.Dir(name)
+		if role(dir) == "unassigned" {
+			violations = append(violations, name+": unassigned package")
+			return nil
+		}
+		src, err := fs.ReadFile(tree, name)
+		if err != nil {
+			return err
+		}
+		set := token.NewFileSet()
+		file, err := parser.ParseFile(set, name, src, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, imp := range file.Imports {
+			target, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return err
+			}
+			if !allowed(dir, target) {
+				violations = append(violations, fmt.Sprintf("%s: forbidden import %q", set.Position(imp.Pos()), target))
+			}
+		}
+		return nil
+	})
+	return violations, err
+}
+
+func TestRepositoryBoundaries(t *testing.T) {
+	tree := os.DirFS("../..")
+	mod, err := fs.ReadFile(tree, "go.mod")
+	if err != nil || !strings.HasPrefix(string(mod), "module "+module+"\n") {
+		t.Fatal("check module root and name", err)
+	}
+	problems, err := check(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range problems {
+		t.Error(msg)
+	}
+}
+
+func TestBoundaryFixtures(t *testing.T) {
+	cases := []struct {
+		dir, dep string
+		ok       bool
+	}{
+		{"internal/core/routing", "vpnguard/contracts/policy", true},
+		{"internal/core/routing", "net/netip", true},
+		{"internal/core/routing", "vpnguard/internal/provider/meduza", false},
+		{"internal/core/routing", "vpnguard/modules/intelligence", false},
+		{"internal/core/routing", "vpnguard/internal/flowml", false},
+		{"internal/core/routing", "vpnguard/internal/executor/linux", false},
+		{"internal/core/routing", "os/exec", false},
+		{"internal/core/routing", "vpnguard/contractsExtra", false},
+		{"internal/core/kernel", "vpnguard", false},
+		{"internal/core/kernel", "vpnguard/adapters/legacy", false},
+		{"internal/core/unknown", "fmt", false},
+		{"cmd/vpnguard-core", "vpnguard/internal/core/store", true},
+		{"cmd/vpnguard-core", "vpnguard/internal/executor/broker", false},
+		{"internal/executor/broker", "vpnguard/internal/netapi", true},
+		{"contracts", "vpnguard/internal/core/kernel", false},
+		{"sdk", "vpnguard/internal/netapi", false},
+		{"modules/test", "vpnguard/sdk", true},
+		{"modules/test", "vpnguard/modules/test/sub", true},
+		{"modules/test", "vpnguard/modules/other", false},
+		{"adapters/old", "vpnguard/internal/core/kernel", false},
+		{".", "vpnguard/internal/core/routing", false},
+	}
+	for _, c := range cases {
+		src := fmt.Sprintf("//go:build other\n\npackage fixture\nimport _ %q\n", c.dep)
+		got, err := check(fstest.MapFS{path.Join(c.dir, "hidden_test.go"): {Data: []byte(src)}})
+		if err != nil || (len(got) == 0) != c.ok {
+			t.Errorf("%s -> %s: %v %v", c.dir, c.dep, got, err)
+		}
+	}
+}

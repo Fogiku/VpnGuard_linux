@@ -10,6 +10,15 @@ permissions:
   contents: read
 
 jobs:
+  core-contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Core design contracts and offline inventory
+        run: |
+          python3 -m venv "$RUNNER_TEMP/corecheck"
+          "$RUNNER_TEMP/corecheck/bin/python" -m pip install jsonschema==4.26.0
+          "$RUNNER_TEMP/corecheck/bin/python" -m unittest discover -s tools/corecheck -v
   unit:
     runs-on: ubuntu-24.04
     steps:
