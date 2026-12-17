@@ -569,9 +569,6 @@ func (m *zapret2) recordQualification(b *strategyLedger, r *strategyRecord, p zS
 			}
 		}
 		p.Screen = newScreenReport(p, b.Scope, fullPlan, sample, targets)
-		if sample.BrowserDetail != "" {
-			q.detail += " · " + sample.BrowserDetail
-		}
 		if i >= 0 {
 			m.strat[i].Screen = p.Screen
 		}

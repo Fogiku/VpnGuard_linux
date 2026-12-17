@@ -189,10 +189,17 @@ func newScreenReport(p zStrategy, network string, plan screenPlan, result isolat
 	}
 	if plan&screenPlayback != 0 {
 		r.Playback = result.Stages["yt_playback"] == "ok" && result.Stages["control"] == "ok" && result.Stages["dc_gateway"] == "ok" && result.PlaybackMS >= 90000 && result.MediaBytes > 0
-		if r.Playback {
-			lines = append(lines, "YouTube · просмотр 90 с подтверждён")
-		} else {
-			lines = append(lines, "Просмотр и контрольные проверки не подтверждены", result.BrowserDetail)
+		switch {
+		case result.BrowserDetail != "":
+			lines = append(lines, result.BrowserDetail)
+		case r.Playback:
+			lines = append(lines, fmt.Sprintf("YouTube · просмотр %g с при пороге 90 с · CDN %d Б", float64(result.PlaybackMS)/1000, result.MediaBytes))
+		case result.Stages["yt_playback"] == "fail":
+			lines = append(lines, "YouTube · просмотр не подтверждён")
+		case r.SiteOK == r.SiteTotal && r.SiteTotal > 0 && r.Sample != nil && r.Sample.good():
+			lines = append(lines, "Нет отчёта о просмотре YouTube")
+		default:
+			lines = append(lines, "Просмотр YouTube пропущен")
 		}
 	}
 	if (r.Sample == nil && plan&screenNetwork != 0 || r.SiteTotal == 0 && plan&screenSites != 0) && result.Detail != "" {

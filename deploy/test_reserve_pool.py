@@ -268,7 +268,8 @@ class ReservePlaybackTests(unittest.TestCase):
         with patch("reserve_pool_probe.endurance_probe", side_effect=OSError):
             checked = joint_playback({}, score, "python", None, None, ())
         self.assertNotIn("Stages", checked)
-        self.assertIn("Xvfb", checked["BrowserDetail"])
+        self.assertEqual(checked["BrowserIssue"], "PROBE_IO")
+        self.assertNotIn("Xvfb", checked["BrowserDetail"])
 
 
 class CandidateDiscordTests(unittest.TestCase):

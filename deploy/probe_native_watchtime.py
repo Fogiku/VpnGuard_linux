@@ -140,14 +140,53 @@ def observe(proc, netlog, video, progress_fd):
             except subprocess.TimeoutExpired:
                 pass
     finally:
-        if proc.poll() is None:
+        exited = proc.poll()
+        if exited is None:
             proc.terminate()
         try:
             proc.wait(timeout=8)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
-    return watch.read(netlog, final=True)
+    if exited not in (None, 0):
+        return dict(result='probe_error', issue='CHROMIUM_EXIT')
+    report = watch.read(netlog, final=True)
+    if not watch.kinds:
+        return dict(result='probe_error', issue='NETLOG_FORMAT')
+    return report
+
+
+def browser_report(args):
+    # Return only a fixed phase and numeric status. Never expose a temporary
+    # profile, NetLog entries, exception strings or system stderr to the panel.
+    phase = 'PLAYWRIGHT'
+    try:
+        if args.installed_chromium:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as runtime:
+                args.chromium = Path(runtime.chromium.executable_path)
+        phase = 'PROFILE_CREATE'
+        with tempfile.TemporaryDirectory() as directory:
+            netlog = Path(directory) / "net.json"
+            phase = 'CHROMIUM_START'
+            proc = subprocess.Popen([str(args.chromium), "--user-data-dir=" + directory,
+                                     "--no-first-run", "--autoplay-policy=no-user-gesture-required",
+                                     "--log-net-log=" + str(netlog),
+                                     "https://www.youtube.com/watch?v=" + args.video],
+                                    start_new_session=True, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+            phase = 'NETLOG_READ'
+            try:
+                report = observe(proc, netlog, args.video, args.progress_fd)
+            except FileNotFoundError:
+                report = dict(result='probe_error', issue='NETLOG_MISSING')
+            if report['result'] == 'probe_error' and proc.returncode is not None:
+                report['browser_exit'] = proc.returncode
+            phase = 'PROFILE_CLEANUP'
+        return report
+    except Exception as exc:
+        # Playwright has its own exception hierarchy.
+        return dict(result='probe_error', issue=phase, os_error=getattr(exc, 'errno', None))
 
 
 def main():
@@ -166,19 +205,10 @@ def main():
     else:
         if os.geteuid() == 0:
             parser.error("run Chromium as an unprivileged user")
-        if args.installed_chromium:
-            from playwright.sync_api import sync_playwright
-            with sync_playwright() as runtime:
-                args.chromium = Path(runtime.chromium.executable_path)
-        with tempfile.TemporaryDirectory() as directory:
-            netlog = Path(directory) / "net.json"
-            proc = subprocess.Popen([str(args.chromium), "--user-data-dir=" + directory,
-                                     "--no-first-run", "--autoplay-policy=no-user-gesture-required",
-                                     "--log-net-log=" + str(netlog),
-                                     "https://www.youtube.com/watch?v=" + args.video],
-                                    start_new_session=True, stdout=subprocess.DEVNULL)
-            report = observe(proc, netlog, args.video, args.progress_fd)
+        report = browser_report(args)
     print(json.dumps(report))
+    if report["result"] == "probe_error":
+        return 2
     return 0 if report["result"] == "watchtime_confirmed" else 1
 
 

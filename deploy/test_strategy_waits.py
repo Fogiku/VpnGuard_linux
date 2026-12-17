@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from probe_native_watchtime import Watchtime, summarize, observe
+from probe_native_watchtime import Watchtime, summarize, observe, browser_report
 from reserve_pool_probe import endurance_probe, joint_playback
 
 VIDEO = "aqz-KE-bpKQ"
@@ -94,3 +94,58 @@ class StrategyWaits(unittest.TestCase):
                 result=joint_playback(job,dict(Passed=True,Measured=True),'python',client,proc,(0,0,0))
                 self.assertNotIn('yt_playback',result['Stages'])
                 self.assertEqual(result['Stages'].get('dc_gateway')=='fail',confirmed)
+
+    def test_browser_reports_are_independent(self):
+        job = dict(browserProbe='controls', nativeProbe='native')
+        score = dict(Measured=True, Passed=True, Outcomes=[True])
+        success = dict(result='watchtime_confirmed', cdn_http={'200':42}, cdn_bytes=14965485,
+                       watchtime_from_start=128.358, cdn_mbps=0.938, gaps=0, buffer_seconds=None)
+        def trial(native, rc=0, stderr='', queued=True):
+            def client(cmd, data, timeout, **kwargs):
+                if data == 'controls':
+                    sample = dict(control_http=200, discord_gateway='hello')
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(dict(samples=[sample])))
+                if isinstance(native, Exception):
+                    raise native
+                out = native if isinstance(native, str) else json.dumps(native)
+                return SimpleNamespace(returncode=rc, stdout=out, stderr=stderr)
+            with patch('reserve_pool_probe.queue', side_effect=[(0,0,1),(0,0,1+int(queued))]):
+                return joint_playback(job, score, 'python', client, SimpleNamespace(pid=1), (0,0,0))
+        first = trial(success)
+        self.assertEqual((first['PlaybackMS'],first['MediaBytes']), (128358,14965485))
+        self.assertNotIn('None',first['BrowserDetail'])
+        self.assertIn('200 ×42',first['BrowserDetail'])
+        self.assertEqual(trial(success,queued=False)['BrowserIssue'],'QUEUE_MISSING')
+        for raw,rc,stderr,issue in [
+                ('',1,'','PROBE_EMPTY'), ('',137,'','PROBE_EXIT'),
+                ('',1,'xvfb-run: error: Xvfb failed to start','XVFB_START'),
+                ('',3,'xvfb-run: error: xauth command not found','XAUTH_MISSING'),
+                ('invalid',0,'','PROBE_FORMAT'), (success,1,'','PROBE_FORMAT'),
+                (dict(success,watchtime_from_start=89),0,'','PROBE_FORMAT'),
+                (dict(success,cdn_bytes=0),0,'','PROBE_FORMAT'),
+                (dict(success,cdn_http={'403':1}),0,'','PROBE_FORMAT'),
+                (dict(result='probe_error',issue='CHROMIUM_EXIT',browser_exit=-11),2,'','CHROMIUM_EXIT'),
+                (dict(result='probe_error',issue='private-token'),2,'','PROBE_FORMAT'),
+                (subprocess.TimeoutExpired('private-token',165),0,'','PROBE_TIMEOUT'),
+                (FileNotFoundError(2,'private-token','xvfb-run'),0,'','XVFB_MISSING')]:
+            with self.subTest(issue=issue):
+                second = trial(raw,rc,stderr+' private-token')
+                self.assertEqual(second['BrowserIssue'],issue)
+                self.assertEqual(second['Outcomes'],[True])
+                self.assertEqual(second['PlaybackMS'],0)
+                self.assertNotIn('yt_playback',second['Stages'])
+                self.assertNotIn('private-token',json.dumps(second))
+                self.assertNotIn('128.358',second['BrowserDetail'])
+
+    def test_native_worker_distinguishes_browser_exit_and_netlog(self):
+        args = SimpleNamespace(installed_chromium=False,chromium='/not-installed/private-token',
+                               progress_fd=None,video=VIDEO)
+        missing = browser_report(args)
+        self.assertEqual(missing['issue'],'CHROMIUM_START')
+        self.assertNotIn('private-token',json.dumps(missing))
+        for code,issue in [(-9,'CHROMIUM_EXIT'),(0,'NETLOG_MISSING')]:
+            proc = SimpleNamespace(returncode=code,poll=lambda:code,wait=lambda timeout:code)
+            with patch('probe_native_watchtime.subprocess.Popen',return_value=proc):
+                answer = browser_report(args)
+            self.assertEqual(answer['issue'],issue)
+            self.assertEqual(answer['browser_exit'],code)

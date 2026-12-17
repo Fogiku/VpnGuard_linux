@@ -1,6 +1,7 @@
 """Check one profile inside the administrator's dedicated, routed test namespace."""
 from contextlib import contextmanager, nullcontext
 import json
+import math
 import ipaddress
 import os
 from pathlib import Path
@@ -76,13 +77,90 @@ def progress_channel(job):
             stream.close()
 
 
+BROWSER_ERRORS = {
+    'CONTROLS_TIMEOUT': 'Истекло время проверки HTTPS и Discord',
+    'CONTROLS_ERROR': 'Не получен отчёт контрольных запросов HTTPS и Discord',
+    'XVFB_MISSING': 'Не найден xvfb-run',
+    'XVFB_START': 'Xvfb не запустился',
+    'XAUTH_MISSING': 'Не найдена программа xauth',
+    'PLAYWRIGHT': 'Playwright не смог определить путь к Chromium',
+    'PROFILE_CREATE': 'Не создан временный профиль Chromium',
+    'PROFILE_CLEANUP': 'Ошибка очистки временного профиля Chromium',
+    'CHROMIUM_START': 'Не удалось запустить Chromium',
+    'CHROMIUM_EXIT': 'Chromium завершился с ошибкой во время просмотра',
+    'NETLOG_MISSING': 'Chromium не создал NetLog',
+    'NETLOG_FORMAT': 'NetLog не содержит таблицы событий',
+    'NETLOG_READ': 'Не удалось прочитать данные просмотра',
+    'PROBE_TIMEOUT': 'Истекло время браузерной проверки (165 с)',
+    'PROBE_EXIT': 'Программа проверки завершилась с ошибкой',
+    'PROBE_EMPTY': 'Программа проверки не вернула отчёт',
+    'PROBE_FORMAT': 'Некорректный отчёт о просмотре',
+    'PROBE_IO': 'Системная ошибка браузерной проверки',
+    'QUEUE_MISSING': 'Трафик Chromium не подтверждён испытательной очередью',
+}
+
+
+def browser_error(issue, exit_code=None, os_error=None, browser_exit=None):
+    detail = BROWSER_ERRORS[issue] + ' · ' + issue
+    for name, value in [('код выхода', exit_code), ('errno', os_error), ('выход Chromium', browser_exit)]:
+        if type(value) is int:
+            detail += f' · {name} {value}'
+    return dict(result(False, False, detail), BrowserIssue=issue)
+
+
+def native_report(native):
+    # xvfb-run also uses status 1. Only a complete, consistent JSON report
+    # can distinguish an unconfirmed video from a failed measurement.
+    rc = native.returncode
+    if not native.stdout.strip():
+        stderr = getattr(native, 'stderr', '') or ''
+        if 'Xvfb failed to start' in stderr:
+            return None, browser_error('XVFB_START', rc)
+        if 'xauth command not found' in stderr:
+            return None, browser_error('XAUTH_MISSING', rc)
+        return None, browser_error('PROBE_EMPTY' if rc in (0, 1) else 'PROBE_EXIT', rc)
+    try:
+        report = json.loads(native.stdout)
+        if not isinstance(report, dict):
+            raise ValueError
+        if report.get('result') == 'probe_error':
+            issue = report.get('issue')
+            if issue not in BROWSER_ERRORS:
+                raise ValueError
+            return None, browser_error(issue, rc, report.get('os_error'), report.get('browser_exit'))
+        if rc not in (0, 1):
+            return None, browser_error('PROBE_EXIT', rc)
+        seconds, size, codes = report['watchtime_from_start'], report['cdn_bytes'], report['cdn_http']
+        if (type(seconds) not in (int, float) or not math.isfinite(seconds) or not 0 <= seconds < 86400
+                or type(size) is not int or not 0 <= size < 2**63 or not isinstance(codes, dict)
+                or not all(re.fullmatch(r'[0-9]{3}', k) and type(v) is int and v > 0 for k, v in codes.items())):
+            raise ValueError
+        passed = seconds >= 90 and size > 0 and any(k.startswith('2') for k in codes)
+        if report['result'] != ('watchtime_confirmed' if passed else 'unconfirmed') or rc != int(not passed):
+            raise ValueError
+        for key in ('cdn_mbps','gaps','buffer_seconds'):
+            value = report.get(key)
+            if value is not None and (type(value) not in (int,float) or not math.isfinite(value) or value < 0):
+                raise ValueError
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return None, browser_error('PROBE_FORMAT', rc)
+    return report, None
+
+
 def endurance_probe(job, python, client, proc, initial):
-    controls = client([python, '-', '--discord', '--control', 'https://example.com',
-                       '--path-label', 'reserve', '--runs', '1', '--browser-sandbox'],
-                      job['browserProbe'], 45)
-    if controls.returncode:
-        return result(False, False, 'Контроли HTTPS и Discord не завершены')
-    sample, = json.loads(controls.stdout)['samples']
+    try:
+        controls = client([python, '-', '--discord', '--control', 'https://example.com',
+                           '--path-label', 'reserve', '--runs', '1', '--browser-sandbox'],
+                          job['browserProbe'], 45)
+        if controls.returncode:
+            return browser_error('CONTROLS_ERROR', controls.returncode)
+        sample, = json.loads(controls.stdout)['samples']
+        if not isinstance(sample, dict):
+            raise ValueError
+    except subprocess.TimeoutExpired:
+        return browser_error('CONTROLS_TIMEOUT')
+    except (KeyError, ValueError, TypeError, OSError):
+        return browser_error('CONTROLS_ERROR')
     if not 200 <= (sample.get('control_http') or 0) < 300:
         return dict(result(False, False, 'Контроль HTTPS · ' + control_failure(sample)), RetryEndurance=True)
     before = queue(proc.pid)
@@ -102,22 +180,34 @@ def endurance_probe(job, python, client, proc, initial):
                    python, '-', '--installed-chromium', '--video', 'aqz-KE-bpKQ']
         if fds:
             command.extend(['--progress-fd', str(fds[0])])
-        native = client(command, job['nativeProbe'], 165, pass_fds=fds)
+        try:
+            native = client(command, job['nativeProbe'], 165, pass_fds=fds)
+        except subprocess.TimeoutExpired:
+            return browser_error('PROBE_TIMEOUT')
+        except FileNotFoundError as exc:
+            return browser_error('XVFB_MISSING' if exc.filename == 'xvfb-run' else 'PROBE_IO', os_error=exc.errno)
+        except OSError as exc:
+            return browser_error('PROBE_IO', os_error=exc.errno)
+    report, error = native_report(native)
+    if error:
+        return error
     after = queue(proc.pid)
     if not after or after[:2] != before[:2] or after[2] == before[2]:
-        return result(False, False, 'Трафик Chromium не подтверждён испытательной очередью')
-    if native.returncode not in (0, 1) or not native.stdout.strip():
-        return result(False, False, 'Оконный Chromium не завершил проверку. Проверьте Xvfb и установку испытательного браузера.')
-    report = json.loads(native.stdout)
+        return browser_error('QUEUE_MISSING')
     seconds = report['watchtime_from_start']
     video = report['result'] == 'watchtime_confirmed'
-    detail = (f"Оконный Chromium: просмотр от начала {seconds:g}/90 с, CDN {report['cdn_bytes']} Б, "
-              f"HTTP CDN {report['cdn_http']}, Discord {sample.get('discord_gateway')}, HTTPS {sample['control_http']}")
+    http = ', '.join(f'{code} ×{count}' for code, count in sorted(report['cdn_http'].items())) or '—'
+    detail = (f"Chromium · просмотр с начала {seconds:g} с при пороге 90 с, CDN {report['cdn_bytes']} Б, "
+              f"HTTP CDN {http}, Discord {gateway}, HTTPS {sample['control_http']}")
     stages = {'yt_playback': 'ok' if video else 'fail',
               'dc_gateway': 'ok', 'control': 'ok'}
     metrics = dict(MediaBytes=int(report['cdn_bytes']), PlaybackMS=round(seconds * 1000))
     if report.get("cdn_mbps") is not None:
-        detail += f", средняя загрузка {report['cdn_mbps']} Мбит/с, разрывы просмотра {report['gaps']}, буфер {report['buffer_seconds']} с"
+        detail += f", средняя загрузка {report['cdn_mbps']} Мбит/с"
+    if report.get('gaps') is not None:
+        detail += f", разрывы просмотра {report['gaps']}"
+    if report.get('buffer_seconds') is not None:
+        detail += f", буфер {report['buffer_seconds']} с"
     if not video:
         codes = sorted(report['cdn_http'])
         finding = ''
@@ -160,8 +250,11 @@ def joint_playback(job, score, python, client, proc, previous):
         return dict(score, Stages=playback.get('Stages', {}), BrowserDetail=playback['Detail'],
                     BrowserIssue=playback.get('BrowserIssue',''), MediaBytes=playback.get('MediaBytes',0),
                     PlaybackMS=playback.get('PlaybackMS',0))
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        return dict(score, BrowserDetail='Нет замера Chromium. Проверьте установку испытательного браузера и Xvfb.')
+    except (OSError, subprocess.SubprocessError) as exc:
+        error = browser_error('PROBE_IO', os_error=getattr(exc, 'errno', None))
+    except (ValueError, TypeError, KeyError):
+        error = browser_error('PROBE_FORMAT')
+    return dict(score, BrowserDetail=error['Detail'], BrowserIssue=error['BrowserIssue'])
 
 
 

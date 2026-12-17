@@ -76,6 +76,11 @@ func (b *strategyLedger) finishTrial(task strategyTask, at time.Time, valid bool
 		r := task.record
 		e.Outcome = r.Result
 		details = append(details, r.Source, fmt.Sprintf("веб ×%d · RTC ×%d", len(q.samples), len(q.rtc)))
+		for i, sample := range q.samples {
+			if sample.BrowserIssue != "" && sample.Stages["yt_playback"] == "" && sample.BrowserIssue != "gateway_failed" {
+				details = append(details, fmt.Sprintf("Проверка %d/2 · %s", i+1, sample.BrowserDetail))
+			}
+		}
 		if n := len(r.History); n > 0 {
 			checks := r.History[n-1].Stages
 			for _, stage := range searchStages {

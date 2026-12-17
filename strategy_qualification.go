@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -91,7 +92,14 @@ func qualifyProfile(ctx context.Context, p zStrategy, ref string, targets []stri
 		q.samples = append(q.samples, r)
 		q.result = verdict(r, targets)
 		report := newScreenReport(p, "", fullPlan, r, targets)
-		q.detail = report.Detail
+		// Keep evidence in the round that produced it. The two samples
+		// are independent, including when Chromium exits without a report.
+		line := fmt.Sprintf("Проверка %d/2 · %s · %s", attempt+1, q.result, report.Detail)
+		if attempt == 0 {
+			q.detail = line
+		} else {
+			q.detail += " | " + line
+		}
 		if q.result != testPass {
 			if q.result == testFail && ref != "" && ref != p.Args {
 				// A reference cannot lend its success to a candidate. Only use it to
@@ -102,12 +110,8 @@ func qualifyProfile(ctx context.Context, p zStrategy, ref string, targets []stri
 					q.detail += " · контрольная стратегия также не подтверждена"
 				}
 			}
-			if attempt == 1 {
-				q.detail = "Повтор не пройден · " + q.detail
-			}
 			break
 		}
-		q.detail = "Две полные проверки · " + report.Detail
 	}
 	return q
 }
