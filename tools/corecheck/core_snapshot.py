@@ -141,25 +141,40 @@ def properties(unit, keys):
 
 
 def service_summary(unit):
-    props = properties(unit, ["ActiveState", "LoadState", "User", "NoNewPrivileges", "CapabilityBoundingSet"])
+    props = properties(unit, ["ActiveState", "LoadState", "User", "NoNewPrivileges", "CapabilityBoundingSet",
+                              "Result", "Type", "ExecMainStartTimestampMonotonic"])
     if props.get("LoadState") != "loaded":
         return None
     user = props.get("User")
     caps = props.get("CapabilityBoundingSet")
-    return {"active": props.get("ActiveState") == "active" if "ActiveState" in props else None,
+    kind = props.get("Type")
+    started = props.get("ExecMainStartTimestampMonotonic", "")
+    result = props.get("Result")
+    return {"type": kind if kind in ("oneshot", "notify", "simple", "exec", "forking", "dbus") else None,
+            "startedSinceBoot": int(started) > 0 if re.fullmatch(r"[0-9]{1,20}", started) else None,
+            "systemdResult": result if result in ("success", "exit-code", "signal", "timeout", "oom-kill",
+                                                 "start-limit-hit", "resources", "protocol", "core-dump") else None,
+            "active": props.get("ActiveState") == "active" if "ActiveState" in props else None,
             "root": user in ("", "root", "0") if user is not None else None,
             "noNewPrivileges": {"yes": True, "no": False}.get(props.get("NoNewPrivileges")),
             "netAdminBound": "cap_net_admin" in caps.lower().split() if caps is not None else None}
 
 
 def timer_summary(unit):
-    props = properties(unit, ["Triggers", "Transient", "FragmentPath"])
+    props = properties(unit, ["Triggers", "Transient", "FragmentPath", "TimersCalendar", "TimersMonotonic"])
     path = props.get("FragmentPath", "")
     service = props.get("Triggers", "")
     linked = re.fullmatch(r"vpnguard-[\w.-]{1,220}\.service", service)
     purpose = next((role for role in (*TIMERS, "timer-probe", "cleanup", "backup", "health", "maintenance")
                     if unit.startswith(("vpnguard-" + role + "-", "vpnguard-" + role + "."))), "unknown")
-    return {"roleHint": purpose, "transient": {"yes": True, "no": False}.get(props.get("Transient")),
+    if unit == "vpnguard-install-logs.timer":
+        purpose = "legacy-install-logs"
+    for word in ("watchdog", "monitor", "restart", "refresh", "sync", "rotate", "recovery", "check"):
+        if purpose == "unknown" and word in unit[:-6].split("-"):
+            purpose = word
+    return {"calendar": bool(props["TimersCalendar"]) if "TimersCalendar" in props else None,
+            "monotonic": bool(props["TimersMonotonic"]) if "TimersMonotonic" in props else None,
+            "roleHint": purpose, "transient": {"yes": True, "no": False}.get(props.get("Transient")),
             "source": next((k for k in ("run", "etc", "usr", "lib") if path.startswith("/" + k + "/")), None),
             "pairedService": service == unit[:-6] + ".service" if service else None,
             "service": probe(lambda: service_summary(service)) if linked else None}
@@ -201,6 +216,7 @@ def nft_tables():
         raise ValueError()
     tables = [i["table"] for i in items if "table" in i]
     roles = dict.fromkeys(("policy", "ingress", "boot", "probe", "other"), 0)
+    other = {}
     for table in tables:
         name = table["name"]
         role = "other"
@@ -210,7 +226,15 @@ def nft_tables():
             if name.startswith("vpnguard_boot_"):
                 role = "boot"
         roles[role] += 1
-    return {"total": len(tables), "inetVpnGuard": bool(roles["policy"]), "roleHints": roles}
+        if role == "other":
+            family = table["family"] if table["family"] in ("ip", "ip6", "inet", "arp", "bridge", "netdev") else "other"
+            # Hint only. A table name cannot attest the writer.
+            hint = name if name in ("filter", "nat", "raw", "mangle", "security", "firewalld", "docker-bridges") else "unknown"
+            if isinstance(name, str) and name.startswith("wg-quick-"):
+                hint = "wg-quick"
+            key = family + "/" + hint
+            other[key] = other.get(key, 0) + 1
+    return {"otherHints": other, "total": len(tables), "inetVpnGuard": bool(roles["policy"]), "roleHints": roles}
 
 
 SYS = Path("/sys")
@@ -230,6 +254,46 @@ def value(path):
 def number(path):
     n = probe(lambda: int(path.read_text()))
     return n if n is not None and n >= 0 else None
+
+
+def activity_counters():
+    cpus = {}
+    for line in (PROC / "stat").read_text().splitlines():
+        fields = line.split()
+        if len(fields) < 9 or not re.fullmatch(r"cpu[0-9]{1,5}", fields[0]):
+            continue
+        # Guest and guest_nice are already counted in user and nice.
+        cpus[int(fields[0][3:])] = tuple(map(int, fields[1:9]))
+        if len(cpus) == 64:
+            break
+    return cpus
+
+
+def cpu_sample():
+    before = activity_counters()
+    if not before:
+        return None
+    start = time.monotonic()
+    time.sleep(1)
+    after = activity_counters()
+    duration = time.monotonic() - start
+    rows = []
+    for cpu, old in before.items():
+        if cpu not in after:
+            continue
+        delta = [b - a for a, b in zip(old, after[cpu])]
+        total = sum(delta)
+        if min(delta) < 0 or total == 0:
+            continue
+        rows.append({"cpu": cpu, "busyPct": round(100 * (total - delta[3] - delta[4]) / total, 1),
+                     "softirqPct": round(100 * delta[6] / total, 1)})
+    return {"durationMs": round(duration * 1000), "cores": rows} if rows else None
+
+
+def intel_model(model, sku):
+    if not model:
+        return None
+    return bool(re.search(r"\bIntel\b.*\b" + re.escape(sku) + r"\b", model, re.I))
 
 
 def cpu_info():
@@ -361,7 +425,7 @@ def nic_inventory():
     return sorted(rows, key=lambda item: json.dumps(item, sort_keys=True))
 
 
-def snapshot(data):
+def snapshot(data, sample=False):
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), "other")
     release = re.match(r"\d+\.\d+(?:\.\d+)?", platform.release())
     installed = probe(lambda: digest(Path("/usr/local/bin/vpnguard")))
@@ -382,7 +446,8 @@ def snapshot(data):
         "capturedUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "arch": arch, "kernel": release[0] if release else None,
         "cpu": cpu, "memory": probe(memory_info), "linux": probe(kernel_features),
-        "intelN200": bool(re.search(r"\bIntel\b.*\bN200\b", model, re.I)) if model else None,
+        "intelN100": intel_model(model, "N100"), "intelN200": intel_model(model, "N200"),
+        "cpuSample": probe(cpu_sample) if sample else None,
         "logicalCPUs": os.cpu_count(), "nics": probe(nic_inventory),
         "installedSha256": installed, "service": live,
         "sameBinary": running == installed if running and installed else None,
@@ -397,5 +462,7 @@ def snapshot(data):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("/var/lib/vpnguard"))
+    parser.add_argument("--sample", action="store_true", help="Read one second of CPU counters")
+    args = parser.parse_args()
     DEADLINE = time.monotonic() + 25
-    print(json.dumps(snapshot(parser.parse_args().data)))
+    print(json.dumps(snapshot(args.data, args.sample)))

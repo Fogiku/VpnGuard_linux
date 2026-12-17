@@ -37,3 +37,18 @@ test('Hardware notes distinguish observations from a missing reading', () => {
   }
   assert.doesNotMatch(reportSummary({inventory:{memory:{MemTotalKiB:null}}}), /ГиБ|пересечения/);
 });
+
+test('Core notes separate disabled reservations from remaining kernel records', () => {
+  const report = {
+    inventory: {cpu:{model:'Intel(R) N100'}, cpuSample:{cores:[{cpu:0,busyPct:5},{cpu:1,busyPct:65}]}},
+    routingIPv4: {moduleEnabled:{awg:false}, markRules:[{negated:true}],
+      resources:[{owner:'awg',matchingRules:0,dedicatedRoutes:0}]}
+  };
+  const notes = reportSummary(report);
+  assert.match(notes, /N100/);
+  assert.match(notes, /CPU 1 \(65%\)/);
+  assert.match(notes, /инверсией/);
+  assert.doesNotMatch(notes, /AmneziaWG/);
+  report.routingIPv4.resources[0].dedicatedRoutes = 1;
+  assert.match(reportSummary(report), /отключённого модуля AmneziaWG/);
+});

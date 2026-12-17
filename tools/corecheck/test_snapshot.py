@@ -149,3 +149,38 @@ class FieldSnapshot(unittest.TestCase):
             _, details = snap.timers()
         self.assertEqual(details[0]["roleHint"], "unknown")
         self.assertIsNone(details[0]["service"])
+
+    def test_two_intel_platforms(self):
+        for model, expected in [
+                ("Intel(R) N100", (True, False)),
+                ("Intel(R) Processor N200", (False, True)),
+                ("Intel(R) N1000", (False, False)),
+                ("Other N200", (False, False)), (None, (None, None))]:
+            with self.subTest(model=model):
+                self.assertEqual(tuple(snap.intel_model(model, sku) for sku in ("N100", "N200")), expected)
+
+    def test_cpu_activity_is_passive_and_bounded(self):
+        first = {i: (0,) * 8 for i in range(4)}
+        last = {0: (5, 0, 5, 70, 10, 0, 10, 0), 1: first[1], 2: (-1,) * 8}
+        with patch.object(snap, "activity_counters", side_effect=[first, last]), \
+                patch.object(snap.time, "sleep") as sleep, \
+                patch.object(snap.time, "monotonic", side_effect=[0, 1.001]):
+            self.assertEqual(snap.cpu_sample(), {"durationMs": 1001,
+                             "cores": [{"cpu": 0, "busyPct": 20.0, "softirqPct": 10.0}]})
+            sleep.assert_called_once_with(1)
+
+    def test_table_and_timer_hints_do_not_export_raw_names(self):
+        tables = [{"table": {"family": fam, "name": name}} for fam, name in
+                  [("ip", "nat"), ("ip6", "wg-quick-private"), ("inet", "private"), ("inet", "vpnguard")]]
+        with patch.object(snap, "command", side_effect=[
+                json.dumps({"nftables": tables}),
+                "Triggers=vpnguard-private.service\nTimersCalendar=private",
+                "LoadState=loaded\nUser=private\nResult=exit-code\nType=oneshot\nExecMainStartTimestampMonotonic=1"]):
+            nft = snap.nft_tables()
+            timer = snap.timer_summary("vpnguard-private-watchdog.timer")
+        self.assertEqual(nft["otherHints"], {"ip/nat": 1, "ip6/wg-quick": 1, "inet/unknown": 1})
+        self.assertTrue(timer["calendar"])
+        self.assertEqual(timer["roleHint"], "watchdog")
+        self.assertTrue(timer["service"]["startedSinceBoot"])
+        self.assertEqual(timer["service"]["systemdResult"], "exit-code")
+        self.assertNotIn("private", json.dumps([nft, timer]))

@@ -103,3 +103,27 @@ func TestCoreRouteInventory(t *testing.T) {
 		t.Fatal("invalid registry accepted")
 	}
 }
+
+func TestCoreReportDistinguishesMarkPatterns(t *testing.T) {
+	base := "0: from all lookup 255\n32766: from all lookup 254\n32767: from all lookup 253\n"
+	late := base + "28814: from all fwmark 0x4d555052 lookup 52807\n28815: from all fwmark 0x4d555053 lookup 52808"
+	early := base + "1000: from all fwmark 0x11 lookup 500\n1001: from all fwmark 0x13 lookup 501"
+	a := summarizeCoreRoutes(legacyRouteResources(), true, &late, nil)
+	b := summarizeCoreRoutes(legacyRouteResources(), true, &early, nil)
+	if *a.OverlappingMarks != 2 || *b.OverlappingMarks != 2 || *a.StandardRules != 3 || *a.UnmatchedRules != 5 {
+		t.Fatal("existing counters changed")
+	}
+	if strings.Join(a.MarkRules[0].PatternOwners, ",") != "zapret.raw" || *a.MarkRules[0].Priority != 28814 || !a.MarkRules[0].SimpleLookup ||
+		strings.Join(b.MarkRules[0].PatternOwners, ",") != "meduza" || strings.Join(b.MarkRules[1].PatternOwners, ",") != "zapret" {
+		t.Fatal("indistinguishable mark details")
+	}
+	rules := strings.Repeat("999: not from 192.0.2.1 fwmark 0x22 iif private lookup private\n", 17)
+	reg := append(legacyRouteResources(), routeResource{"private", 0x22, 0xffffffff, "103", 1103})
+	c := summarizeCoreRoutes(reg, true, &rules, nil)
+	data, _ := json.Marshal(c)
+	if strings.Contains(string(data), "private") || strings.Contains(string(data), "192.0.2.1") ||
+		len(c.MarkRules) != 16 || !c.MarkRulesTruncated || *c.OverlappingMarks != 17 || !c.MarkRules[0].Negated ||
+		c.MarkRules[0].SimpleLookup || c.MarkRules[0].TableClass != "other" || c.MarkRules[0].PatternOwners[0] != "vpn-1" {
+		t.Fatal("unbounded or unsafe rule export")
+	}
+}

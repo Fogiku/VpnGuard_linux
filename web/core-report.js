@@ -7,7 +7,25 @@ export function reportSummary(report) {
   if (info.cpu?.model) notes.push(info.cpu.model + '.');
   const ram = info.memory?.MemTotalKiB;
   if (Number.isFinite(ram)) notes.push('ОЗУ ' + (ram / 1048576).toFixed(1) + ' ГиБ.');
-  if (report.routingIPv4?.overlappingMarks > 0) notes.push('Есть пересечения меток IPv4. Проверьте правила.');
+  const cores = info.cpuSample?.cores || [];
+  if (cores.length) {
+    const busiest = cores.reduce((a,b) => a.busyPct >= b.busyPct ? a : b);
+    notes.push('За время замера больше всего загружен CPU ' + busiest.cpu + ' (' + busiest.busyPct + '%).');
+  }
+  const routing = report.routingIPv4;
+  if (routing?.overlappingMarks > 0) {
+    const count = routing.overlappingMarks;
+    notes.push('Возможные пересечения меток IPv4 · ' + count + '. Проверьте приоритет и условия.');
+  }
+  if (routing?.markRulesTruncated) notes.push('Показаны первые 16 правил с метками вне реестра.');
+  if (routing?.markRules?.some(rule => rule.negated)) notes.push('Есть правила с инверсией условий.');
+  for (const item of routing?.resources || []) {
+    if (!['awg','meduza'].includes(item.owner) || routing.moduleEnabled?.[item.owner] !== false) continue;
+    if (item.matchingRules > 0 || item.dedicatedRoutes > 0) {
+      notes.push('Для отключённого модуля ' + (item.owner === 'awg' ? 'AmneziaWG' : 'Meduza') +
+        ' найдены правила или маршруты. Проверьте их принадлежность.');
+    }
+  }
   if (info.timerDetails?.some(timer => timer?.roleHint === 'unknown')) notes.push('Назначение одного из таймеров неизвестно.');
   if (info.sameBinary === false) notes.push('Запущенный и установленный файлы различаются.');
   if (info.service?.options?.dataMatches === false) notes.push('Каталог данных службы отличается.');
