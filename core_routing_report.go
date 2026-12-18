@@ -288,7 +288,10 @@ type coreIPv6Rules struct {
 }
 type coreIPv6Rule struct {
 	coreUnmarkedRule
-	HasMark bool `json:"hasMark"`
+	HasMark        bool     `json:"hasMark"`
+	EarlierLookups []uint32 `json:"earlierLookups,omitempty"`
+	mark, mask     uint32
+	simple         bool
 }
 
 func summarizeIPv6Rules(rules string) *coreIPv6Rules {
@@ -305,7 +308,18 @@ func summarizeIPv6Rules(rules string) *coreIPv6Rules {
 		}
 		rule := ruleDetails(fields, 128, nil)
 		refs.set(&rule)
-		report.Rules = append(report.Rules, coreIPv6Rule{rule, slices.Contains(fields, "fwmark")})
+		item := coreIPv6Rule{coreUnmarkedRule: rule, HasMark: slices.Contains(fields, "fwmark")}
+		// Match only positive, unconstrained lookups in this family. No IPv4
+		// ownership inference, export of marks, or claims about a winning FIB.
+		if len(fields) == 7 && fields[1] == "from" && fields[2] == "all" && fields[3] == "fwmark" && fields[5] == "lookup" && rule.Priority != nil {
+			item.mark, item.mask, item.simple = parseFWMark(fields[4])
+			for _, prior := range report.Rules {
+				if item.simple && prior.simple && *prior.Priority < *item.Priority && (item.mark^prior.mark)&item.mask&prior.mask == 0 {
+					item.EarlierLookups = append(item.EarlierLookups, *prior.Priority)
+				}
+			}
+		}
+		report.Rules = append(report.Rules, item)
 	}
 	return report
 }

@@ -12,7 +12,7 @@ func TestClientPathPrivacyAndPolicy(t *testing.T) {
 		Interfaces: map[string]string{"meduza": "privateVPN", "direct": "privateWAN", "zapret": "privateWAN", "secret": "privateExtra"},
 		Resources:  append(legacyRouteResources(), routeResource{Owner: "secret", Mark: 32})}
 	model := Routes{Profiles: []Profile{{ID: "secret"}}}
-	lan := pathObservation{Source: "192.168.9.1", Ingress: "privateLAN", Exit: "privateWAN", Protocol: "tcp", Tag: "secret", Expected: 17, Pin: 19, Tx: 3, Rx: 2}
+	lan := pathObservation{Source: "192.168.9.1", Destination: "203.0.113.1", DestinationPort: 45278, Ingress: "privateLAN", Exit: "privateWAN", Protocol: "tcp", Tag: "secret", Expected: 17, Pin: 19, Tx: 3, Rx: 2}
 	wg := lan
 	wg.Source, wg.Ingress, wg.Exit, wg.Pin = "10.1.1.2", "privateWG", "privateVPN", 17
 	v6 := lan
@@ -21,6 +21,7 @@ func TestClientPathPrivacyAndPolicy(t *testing.T) {
 	v6.Asymmetric = 1
 	other := wg
 	other.Exit = "privateExtra"
+	other.DestinationPort++
 	other.Pin = 32
 	other.Tag = "secret2"
 	rows := topology.describe([]pathObservation{lan, wg, v6, other}, model)
@@ -28,6 +29,9 @@ func TestClientPathPrivacyAndPolicy(t *testing.T) {
 		t.Fatal(rows)
 	}
 	a, b, c, d := rows[0], rows[1], rows[2], rows[3]
+	if a.Endpoint == 0 || b.Endpoint != a.Endpoint || d.Endpoint == a.Endpoint || c.Endpoint != 0 {
+		t.Fatal(rows)
+	}
 	if a.Actual != "wan" || a.Pin != "zapret" || a.PinMatch == nil || !*a.PinMatch || a.PolicyMatch == nil || *a.PolicyMatch {
 		t.Fatal(a)
 	}
@@ -41,7 +45,7 @@ func TestClientPathPrivacyAndPolicy(t *testing.T) {
 		t.Fatal(d)
 	}
 	data, _ := json.Marshal(rows)
-	for _, key := range []string{"private", "secret", "192.168.", "10.1.1.", "2001:"} {
+	for _, key := range []string{"private", "secret", "192.168.", "10.1.1.", "2001:", "203.0.113", "45278"} {
 		if strings.Contains(string(data), key) {
 			t.Fatal(string(data))
 		}

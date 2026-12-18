@@ -22,14 +22,14 @@ export function clientPathTable(sample) {
     notes.push(role.toUpperCase() + ' · потоков ' + flows.length + ', с ответом ' +
       flows.filter(r => r.returnPairs || r.otherReturnPairs).length + '.');
   }
-  if (sample.drops) notes.push('Пропуски при наблюдении · ' + sample.drops + '.');
+  if (sample.drops) notes.push('Пропуски при наблюдении · ' + sample.drops + '. Это пропуски диагностического сокета. По ним нельзя оценить потери в сети.');
   if (sample.capped || sample.truncated) notes.push('Выборка ограничена.');
   for (const v of sample.unavailable || []) notes.push('Недоступна полная таблица соединений IPv' + v + '.');
   const summary = '<p>' + esc(notes.join(' ')) + '</p>';
   if (!rows.length) return summary + '<p>Транзитные пары не найдены. Повторите во время активной загрузки с клиента. Отсутствие наблюдений не доказывает блокировку.</p>';
-  return summary + '<div style="overflow:auto;max-height:42vh"><table><thead><tr><th>Клиент</th><th>Сеть</th><th>Профиль / правило</th><th>Политика сейчас</th><th>Закреплено</th><th>Выход</th><th>Туда / обратно</th><th>Наблюдение</th></tr></thead><tbody>' +
-    rows.map(r => '<tr>' + [r.ingress.toUpperCase() + ' ' + r.client, 'IPv' + r.family + ' ' + r.protocol.toUpperCase(),
+  return summary + '<div style="overflow:auto;max-height:42vh"><table><thead><tr><th>Клиент</th><th>Сеть / цель</th><th>Профиль / правило</th><th>Политика сейчас</th><th>Закреплено</th><th>Выход</th><th>Туда / обратно</th><th>Наблюдение</th></tr></thead><tbody>' +
+    rows.map(r => '<tr>' + [r.ingress.toUpperCase() + ' ' + r.client, 'IPv' + r.family + ' ' + r.protocol.toUpperCase() + (r.endpoint ? ' / №' + r.endpoint : ''),
       (r.profile || '—') + ' / ' + (r.rule || '—'), r.currentPolicy || '—', r.pinnedExit || '—', r.observedInterface,
       r.forwardPairs + ' / ' + r.returnPairs, outcome(r)].map(v => '<td>' + esc(v) + '</td>').join('') + '</tr>').join('') +
-    '</tbody></table></div><p class="sub">Считаются пары наблюдений на входе и выходе. Клиенты и правила пронумерованы внутри отчёта. Профиль указан по порядку в настройках. Политика рассчитана для нового соединения. Для direct и zapret интерфейс WAN может совпадать. Прохождение очереди отдельным пакетом здесь не проверяется.</p>';
+    '</tbody></table></div><p class="sub">Считаются пары наблюдений на входе и выходе. Клиенты, цели IPv4 (адрес, протокол и порт) и правила пронумерованы внутри отчёта. Профиль указан по порядку в настройках. Политика рассчитана для нового соединения. Для direct и zapret интерфейс WAN может совпадать. Прохождение очереди отдельным пакетом здесь не проверяется.</p>';
 }

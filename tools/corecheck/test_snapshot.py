@@ -9,6 +9,31 @@ import core_snapshot as snap
 
 
 class FieldSnapshot(unittest.TestCase):
+    def test_local_names_separate_and_restricted(self):
+        def output(*cmd):
+            if "list-units" in cmd:
+                return "vpnguard-private.timer loaded active"
+            return json.dumps({"nftables":[{"table":{"name":"private","family":"inet"}},
+                {"table":{"name":"<unsafe>","family":"inet"}},
+                {"rule":{"family":"inet","table":"private","chain":"a","expr":[{"queue":{"num":208}}]}}]})
+        with patch.object(snap, "queue_readings", return_value={}), patch.object(snap, "command", output):
+            names = snap.local_names()["localNames"]
+            self.assertEqual(names, ["Timer · vpnguard-private.timer","inet · private · NFQUEUE 208"])
+            self.assertNotIn("private", json.dumps(snap.nft_evidence()))
+
+    def test_effective_rights_and_ipv6_context(self):
+        with tempfile.TemporaryDirectory() as d:
+            proc = Path(d)
+            (proc / "status").write_text("Name: private\nSeccomp: 2\nCapEff: 0000000000003000\n")
+            rights = snap.process_sandbox(proc)
+            self.assertTrue(rights["effective"]["netAdmin"] and rights["effective"]["netRaw"])
+            self.assertFalse(rights["effective"]["sysAdmin"])
+            self.assertEqual(rights["seccomp"], 2)
+        with patch.object(snap,"value",return_value="1"), patch.object(snap,"command",side_effect=[
+                '[{"addr_info":[{"family":"inet6","scope":"global","local":"2001:db8::1"}]}]',
+                '[{"dst":"default"},{"dst":"default","type":"unreachable"}]']):
+            self.assertEqual(snap.ipv6_context(), {"forwarding":True,"globalAddresses":1,"unicastDefaults":1})
+
     def test_no_secrets_or_identifiers(self):
         def output(*cmd):
             if cmd[0] == "ethtool":

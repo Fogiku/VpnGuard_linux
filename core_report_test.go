@@ -27,22 +27,30 @@ func TestCoreReportPanelBoundary(t *testing.T) {
 		{"POST", secret, "", 403},
 		{"POST", secret, "1", 200},
 	} {
-		req := httptest.NewRequest(tc.method, "/api/diag/core-report", strings.NewReader(`{"data":"/tmp/private"}`))
-		req.RemoteAddr = "127.0.0.1:4321"
-		req.Header.Set("X-VG", tc.header)
-		req.Header.Set("X-VG-Token", tc.token)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != tc.status || strings.Contains(rec.Body.String(), "private") {
-			t.Fatalf("%s: %d %s", tc.method, rec.Code, rec.Body.String())
-		}
-		if tc.status == 200 {
-			var v struct {
-				OK     bool
-				Result coreReport
+		for _, path := range []string{"core-report", "core-labels"} {
+			req := httptest.NewRequest(tc.method, "/api/diag/"+path, strings.NewReader(`{"data":"/tmp/private"}`))
+			req.RemoteAddr = "127.0.0.1:4321"
+			req.Header.Set("X-VG", tc.header)
+			req.Header.Set("X-VG-Token", tc.token)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.status || strings.Contains(rec.Body.String(), "private") {
+				t.Fatalf("%s: %d %s", tc.method, rec.Code, rec.Body.String())
 			}
-			if json.Unmarshal(rec.Body.Bytes(), &v) != nil || !v.OK || !v.Result.Simulation || v.Result.Inventory != nil || v.Result.RoutingIPv4 != nil || v.Result.Version != Version || rec.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("unexpected simulator report: %s", rec.Body.String())
+			if path == "core-labels" {
+				if tc.status == 200 && !strings.Contains(rec.Body.String(), `"localNames":[]`) {
+					t.Fatal(rec.Body.String())
+				}
+				continue
+			}
+			if tc.status == 200 {
+				var v struct {
+					OK     bool
+					Result coreReport
+				}
+				if json.Unmarshal(rec.Body.Bytes(), &v) != nil || !v.OK || !v.Result.Simulation || v.Result.Inventory != nil || v.Result.RoutingIPv4 != nil || v.Result.Version != Version || rec.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("unexpected simulator report: %s", rec.Body.String())
+				}
 			}
 		}
 	}
@@ -232,5 +240,16 @@ func TestCoreMarkPriorityAndTableIdentity(t *testing.T) {
 		if strings.Contains(string(raw), s) {
 			t.Fatal("IPv6 selector leaked")
 		}
+	}
+}
+
+func TestCoreIPv6MarkOverlapsStayInFamily(t *testing.T) {
+	r := summarizeIPv6Rules("10: from all fwmark 0xab00/0xff00 lookup main\n11: not from all fwmark 0xabcd lookup main\n12: from all fwmark 0xabcd lookup 50000\n13: from all fwmark 0xcd00 lookup main")
+	if len(r.Rules) != 4 || len(r.Rules[2].EarlierLookups) != 1 || r.Rules[2].EarlierLookups[0] != 10 || len(r.Rules[3].EarlierLookups) != 0 {
+		t.Fatal(r)
+	}
+	raw, _ := json.Marshal(r)
+	if strings.Contains(string(raw), "43981") || strings.Contains(string(raw), "50000") {
+		t.Fatal(string(raw))
 	}
 }

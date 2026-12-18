@@ -2,6 +2,7 @@
 The embedded entrypoint supplies the existing flow_snapshot reader and classifier.
 """
 from collections import defaultdict
+import select
 import socket
 import struct
 import time
@@ -35,16 +36,24 @@ def header(data, ethertype):
 def headers():
     records = defaultdict(list)
     with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3)) as sock:
+        # Request a larger private queue within the kernel limit. Drain bursts
+        # without an extra poll syscall per packet. Do not change host sysctls.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+        capacity = sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        sock.setblocking(False)
         start = time.monotonic()
-        for index in range(MAX_HEADERS):
-            left = 5 - (time.monotonic() - start)
+        count = 0
+        while count < MAX_HEADERS:
+            left = start + 5 - time.monotonic()
             if left <= 0:
                 break
-            sock.settimeout(left)
             try:
                 raw, (iface, eth, kind, *_) = sock.recvfrom(68)
-            except TimeoutError:
-                break
+            except BlockingIOError:
+                if not select.select([sock], [], [], left)[0]:
+                    break
+                continue
+            count += 1
             if kind not in (0, 4) or iface == 'lo':
                 continue
             parsed = header(raw, eth)
@@ -52,9 +61,10 @@ def headers():
                 key, hop, stamp = parsed
                 records[key].append((time.monotonic(), kind == 4, iface, hop, stamp))
         duration = round((time.monotonic() - start) * 1000)
-        # SOL_PACKET / PACKET_STATISTICS. Count truncation separately from drops.
-        drops = struct.unpack('=II', sock.getsockopt(263, 6, 8))[1]
-    return records, duration, drops, index == MAX_HEADERS - 1
+        # SOL_PACKET / PACKET_STATISTICS includes drops on this socket only.
+        packets, drops = struct.unpack('=II', sock.getsockopt(263, 6, 8))
+    return records, dict(durationMs=duration, drops=drops, capped=count == MAX_HEADERS,
+                         receiveBufferBytes=capacity, socketPackets=packets, headersRead=count)
 
 
 def reverse(key):
@@ -111,7 +121,7 @@ def connections(family, records, attrs, dump):
 
 
 def measure(interfaces, attrs, dump, classifier):
-    records, duration, drops, capped = headers()
+    records, stats = headers()
     rows, unavailable = [], []
     truncated = False
     try:
@@ -119,6 +129,7 @@ def measure(interfaces, attrs, dump, classifier):
     except Exception:
         policy = None
     for family, version in ((socket.AF_INET, 4), (socket.AF_INET6, 6)):
+        first = len(rows)
         try:
             entries, limited = connections(family, records, attrs, dump)
         except (OSError, KeyError, ValueError, IndexError, struct.error):
@@ -145,7 +156,7 @@ def measure(interfaces, attrs, dump, classifier):
             if ingress not in interfaces:
                 continue
             back = pairs(records, reply, reverse(key))
-            if len(rows) >= MAX_PAIRS:
+            if len(rows) - first >= MAX_PAIRS:
                 truncated = True
                 break
             src, dst, proto, _, port = key
@@ -153,14 +164,21 @@ def measure(interfaces, attrs, dump, classifier):
                        ingress=ingress, exit=exit_if, tx=tx, rx=back.get((exit_if, ingress), 0),
                        asymmetric=sum(n for path, n in back.items() if path != (exit_if, ingress)),
                        pin=(mark >> 16) & 255)
+            if version == 4:
+                row.update(destination=socket.inet_ntop(family, dst), destinationPort=int.from_bytes(port, 'big'))
             if version == 4 and policy:
                 try:
-                    choice = policy.decide(dict(row, destination=socket.inet_ntop(family, dst),
-                                                destinationPort=int.from_bytes(port, 'big'), verifiedIngress=True), ingress)
+                    choice = policy.decide(dict(row, verifiedIngress=True), ingress)
                     if choice:
                         row.update(expected=choice[0], tag=choice[1])
                 except (KeyError, ValueError, TypeError, IndexError):
                     pass
             rows.append(row)
-    return dict(durationMs=duration, drops=drops, capped=capped, truncated=truncated,
+    if len(rows) > MAX_PAIRS:
+        # Keep a sample from both families even on busy IPv4 gateways.
+        split = max(MAX_PAIRS // 2, MAX_PAIRS - (len(rows) - first))
+        keep = min(first, split)
+        rows = rows[:keep] + rows[first:first + MAX_PAIRS - keep]
+        truncated = True
+    return dict(stats, truncated=truncated,
                 unavailable=unavailable, rows=rows)

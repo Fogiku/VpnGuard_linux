@@ -33,7 +33,7 @@ class TestCorePaths(unittest.TestCase):
         hdr = {a:[(0,False,'lan',64,b'1')], paths.reverse(b):[(.05,True,'wan',63,b'1')],
                b:[(.1,False,'wan2',51,b'2')], paths.reverse(a):[(.15,True,'lan',50,b'2')]}
         def sample(entries):
-            with patch.object(paths, 'headers', return_value=(hdr,5000,3,False)), \
+            with patch.object(paths, 'headers', return_value=(hdr,dict(durationMs=5000,drops=3,capped=False))), \
                     patch.object(paths, 'connections', side_effect=[(entries,False),([],True)]):
                 return paths.measure(['lan'], flow.attributes, None, lambda: None)
         entry = (a,b,20<<16,0)
@@ -43,3 +43,32 @@ class TestCorePaths(unittest.TestCase):
         self.assertEqual(data['unavailable'], [6])
         self.assertFalse(sample([entry, (a,b,0,1)])['rows'])
         self.assertFalse(sample([(a,b,0,1)])['rows'])
+
+    def test_both_families_fit_bounded_sample(self):
+        def entries(version, size):
+            length = 4 if version == 4 else 16
+            rows = []
+            for n in range(size):
+                key = (bytes([n+1])*length, b'a'*length, 17, b'aa', b'bb')
+                rows.append((key, paths.reverse(key), 0, 0))
+            return rows
+
+        for v4, v6, expected in [(64, 1, 63), (64, 64, 32), (1, 64, 1), (64, 0, 64)]:
+            with self.subTest(v4=v4, v6=v6), patch.object(paths, 'headers', return_value=({}, {})), \
+                    patch.object(paths, 'connections', side_effect=[(entries(4,v4),False),(entries(6,v6),False)]), \
+                    patch.object(paths, 'pairs', return_value={('lan','wan'):1}):
+                data = paths.measure(['lan'], None, None, lambda: None)
+                self.assertEqual(len(data['rows']), 64)
+                self.assertEqual(sum('.' in r['source'] for r in data['rows']), expected)
+                self.assertEqual(data['truncated'], v4+v6 > 64)
+
+    def test_socket_drain_and_statistics(self):
+        with patch.object(paths.socket, 'socket') as create, patch.object(paths.select, 'select', return_value=([], [], [])), \
+                patch.object(paths.time, 'monotonic', return_value=1):
+            sock = create.return_value.__enter__.return_value
+            sock.getsockopt.side_effect = [425984, paths.struct.pack('=II', 4, 3)]
+            sock.recvfrom.side_effect = [(bytes(12), ('lo', 0, 0)), BlockingIOError()]
+            _, stats = paths.headers()
+            sock.setblocking.assert_called_once_with(False)
+            self.assertEqual(stats, dict(capped=False, headersRead=1, drops=3, socketPackets=4,
+                                         receiveBufferBytes=425984, durationMs=0))

@@ -3,7 +3,7 @@ import struct
 import unittest
 from unittest.mock import patch
 
-from flow_snapshot import attributes, flow, snapshot
+from flow_snapshot import InstalledClassifier, attributes, flow, snapshot
 
 
 def attr(kind, data):
@@ -12,6 +12,23 @@ def attr(kind, data):
 
 
 class FlowSnapshotTests(unittest.TestCase):
+    def test_shared_lan_direction_in_numeric_and_text_nft_output(self):
+        for direction in (0, 'original', 1, 'reply'):
+            with self.subTest(direction=direction):
+                rules = [
+                    {'rule': {'chain': 'classify', 'expr': [
+                        {'match': {'left': {'meta': {'key': 'iifname'}}, 'op': '==', 'right': 'lan0'}},
+                        {'match': {'left': {'ct': {'key': 'direction'}}, 'op': '==', 'right': direction}},
+                        {'mangle': {'key': {'meta': {'key': 'mark'}}, 'value': 0}},
+                        {'goto': {'target': 'client_policy'}}]}},
+                    {'rule': {'chain': 'client_policy', 'comment': 'fixture', 'expr': [
+                        {'mangle': {'key': {'meta': {'key': 'mark'}}, 'value': 17}},
+                        {'return': None}]}}]
+                classifier = InstalledClassifier(rules)
+                expected = (17, 'fixture') if direction in (0, 'original') else None
+                self.assertEqual(classifier.decide({}, 'lan0'), expected)
+                self.assertIsNone(classifier.decide({}, 'another'))
+
     def test_original_tuple_not_nat_reply(self):
         ip = attr(1, socket.inet_aton('192.168.15.2')) + attr(2, socket.inet_aton('1.1.1.1'))
         proto = attr(1, b'\x11') + attr(2, struct.pack('!H', 12345)) + attr(3, struct.pack('!H', 443))

@@ -114,3 +114,38 @@ test('service clues and missing backup evidence appear in the summary', () => {
       timerHints:[['recovery']]}}]}}}}});
   for (const s of ['вне службы', 'network', 'recovery', 'нет записи об успешной проверке']) assert.ok(text.includes(s));
 });
+
+import { readiness, readinessText } from '../web/core-readiness.js';
+
+test('G1 compares only the same endpoint and profile, retaining unknowns and pin drift', () => {
+  const flow = (ingress, profile, endpoint, currentPolicy) => ({
+    ingress, profile, endpoint, currentPolicy, family: 4, returnPairs: 1
+  });
+  const result = readiness({ inventory: {}, clientPaths: {
+    ingress: ['lan','wg'], status: 'sample', drops: 42, sharedLAN: true, flows: [
+      {...flow('lan',1,1,'direct'), policyInterfaceMatches:true, pinInterfaceMatches:false},
+      flow('wg',1,1,'direct'), flow('lan',1,2,'meduza'), flow('wg',1,2,'zapret'),
+      flow('lan',2,3), flow('wg',2,3,'meduza'), flow('lan',2,4,'direct'), flow('wg',1,4,'zapret')
+    ]}, routingIPv4: {markRules:[{check:{control:{sameTable:false}, socketsSeen:0}},
+      {check:{sample:{differentTable:2, sameTable:1}}}]}
+  });
+  assert.deepEqual(result.comparison, {same:1, different:1, unknown:1});
+  assert.equal(result.paths.lan.matched, 1);
+  assert.equal(result.paths.lan.pinDifferent, 1);
+  assert.equal(result.paths.lan.unknown, 3);
+  assert.equal(result.ipv4.controlDifferent, 1);
+  assert.equal(result.ipv4.withoutSocketResult, 1);
+  assert.equal(result.ipv4.socketDifferent, 2);
+  assert.match(readinessText(result), /Выборка неполная/);
+  assert.match(readinessText(result), /общем интерфейсе/);
+});
+
+test('missing samples, memory checks and simulator cannot approve G1', () => {
+  assert.equal(readiness({simulation:true}), null);
+  const info = readiness({inventory:{},lastVerifiedConfigCopy:{mode:'memoryTest'}});
+  assert.equal(info.decision,'open');
+  assert.equal(info.sample,'notRequested');
+  assert.equal(info.copy,'memoryTest');
+  assert.equal(info.ipv4.socketDifferent,null);
+  assert.match(readinessText(info), /восстановления/);
+});

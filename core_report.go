@@ -67,3 +67,27 @@ func collectCoreReport(ctx context.Context, options map[string]json.RawMessage) 
 	report.RoutingIPv4, report.RoutingIPv6 = collectCoreRouting(parent)
 	return report, nil
 }
+
+// Local labels have their own authenticated response. Never put them into
+// coreReport or its downloadable JSON, including when a request is retried.
+func collectCoreLabels(ctx context.Context, _ map[string]json.RawMessage) (any, error) {
+	var result struct {
+		Names []string `json:"localNames"`
+	}
+	if Sim {
+		result.Names = []string{}
+		return result, nil
+	}
+	if !collectingCoreReport.CompareAndSwap(false, true) {
+		return nil, errors.New("повторите после завершения сбора Core")
+	}
+	defer collectingCoreReport.Store(false)
+	parent, release := gatewayCommands.Bind(ctx)
+	defer release()
+	raw, _, code := command.Run(parent, 15*time.Second, coreSnapshotScript, "/usr/bin/python3",
+		[]string{"-I", "-B", "-", "--local-names"}, true, nil)
+	if code != 0 || len(raw) > 16<<10 || json.Unmarshal([]byte(raw), &result) != nil || result.Names == nil || len(result.Names) > 26 {
+		return nil, errors.New("не удалось определить локальные имена")
+	}
+	return result, nil
+}

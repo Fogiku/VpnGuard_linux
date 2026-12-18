@@ -19,26 +19,33 @@ var corePathsScript string
 // Collector rows are local only. Do not embed them in the transferable report.
 type pathObservation struct {
 	Source, Ingress, Exit, Protocol, Tag string
+	Destination                          string
+	DestinationPort                      int
 	Pin, Expected                        uint32
 	Tx, Rx, Asymmetric                   int
 }
 
 type pathWindow struct {
-	Duration    int   `json:"durationMs"`
-	Drops       int   `json:"drops"`
-	Capped      bool  `json:"capped"`
-	Truncated   bool  `json:"truncated"`
-	Unavailable []int `json:"unavailable"`
+	ReceiveBufferBytes int   `json:"receiveBufferBytes"`
+	SocketPackets      int   `json:"socketPackets"`
+	HeadersRead        int   `json:"headersRead"`
+	Duration           int   `json:"durationMs"`
+	Drops              int   `json:"drops"`
+	Capped             bool  `json:"capped"`
+	Truncated          bool  `json:"truncated"`
+	Unavailable        []int `json:"unavailable"`
 }
 
 type clientPathReport struct {
 	pathWindow
-	Status  string       `json:"status"`
-	Ingress []string     `json:"ingress"`
-	Flows   []clientPath `json:"flows"`
+	SharedLAN bool         `json:"sharedLAN"`
+	Status    string       `json:"status"`
+	Ingress   []string     `json:"ingress"`
+	Flows     []clientPath `json:"flows"`
 }
 
 type clientPath struct {
+	Endpoint    int    `json:"endpoint,omitempty"`
 	Client      int    `json:"client"`
 	Profile     int    `json:"profile,omitempty"`
 	Rule        int    `json:"rule,omitempty"`
@@ -162,6 +169,7 @@ func (t pathTopology) describe(rows []pathObservation, model Routes) []clientPat
 		interfaces[iface] = label
 	}
 	result := make([]clientPath, 0, len(rows))
+	endpoints := map[string]int{}
 	clients, rules := map[string]int{}, map[string]int{}
 	ref := func(m map[string]int, key string) int {
 		if key != "" && m[key] == 0 {
@@ -194,6 +202,10 @@ func (t pathTopology) describe(rows []pathObservation, model Routes) []clientPat
 			return labels[owner], &same
 		}
 		if family == 4 {
+			// Per-report ordinal only. Neither address nor port leaves the gateway.
+			if r.Destination != "" && r.DestinationPort > 0 {
+				p.Endpoint = ref(endpoints, r.Destination+"/"+r.Protocol+"/"+strconv.Itoa(r.DestinationPort))
+			}
 			profile := lanProfile(model, t.Zones, r.Source)
 			for i, item := range model.Profiles {
 				if item.ID == profile {
@@ -232,6 +244,9 @@ func collectClientPaths(ctx context.Context) *clientPathReport {
 		}
 	}
 	for _, z := range t.Zones {
+		if z.Shared && pathRole(z) == "lan" {
+			report.SharedLAN = true
+		}
 		add(z.Interface, pathRole(z))
 	}
 	if t.WG != "" {

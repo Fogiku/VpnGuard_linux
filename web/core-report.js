@@ -1,3 +1,4 @@
+import { readiness, readinessText } from './core-readiness.js';
 import { clientPathTable } from './core-paths.js';
 import { $ } from './common.js';
 
@@ -46,6 +47,9 @@ export function reportSummary(report) {
   }
   if (report.routingIPv6?.truncated) notes.push('Показаны первые 16 правил IPv6.');
   const net = info.network;
+  const ip6 = net?.ipv6Context;
+  if (ip6) notes.push('IPv6 · пересылка ' + (ip6.forwarding == null ? 'неизвестна' : ip6.forwarding ? 'включена' : 'выключена') +
+    ', адресов scope global · ' + (ip6.globalAddresses ?? '—') + ', маршрутов по умолчанию · ' + (ip6.unicastDefaults ?? '—') + '.');
   const extraQueues = net?.inetEvidence?.tables?.flatMap(t => t.queues || []) ?? [];
   const shared = extraQueues.filter(q => q.number === 200).length;
   if (shared) notes.push('Дополнительные правила с NFQUEUE 200 · ' + shared + '. Повторная обработка пакетов требует проверки.');
@@ -123,7 +127,7 @@ export async function copyReport(field) {
   }
 }
 
-export function createCoreReport({ modal, closeModal, requestCoreReport }) {
+export function createCoreReport({ modal, closeModal, requestCoreReport, requestCoreLabels }) {
   let request;
   function cancel() {
     request?.abort();
@@ -133,8 +137,13 @@ export function createCoreReport({ modal, closeModal, requestCoreReport }) {
     const withPaths = mode === true;
     modal(`<div class="sec">Отчёт для Platform Core</div>
       <p class="sub">В отчёте есть версия, контрольные суммы, характеристики CPU, памяти и сети, сведения о службах, очередях и правилах IPv4 и IPv6. Адреса, имена устройств, ключи и пароли не включаются. Проверка маршрута запрашивает решение Linux без отправки пакетов. Проверьте текст перед передачей.</p>
+      <div id="core-g1" style="white-space:pre-line"></div>
       <p id="core-status" role="status">${withPaths ? 'Сопоставляем трафик клиентов и собираем сведения на шлюзе…' : 'Собираем сведения на шлюзе…'}</p>
       <div id="core-path-table"></div>
+      <details id="core-local" hidden><summary>Показать локальные имена служб, таймеров и таблиц</summary>
+        <p class="sub">Отдельный замер только для этой панели. Имена могут быть личными. В копию и скачиваемый JSON они не входят.</p>
+        <div id="core-labels" style="white-space:pre-wrap;overflow-wrap:anywhere" role="status"></div>
+      </details>
       <textarea id="core-json" aria-label="Отчёт Core в JSON" rows="12" readonly hidden spellcheck="false"></textarea>
       <div class="row"><button type="button" class="p" id="core-copy" disabled>Скопировать отчёт</button>
         <button type="button" id="core-save" disabled>Скачать JSON</button>
@@ -152,6 +161,28 @@ export function createCoreReport({ modal, closeModal, requestCoreReport }) {
       if (!field.isConnected) return;
       if (report?.schema !== 'vpnguard.core-report.v1' || (!report.simulation && !report.inventory)) {
         throw new Error('Шлюз вернул неизвестный формат отчёта.');
+      }
+      const g1 = readiness(report);
+      if (g1) {
+        report.g1 = g1;
+        $('core-g1').textContent = readinessText(g1);
+        const local = $('core-local'), labels = $('core-labels');
+        local.hidden = false;
+        local.ontoggle = async () => {
+          if (!local.open || !local.isConnected || request) return;
+          const controller = request = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 18000);
+          labels.textContent = 'Проверяем локальные имена…';
+          try {
+            const result = await requestCoreLabels(controller.signal);
+            labels.textContent = result.localNames.join('\n') || 'Нет подтверждённых имён.';
+          } catch {
+            labels.textContent = 'Не удалось собрать имена. Закройте и раскройте блок повторно.';
+          } finally {
+            clearTimeout(timeout);
+            if (request === controller) request = null;
+          }
+        };
       }
       status.textContent = reportSummary(report);
       $('core-path-table').innerHTML = clientPathTable(report.clientPaths);

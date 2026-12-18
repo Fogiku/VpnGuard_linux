@@ -391,7 +391,8 @@ class InstalledClassifier:
                 return bool(condition['right'] & 8)
             value = 8 if isinstance(condition['right'], int) else 'new'
         elif left == {'ct': {'key': 'direction'}}:
-            value = 'original'
+            # nft -n may render IP_CT_DIR_ORIGINAL as the integer 0.
+            value = 0 if type(condition['right']) is int else 'original'
         elif left == {'&': [{'ct': {'key': 'mark'}}, 0xff0000]}:
             value = 0  # Lookup for a fresh connection, before any pin exists.
         elif 'payload' in left:

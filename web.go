@@ -623,7 +623,7 @@ func webHandler(addr string) http.Handler {
 				authError(w, r, code, retry, "нужен пароль")
 				return
 			}
-			if path == "flows/reset" || path == "diag/core-report" || path == "backup/check" {
+			if path == "flows/reset" || path == "diag/core-report" || path == "diag/core-labels" || path == "backup/check" {
 				token := webToken()
 				if !panelSessionValid(r, token) && (token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-VG-Token")), []byte(token)) != 1) {
 					authError(w, r, http.StatusUnauthorized, 0, "нужен вход в панель")
@@ -840,6 +840,7 @@ func registerDiagnosticsAPI(api apiRegistrar, apiContext contextRegistrar, str a
 		return map[string]any{"script": s, "ip": ip}, nil
 	})
 	apiContext("diag/core-report", true, collectCoreReport)
+	apiContext("diag/core-labels", true, collectCoreLabels)
 	apiContext("backup/check", true, checkConfigCopy)
 	api("diag", false, func(map[string]json.RawMessage) (any, error) {
 		diagMu.Lock()

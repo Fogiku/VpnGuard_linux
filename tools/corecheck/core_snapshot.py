@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline inventory of VpnGuard Linux. Only sanitized aggregates go to stdout."""
+"""Offline inventory of VpnGuard Linux. Separate local name lookup from exportable aggregates."""
 
 import argparse
 import datetime
@@ -127,6 +127,16 @@ def process_nnp(process):
     return line[1] == "1" if line else None
 
 
+def process_sandbox(process):
+    text = (process / "status").read_text()
+    mask = re.search(r"^CapEff:[ \t]*([a-fA-F0-9]{1,16})$", text, re.M)
+    mode = re.search(r"^Seccomp:[ \t]*([012])$", text, re.M)
+    return {"seccomp": int(mode[1]) if mode else None,
+            "effective": {name: bool(int(mask[1], 16) & (1 << bit))
+                          for name, bit in (("netAdmin", 12), ("netRaw", 13), ("sysAdmin", 21),
+                                            ("perfmon", 38), ("bpf", 39))} if mask else None}
+
+
 def live_binary(data):
     pid = service_pid()
     if pid == 0:
@@ -135,10 +145,11 @@ def live_binary(data):
     before = path.stat()
     sha = digest(path)
     options = probe(lambda: check_data(path.parent, data))
+    sandbox = probe(lambda: process_sandbox(path.parent))
     nnp = probe(lambda: process_nnp(path.parent))
     if pid != service_pid() or not os.path.samestat(before, path.stat()):
         raise ValueError("process changed")
-    return {"activePid": True, "sha256": sha, "options": options, "noNewPrivs": nnp}
+    return {"activePid": True, "sha256": sha, "options": options, "noNewPrivs": nnp, "sandbox": sandbox}
 
 
 def properties(unit, keys):
@@ -278,7 +289,7 @@ def timer_summary(unit):
             "service": probe(lambda: service_summary(service)) if linked else None}
 
 
-def timers():
+def timers(local=None):
     lines = command("systemctl", "list-units", "--type=timer", "--state=active,activating",
                     "--plain", "--no-pager", "--no-legend", "vpnguard-*.timer")
     counts = dict.fromkeys((*TIMERS, "other"), 0)
@@ -291,8 +302,11 @@ def timers():
             raise ValueError()
         key = next((k for k in TIMERS if name.startswith("vpnguard-" + k + "-")), "other")
         counts[key] += 1
-        if len(details) < 8 and re.fullmatch(r"vpnguard-[\w.-]{1,220}\.timer", name):
-            details.append(probe(lambda: timer_summary(name)))
+        if (len(details) if local is None else len(local)) < 8 and re.fullmatch(r"vpnguard-[\w.-]{1,220}\.timer", name):
+            if local is not None:
+                local.append("Timer · " + name)
+            else:
+                details.append(probe(lambda: timer_summary(name)))
     return counts, details
 
 
@@ -359,13 +373,18 @@ def listener_unit(group):
         return {"kind": "unknown"}
     result = {"kind": "service", "unitHints": role_tokens(unit), "verified": False}
     props = probe(lambda: properties(unit, ["ControlGroup", "FragmentPath", "TriggeredBy",
-                                            "LoadState", "ExecStart", "Transient"]))
+                                            "LoadState", "ExecStart", "Transient", "UnitFileState", "DropInPaths", "NoNewPrivileges"]))
     if not props or props.get("ControlGroup") != group or props.get("LoadState") != "loaded":
         return result
     fragment = props.get("FragmentPath", "")
     triggers = props.get("TriggeredBy")
     timers = [t for t in (triggers or "").split() if t.endswith(".timer")]
-    result.update(verified=True, vpnguardPrefix=unit.startswith("vpnguard-"),
+    state = props.get("UnitFileState")
+    result.update(verified=True,
+                  unitState=state if state in ("enabled", "enabled-runtime", "disabled", "static", "masked", "generated", "transient") else None,
+                  overrides=bool(props["DropInPaths"]) if "DropInPaths" in props else None,
+                  noNewPrivileges={"yes": True, "no": False}.get(props.get("NoNewPrivileges")),
+                  vpnguardPrefix=unit.startswith("vpnguard-"),
                   source=next((x for x in ("etc", "run", "usr", "lib") if fragment.startswith("/"+x+"/")), None),
                   transient={"yes": True, "no": False}.get(props.get("Transient")),
                   executableHints=executable_hints(props),
@@ -374,7 +393,7 @@ def listener_unit(group):
     return result
 
 
-def listener_hints(after):
+def listener_hints(after, local=None):
     # Do not export PIDs, inodes, paths, command lines or arbitrary unit names.
     numbers = sorted(n for n, reading in after.items() if reading[0])
     if not numbers:
@@ -438,6 +457,8 @@ def listener_hints(after):
                 row["managedService"] = group.endswith("/vpnguard-nfqws2.service")
             if group in units:
                 row["service"] = units[group]
+                if local is not None and (units[group] or {}).get("verified"):
+                    local.append("NFQUEUE " + str(n) + " · " + group.rsplit("/", 1)[-1])
         elif hints:
             row["processHint"] = "multiple"
         rows.append(row)
@@ -473,7 +494,7 @@ def queue_detail(queue, chain, before, after):
             "listener": queue_status(num, before, after)}
 
 
-def nft_evidence(before=None, after=None):
+def nft_evidence(before=None, after=None, local=None):
     # Terse mode omits set contents. Discard names, expressions, comments and addresses.
     objects = json.loads(command("nft", "-j", "-t", "list", "ruleset"))["nftables"]
     tables, chains = {}, {}
@@ -526,6 +547,11 @@ def nft_evidence(before=None, after=None):
                         row["queues"].append(queue_detail(expr["queue"], chain, before, after))
                     else:
                         row["queuesTruncated"] = True
+    if local is not None:
+        for name, item in tables.items():
+            if re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}", name):
+                numbers = sorted({str(q["number"]) for q in item["queues"] if q["number"] is not None})
+                local.append("inet · " + name + (" · NFQUEUE " + ", ".join(numbers) if numbers else ""))
     return {"truncated": False, "tables": list(tables.values())}
 
 
@@ -744,6 +770,32 @@ def nic_inventory():
     return sorted(rows, key=lambda item: json.dumps(item, sort_keys=True))
 
 
+def local_names():
+    # A separate panel-only request. No free text, executable paths, arguments
+    # or unverified control groups. Never call this from snapshot().
+    names = []
+    probe(lambda: timers(names))
+    queues = probe(queue_readings)
+    if queues:
+        probe(lambda: listener_hints(queues, names))
+    probe(lambda: nft_evidence(local=names))
+    return {"localNames": names}
+
+
+def ipv6_context():
+    def global_addresses():
+        links = json.loads(command("ip", "-6", "-j", "addr", "show", "scope", "global"))
+        return sum(1 for link in links for addr in link.get("addr_info", [])
+                   if addr.get("family") == "inet6" and addr.get("scope") == "global")
+
+    def defaults():
+        routes = json.loads(command("ip", "-6", "-j", "route", "show", "table", "all", "default"))
+        return sum(1 for r in routes if r.get("dst") in ("default", "::/0") and r.get("type", "unicast") == "unicast")
+
+    return {"forwarding": probe(lambda: {"0": False, "1": True}.get(value(PROC / "sys/net/ipv6/conf/all/forwarding"))),
+            "globalAddresses": probe(global_addresses), "unicastDefaults": probe(defaults)}
+
+
 def snapshot(data, sample=False, expected_guard=None):
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), "other")
     release = re.match(r"\d+\.\d+(?:\.\d+)?", platform.release())
@@ -757,6 +809,7 @@ def snapshot(data, sample=False, expected_guard=None):
             "rules": probe(lambda: ip_count("-" + family, "rule", "show")),
             "routes": probe(lambda: ip_count("-" + family, "route", "show", "table", "all")),
         }
+    network["ipv6Context"] = ipv6_context()
     cpu = probe(cpu_info)
     model = (cpu or {}).get("model")
     counts, details = probe(timers) or (None, None)
@@ -799,6 +852,7 @@ if __name__ == "__main__":
     parser.add_argument("--data", type=Path, default=Path("/var/lib/vpnguard"))
     parser.add_argument("--sample", action="store_true", help="Read one second of CPU counters")
     parser.add_argument("--guard-sha256", help=argparse.SUPPRESS)
+    parser.add_argument("--local-names", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     DEADLINE = time.monotonic() + 25
-    print(json.dumps(snapshot(args.data, args.sample, args.guard_sha256)))
+    print(json.dumps(local_names() if args.local_names else snapshot(args.data, args.sample, args.guard_sha256)))

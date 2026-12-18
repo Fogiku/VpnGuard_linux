@@ -11,6 +11,9 @@ export function createRequests({ login, toast, refresh }) {
   const requestCoreReport = (signal, withPaths = false) => read('diag/core-report', signal, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-VG': '1' }, body: withPaths === true ? JSON.stringify({clientPaths:true}) : '{}'
   });
+  const requestCoreLabels = signal => read('diag/core-labels', signal, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-VG': '1' }, body: '{}'
+  });
   async function post(path, body, quiet, signal) {
     try {
       const r = await fetch('/api/' + path, { method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'X-VG': '1', 'X-VG-Route-Confirm':'1' }, body: JSON.stringify(body || {}) });
@@ -19,5 +22,5 @@ export function createRequests({ login, toast, refresh }) {
       await refresh(true); return j.result === undefined ? true : j.result;
     } catch (e) { toast(e.message, true); return null; }
   }
-  return { get, post, requestCoreReport };
+  return { get, post, requestCoreReport, requestCoreLabels };
 }
