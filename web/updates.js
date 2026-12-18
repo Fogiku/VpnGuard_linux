@@ -40,6 +40,7 @@ export function createUpdatesPage({ modal, closeModal, coreReport, exitLabel, ui
       `<div class="card"><div class="sec">Platform Core v2.0 · подготовка</div>
       <p>Этап 00 · Сверка шлюза. Этап 01 · Проект архитектуры подготовлен, решение G1 открыто.</p>
       <p class="sub">Сформируйте сводку для проверки текущей установки. Её можно скопировать или скачать. Автоматической отправки нет.</p>
+      ${!ui.data.sim && ui.data.modules?.some(m => m.id === 'wg') ? '<button type="button" class="p" id="core-pair">Сравнить маршруты LAN и WG</button>' : ''}
       <button type="button" id="core-report">Отчёт Core</button>
       ${ui.data.sim ? '' : '<button type="button" id="core-paths">Отчёт Core с путями клиентов</button><p class="sub">Для сравнения LAN и WG откройте один адрес с обоих клиентов одного профиля и запустите замер. До 5 секунд шлюз сопоставляет заголовки TCP и UDP в обоих направлениях. Правила сети сохраняются без изменений. Адреса и содержимое пакетов в отчёт не входят.</p>'}</div>` + (ui.data.sim ? '' : copyCard()) + dependenciesHtml() + developmentHtml() +
       (ui.data.releases || []).map(r => `<div class="card"><div class="sec">${esc(r.version)} · ${esc(r.date)}</div><ul>${r.changes.map(c => `<li>${esc(c)}</li>`).join('')}</ul></div>`).join('') +
@@ -70,6 +71,7 @@ export function createUpdatesPage({ modal, closeModal, coreReport, exitLabel, ui
     };
     if (!ui.data.sim) bindCopy({modal,closeModal,version:ui.data.version});
     $('core-report').onclick = coreReport.show;
+    if ($('core-pair')) $('core-pair').onclick = () => coreReport.pair(get);
     if ($('core-paths')) $('core-paths').onclick = () => coreReport.show(true);
     $('rcheck').onclick = () => request('check');
     if ($('rinstall')) $('rinstall').onclick = async () => {

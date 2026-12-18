@@ -79,6 +79,9 @@ func TestCoreReportIsolatedKernel(t *testing.T) {
 			if r.Check == nil || r.Check.Control == nil || (len(r.EarlierLookups) > 0) != earlier {
 				t.Fatalf("incomplete lookup %+v", r)
 			}
+			if earlier && (len(r.Check.PairTargets) != 2 || r.Check.PairTargets[0] == nil || r.Check.PairTargets[1] == nil || r.Check.PairTargets[0].SameTable != r.Check.Control.SameTable) {
+				t.Fatal("missing paired FIB probes")
+			}
 			t.Logf("earlier=%t priority=%d result=%+v", earlier, *r.Priority, r.Check.Control)
 		}
 		if m[0].Check.Control.SameTable == earlier || !m[1].Check.Control.SameTable || m[0].TableDefaultSeen == nil || !*m[0].TableDefaultSeen || m[0].TableRef == 0 || m[0].TableRef != m[2].TableRef || !m[2].Negated {

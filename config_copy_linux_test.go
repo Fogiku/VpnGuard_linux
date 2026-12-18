@@ -79,6 +79,37 @@ func TestConfigCopyBoundaryAndRestore(t *testing.T) {
 	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || bytes.Contains(rec.Body.Bytes(), []byte(token)) {
 		t.Fatal("export failed", rec.Code)
 	}
+	oldArchive := lastArchiveCheck.Swap(nil)
+	t.Cleanup(func() { lastArchiveCheck.Store(oldArchive) })
+	for _, v := range []struct {
+		origin, user, pass string
+		corrupt            bool
+		code               int
+	}{
+		{"http://gateway.test", token, secret, false, 403},
+		{tls, "wrong", secret, false, 401},
+		{tls, token, "incorrect-archive-password", false, 400},
+		{tls, token, secret, true, 400},
+		{tls, token, secret, false, 200},
+	} {
+		credentials, _ := json.Marshal(map[string]string{"token": v.user, "password": v.pass})
+		blob := bytes.Clone(rec.Body.Bytes())
+		if v.corrupt {
+			blob[len(blob)-1] ^= 1
+		}
+		r := httptest.NewRequest("POST", v.origin+"/api/backup/verify", bytes.NewReader(append(append(credentials, '\n'), blob...)))
+		r.RemoteAddr = "192.0.2.3:1234"
+		r.Header.Set("Origin", v.origin)
+		r.Header.Set("X-VG", "1")
+		w := httptest.NewRecorder()
+		panel.ServeHTTP(w, r)
+		if w.Code != v.code || strings.Contains(w.Body.String(), token) || strings.Contains(w.Body.String(), secret) || strings.Contains(w.Body.String(), "config.json") {
+			t.Fatal("archive boundary", w.Code)
+		}
+		if (v.code == 200) != (lastArchiveCheck.Load() != nil) {
+			t.Fatal("wrong archive evidence")
+		}
+	}
 	file := filepath.Join(root, "test.vgcopy")
 	if err := os.WriteFile(file, rec.Body.Bytes(), 0600); err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@
 The embedded entrypoint supplies the existing flow_snapshot reader and classifier.
 """
 from collections import defaultdict
+import array
 import select
 import socket
 import struct
@@ -33,13 +34,41 @@ def header(data, ethertype):
     return (src, dst, proto, data[pos:pos+2], data[pos+2:pos+4]), ttl, stamp
 
 
-def headers():
+TEST_TARGETS = (socket.inet_aton('1.1.1.1'), socket.inet_aton('1.0.0.1'))
+
+
+def header_filter(sock, paired):
+    # Classic socket BPF applies only to this reader. Truncate in the kernel
+    # before queueing. In paired mode retain both directions across NAT.
+    accept = (0x06, 0, 0, 68)  # RET 68
+    program = [accept]
+    if paired:
+        a, b = (int.from_bytes(addr, 'big') for addr in TEST_TARGETS)
+        program = [
+            (0x20, 0, 0, 12),  # LD IPv4 source
+            (0x15, 5, 0, a), (0x15, 4, 0, b),
+            (0x20, 0, 0, 16),  # LD IPv4 destination
+            (0x15, 2, 0, a), (0x15, 1, 0, b),
+            (0x06, 0, 0, 0), accept]
+    code = array.array('B', b''.join(struct.pack('=HBBI', *op) for op in program))
+    # sock_fprog contains a native pointer. The kernel copies the instructions
+    # during setsockopt. On restricted hosts userspace filtering still applies.
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, getattr(socket, 'SO_ATTACH_FILTER', 26),
+                        struct.pack('@HP', len(program), code.buffer_info()[0]))
+        return True
+    except OSError:
+        return False
+
+
+def headers(paired=False):
     records = defaultdict(list)
     with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3)) as sock:
         # Request a larger private queue within the kernel limit. Drain bursts
         # without an extra poll syscall per packet. Do not change host sysctls.
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
         capacity = sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        filtered = header_filter(sock, paired)
         sock.setblocking(False)
         start = time.monotonic()
         count = 0
@@ -56,6 +85,8 @@ def headers():
             count += 1
             if kind not in (0, 4) or iface == 'lo':
                 continue
+            if paired and (eth != 0x0800 or (raw[12:16] not in TEST_TARGETS and raw[16:20] not in TEST_TARGETS)):
+                continue
             parsed = header(raw, eth)
             if parsed:
                 key, hop, stamp = parsed
@@ -64,7 +95,7 @@ def headers():
         # SOL_PACKET / PACKET_STATISTICS includes drops on this socket only.
         packets, drops = struct.unpack('=II', sock.getsockopt(263, 6, 8))
     return records, dict(durationMs=duration, drops=drops, capped=count == MAX_HEADERS,
-                         receiveBufferBytes=capacity, socketPackets=packets, headersRead=count)
+                         receiveBufferBytes=capacity, socketPackets=packets, headersRead=count, socketFilter=filtered)
 
 
 def reverse(key):
@@ -120,8 +151,9 @@ def connections(family, records, attrs, dump):
     return found, False
 
 
-def measure(interfaces, attrs, dump, classifier):
-    records, stats = headers()
+def measure(interfaces, attrs, dump, classifier, selected=None):
+    sources = {socket.inet_aton(ip) for ip in selected or ()}
+    records, stats = headers(bool(sources))
     rows, unavailable = [], []
     truncated = False
     try:
@@ -129,6 +161,8 @@ def measure(interfaces, attrs, dump, classifier):
     except Exception:
         policy = None
     for family, version in ((socket.AF_INET, 4), (socket.AF_INET6, 6)):
+        if sources and version == 6:
+            break
         first = len(rows)
         try:
             entries, limited = connections(family, records, attrs, dump)
@@ -145,6 +179,8 @@ def measure(interfaces, attrs, dump, classifier):
             occurrences[reply] += 1
         for key, reply, mark, zone in entries:
             if zone or occurrences[key] != 1 or occurrences[reply] != 1:
+                continue
+            if sources and (key[0] not in sources or key[1] not in TEST_TARGETS or key[4] != b'\x01\xbb'):
                 continue
             forward = pairs(records, key, reverse(reply))
             if not forward:

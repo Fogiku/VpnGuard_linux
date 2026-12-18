@@ -72,6 +72,7 @@ func TestLANWGMultiExitKernel(t *testing.T) {
 		{ID: "media", Match: "service:office", Exit: "zapret"},
 		{ID: "tcp", Match: "198.18.92.0/24 tcp:440-446", Exit: "meduza"},
 		{ID: "deny", Match: "udp:445", Exit: "block"},
+		{ID: "pair", Match: "1.0.0.1 udp:443", Exit: "direct"},
 		{ID: "udp", Match: "udp:440-446", Exit: "awg"},
 		{ID: "other", Last: true, Exit: "direct"},
 	}
@@ -169,7 +170,7 @@ for i in range(32):
 			t.Fatal("path sender unavailable")
 		}
 	}
-	paths := collectClientPaths(t.Context())
+	paths := measureClientPaths(t.Context(), nil)
 	seen := map[string]bool{}
 	for _, p := range paths.Flows {
 		if p.Tx > 0 && p.Rx > 0 && p.Profile == 1 && p.PinMatch != nil && *p.PinMatch && p.PolicyMatch != nil && *p.PolicyMatch && p.Rule != 0 {
@@ -184,6 +185,49 @@ for i in range(32):
 			}
 		}
 	}
+	// The test destinations live only on our isolated receiver. Exercise the
+	// real pinned policy and NAT for both transports and both ingress roles.
+	for _, target := range []string{"1.1.1.1", "1.0.0.1"} {
+		kernelCommand(t, "nsenter", "-t", wanPID, "-n", "ip", "addr", "add", target+"/32", "dev", "peer0")
+		kernelCommand(t, "ip", "route", "add", target+"/32", "via", dest, "dev", "out0")
+	}
+	_, listen := kernelPython(t, wanPID, `import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+s.bind(('1.0.0.1',443))
+print("ready")
+while True:
+ data,addr=s.recvfrom(1024)
+ s.sendto(data,addr)`)
+	if listen() != "ready" {
+		t.Fatal("UDP receiver failed")
+	}
+	for _, pid := range []string{lanPID, wgPID} {
+		_, next := kernelPython(t, pid, `import socket,time
+for i in range(34):
+ for target,typ in [('1.1.1.1',socket.SOCK_STREAM),('1.0.0.1',socket.SOCK_DGRAM)]:
+  with socket.socket(socket.AF_INET,typ) as s:
+   s.settimeout(3)
+   s.connect((target,443))
+   if typ==socket.SOCK_DGRAM:s.send(b'test')
+   assert s.recv(64)
+ if not i: print("ready")
+ time.sleep(.2)`)
+		if next() != "ready" {
+			t.Fatal("pair sender failed")
+		}
+	}
+	session := &pairSession{peers: [2]string{lan, wg}, revision: routeRevision(rt)}
+	paired := measureClientPaths(t.Context(), session)
+	common := map[string]bool{}
+	for _, flow := range paired.Flows {
+		if flow.PolicyMatch != nil && *flow.PolicyMatch && flow.Rx > 0 && flow.Expected == "direct" {
+			common[flow.Ingress+"/"+flow.Protocol] = true
+		}
+	}
+	if len(common) != 4 {
+		t.Fatalf("paired window %+v got %v", paired, common)
+	}
+	t.Log("confirmed paired round trips", common)
 }
 
 func readMultiExitCounts(t *testing.T) map[string]uint64 {

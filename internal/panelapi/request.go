@@ -60,6 +60,13 @@ func Serve(w http.ResponseWriter, r *http.Request, path string, post bool, h Han
 	body["_service"], _ = json.Marshal(query.Get("service"))
 	body["_page"], _ = json.Marshal(query.Get("page"))
 	body["_remoteIP"], _ = json.Marshal(host)
+	if path == "diag/core-pair" {
+		scheme := "http://"
+		if r.TLS != nil {
+			scheme = "https://"
+		}
+		body["_origin"], _ = json.Marshal(scheme + r.Host)
+	}
 	body["_routeProtocol"], _ = json.Marshal(r.Header.Get("X-VG-Route-Confirm"))
 	res, err := h(r.Context(), body)
 	if err != nil {

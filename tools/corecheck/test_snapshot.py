@@ -32,7 +32,9 @@ class FieldSnapshot(unittest.TestCase):
         with patch.object(snap,"value",return_value="1"), patch.object(snap,"command",side_effect=[
                 '[{"addr_info":[{"family":"inet6","scope":"global","local":"2001:db8::1"}]}]',
                 '[{"dst":"default"},{"dst":"default","type":"unreachable"}]']):
-            self.assertEqual(snap.ipv6_context(), {"forwarding":True,"globalAddresses":1,"unicastDefaults":1})
+            data = snap.ipv6_context()
+            self.assertTrue(data["forwarding"])
+            self.assertEqual((data["globalAddresses"], data["unicastDefaults"]), (1, 1))
 
     def test_no_secrets_or_identifiers(self):
         def output(*cmd):
@@ -330,6 +332,13 @@ class FieldSnapshot(unittest.TestCase):
                                                   "service": {"kind":"service", "unitHints":["nfqws2"], "verified":False}}])
             with patch.object(snap, "queue_readings", return_value={}), patch.object(snap, "properties", return_value={}):
                 self.assertEqual(snap.listener_hints(readings), {"partial": True, "queues": []})
+
+    def test_execution_signals_reveal_only_bounded_hints(self):
+        info = snap.execution_signals({"ExecStart": "{ path=/private/network-recovery ; argv[]=private --qnum=208 --qnum=2001 }",
+                                       "ExecStartPre": "path=/usr/bin/nft -f secret"})
+        self.assertTrue(info["networkRecoveryName"] and info["nftMention"])
+        self.assertEqual(info["queueArguments"], [208])
+        self.assertNotIn("secret", json.dumps(info))
 
     def test_listener_unit_requires_same_control_group(self):
         group = "/system.slice/private-network-recovery.service"

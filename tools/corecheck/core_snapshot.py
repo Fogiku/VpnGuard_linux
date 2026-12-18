@@ -203,10 +203,20 @@ def recovery_summary(directory, counts, pending, expected):
     return checks
 
 
+def execution_signals(props):
+    # Only literal argument hints. Do not read or execute arbitrary scripts.
+    text = " ".join(props.get(k, "") for k in ("ExecStartPre", "ExecStart", "ExecStartPost"))
+    queues = sorted({int(m) for m in re.findall(r"(?:^|\s)--qnum(?:=|\s+)(200|208)(?=\s|$)", text)})
+    return {"queueArguments": queues,
+            "nftMention": bool(re.search(r"(?:^|[\s=/])nft(?:\s|$)", text)),
+            "systemctlMention": bool(re.search(r"(?:^|[\s=/])systemctl(?:\s|$)", text)),
+            "networkRecoveryName": {"network", "recovery"} <= set((executable_hints(props) or {}).get("tokens", []))}
+
+
 def service_summary(unit):
     props = properties(unit, ["ActiveState", "LoadState", "User", "NoNewPrivileges", "CapabilityBoundingSet",
                               "Result", "Type", "ExecMainStartTimestampMonotonic", "ExecStart",
-                              "FragmentPath", "DropInPaths", "NeedDaemonReload"])
+                              "FragmentPath", "DropInPaths", "NeedDaemonReload", "ExecStartPre", "ExecStartPost"])
     if props.get("LoadState") != "loaded":
         return None
     user = props.get("User")
@@ -215,7 +225,7 @@ def service_summary(unit):
     started = props.get("ExecMainStartTimestampMonotonic", "")
     result = props.get("Result")
     fragment = props.get("FragmentPath", "")
-    return {"actionHint": service_action(props), "executableHints": executable_hints(props),
+    return {"signals": execution_signals(props), "actionHint": service_action(props), "executableHints": executable_hints(props),
             "unitSource": next((k for k in ("run", "etc", "usr", "lib") if fragment.startswith("/" + k + "/")), None),
             "hasOverrides": bool(props["DropInPaths"]) if "DropInPaths" in props else None,
             "reloadNeeded": {"yes": True, "no": False}.get(props.get("NeedDaemonReload")),
@@ -304,7 +314,10 @@ def timers(local=None):
         counts[key] += 1
         if (len(details) if local is None else len(local)) < 8 and re.fullmatch(r"vpnguard-[\w.-]{1,220}\.timer", name):
             if local is not None:
-                local.append("Timer · " + name)
+                triggers = probe(lambda: properties(name, ["Triggers"])) or {}
+                target = triggers.get("Triggers", "")
+                suffix = " → " + target if re.fullmatch(r"vpnguard-[a-zA-Z0-9_.-]{1,220}\.service", target) else ""
+                local.append("Timer · " + name + suffix)
             else:
                 details.append(probe(lambda: timer_summary(name)))
     return counts, details
@@ -373,14 +386,17 @@ def listener_unit(group):
         return {"kind": "unknown"}
     result = {"kind": "service", "unitHints": role_tokens(unit), "verified": False}
     props = probe(lambda: properties(unit, ["ControlGroup", "FragmentPath", "TriggeredBy",
-                                            "LoadState", "ExecStart", "Transient", "UnitFileState", "DropInPaths", "NoNewPrivileges"]))
+                                            "LoadState", "ExecStart", "Transient", "UnitFileState", "DropInPaths", "NoNewPrivileges",
+                                            "ExecStartPre", "ExecStartPost", "PartOf", "RequiredBy", "WantedBy"]))
     if not props or props.get("ControlGroup") != group or props.get("LoadState") != "loaded":
         return result
     fragment = props.get("FragmentPath", "")
     triggers = props.get("TriggeredBy")
     timers = [t for t in (triggers or "").split() if t.endswith(".timer")]
     state = props.get("UnitFileState")
-    result.update(verified=True,
+    result.update(verified=True, signals=execution_signals(props),
+                  linkedToAgent=any("vpnguard.service" in props.get(k, "").split() for k in ("PartOf","RequiredBy","WantedBy"))
+                      if any(k in props for k in ("PartOf","RequiredBy","WantedBy")) else None,
                   unitState=state if state in ("enabled", "enabled-runtime", "disabled", "static", "masked", "generated", "transient") else None,
                   overrides=bool(props["DropInPaths"]) if "DropInPaths" in props else None,
                   noNewPrivileges={"yes": True, "no": False}.get(props.get("NoNewPrivileges")),
@@ -792,7 +808,15 @@ def ipv6_context():
         routes = json.loads(command("ip", "-6", "-j", "route", "show", "table", "all", "default"))
         return sum(1 for r in routes if r.get("dst") in ("default", "::/0") and r.get("type", "unicast") == "unicast")
 
-    return {"forwarding": probe(lambda: {"0": False, "1": True}.get(value(PROC / "sys/net/ipv6/conf/all/forwarding"))),
+    def interface_flags():
+        values = [probe(lambda: value(path)) for path in (PROC / "sys/net/ipv6/conf").glob("*/forwarding")
+                  if path.parent.name not in ("all", "default")]
+        if not values:
+            return None
+        return {"enabled": values.count("1"), "disabled": values.count("0"),
+                "unknown": sum(v not in ("0", "1") for v in values)}
+
+    return {"interfaces": probe(interface_flags), "forwarding": probe(lambda: {"0": False, "1": True}.get(value(PROC / "sys/net/ipv6/conf/all/forwarding"))),
             "globalAddresses": probe(global_addresses), "unicastDefaults": probe(defaults)}
 
 
@@ -825,6 +849,7 @@ def snapshot(data, sample=False, expected_guard=None):
     elapsed_ms = round((time.monotonic() - start) * 1000)
     network["nfqueue"] = {"listeners": probe(lambda: listener_hints(after)) if after else None,
                           "queue200": queue_status(200, before, after),
+                          "queue208": queue_status(208, before, after),
                           "durationMs": elapsed_ms if before is not None and after is not None else None}
     if (network["nftTables"] or {}).get("roleHints", {}).get("other"):
         network["inetEvidence"] = probe(lambda: nft_evidence(before, after))

@@ -14,11 +14,12 @@ import (
 // Evidence for local routing only. The kernel's answer doesn't identify the
 // rule that won, or prove that a forwarded packet traversed this interface.
 type coreMarkCheck struct {
-	Control           *coreFIBResult  `json:"control"`
-	SocketsSeen       *int            `json:"socketsSeen"`
-	MeduzaProcessSeen bool            `json:"meduzaProcessSeen,omitempty"`
-	Socket            *coreFIBResult  `json:"socket"`
-	Sample            *socketEvidence `json:"sample,omitempty"`
+	PairTargets       []*coreFIBResult `json:"pairTargets,omitempty"`
+	Control           *coreFIBResult   `json:"control"`
+	SocketsSeen       *int             `json:"socketsSeen"`
+	MeduzaProcessSeen bool             `json:"meduzaProcessSeen,omitempty"`
+	Socket            *coreFIBResult   `json:"socket"`
+	Sample            *socketEvidence  `json:"sample,omitempty"`
 }
 
 type socketEvidence struct {
@@ -190,6 +191,11 @@ func (report *coreRouteReport) checkMarkPaths(ctx context.Context) {
 		r.Check = &coreMarkCheck{Control: lookup([]string{"198.51.100.23"})}
 		if readable {
 			r.Check.checkSockets(ctx, markedSockets(sockets, r.Mark), lookup)
+		}
+		// Local FIB lookups only. The first targets in the paired browser
+		// experiment can have more-specific routes than the documentation IP.
+		if len(r.EarlierLookups) > 0 && ctx.Err() == nil {
+			r.Check.PairTargets = []*coreFIBResult{lookup([]string{"1.1.1.1"}), lookup([]string{"1.0.0.1"})}
 		}
 	}
 }

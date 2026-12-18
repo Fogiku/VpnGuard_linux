@@ -22,7 +22,9 @@ var coreSnapshotScript string
 var collectingCoreReport atomic.Bool
 
 type coreReport struct {
+	Pair        *pairEvidence              `json:"pairCheck,omitempty"`
 	ClientPaths *clientPathReport          `json:"clientPaths,omitempty"`
+	LastArchive *archiveEvidence           `json:"lastVerifiedArchive,omitempty"`
 	LastCopy    *copyEvidence              `json:"lastVerifiedConfigCopy,omitempty"`
 	Schema      string                     `json:"schema"`
 	Version     string                     `json:"version"`
@@ -34,6 +36,13 @@ type coreReport struct {
 }
 
 func collectCoreReport(ctx context.Context, options map[string]json.RawMessage) (any, error) {
+	if string(options["clientPaths"]) == "true" {
+		return collectReport(ctx, func(ctx context.Context, report *coreReport) { report.ClientPaths = measureClientPaths(ctx, nil) })
+	}
+	return collectReport(ctx, nil)
+}
+
+func collectReport(ctx context.Context, capture func(context.Context, *coreReport)) (any, error) {
 	if !collectingCoreReport.CompareAndSwap(false, true) {
 		return nil, errors.New("отчёт Core уже формируется, повторите через несколько секунд")
 	}
@@ -44,16 +53,16 @@ func collectCoreReport(ctx context.Context, options map[string]json.RawMessage) 
 		return report, nil
 	}
 	parent, release := gatewayCommands.Bind(ctx)
-	withPaths := string(options["clientPaths"]) == "true"
+
 	budget := 40 * time.Second
-	if withPaths {
+	if capture != nil {
 		budget += 15 * time.Second
 	}
 	parent, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	defer release()
-	if withPaths {
-		report.ClientPaths = collectClientPaths(parent)
+	if capture != nil {
+		capture(parent, &report)
 	}
 	output, _, code := command.Run(parent, 40*time.Second, coreSnapshotScript, "/usr/bin/python3",
 		[]string{"-I", "-B", "-", "--sample", fmt.Sprintf("--guard-sha256=%x", sha256.Sum256(routeGuardSource)), "--data=" + DataDir}, true, nil)
@@ -64,6 +73,7 @@ func collectCoreReport(ctx context.Context, options map[string]json.RawMessage) 
 	// Only the standalone baseline tool compares to the historic 1.9.173 tag.
 	delete(report.Inventory, "runningMatches1_9_173")
 	report.LastCopy = lastCopyCheck.Load()
+	report.LastArchive = lastArchiveCheck.Load()
 	report.RoutingIPv4, report.RoutingIPv6 = collectCoreRouting(parent)
 	return report, nil
 }

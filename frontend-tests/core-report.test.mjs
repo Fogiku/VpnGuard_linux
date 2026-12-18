@@ -149,3 +149,30 @@ test('missing samples, memory checks and simulator cannot approve G1', () => {
   assert.equal(info.ipv4.socketDifferent,null);
   assert.match(readinessText(info), /восстановления/);
 });
+
+import {pairOptions} from '../web/core-pair.js';
+
+test('pair wizard only offers LAN clients with enabled WG peers on the same profile', () => {
+  const members = pairOptions({clients:[
+    {ingress:'lan0',ip:'192.0.2.1',profile:'a'},
+    {ingress:'lan0',ip:'192.0.2.2',profile:'b'},
+    {ip:'10.0.0.1',profile:'a'},
+    {ip:'10.0.0.2',profile:'b',off:true}
+  ]});
+  assert.deepEqual(members.lan.map(c => c.ip), ['192.0.2.1']);
+  assert.deepEqual(members.wg.map(c => c.ip), ['10.0.0.1']);
+});
+
+test('common policy does not certify a failed or missing return path', () => {
+  const row = {family:4,profile:2,endpoint:1,currentPolicy:'zapret',observedInterface:'wan',
+    policyInterfaceMatches:true,protocol:'tcp',returnPairs:1};
+  const measure = (extra,started=true) => readiness({inventory:{},pairCheck:{lanStarted:true,wgStarted:started},
+    clientPaths:{status:'sample',ingress:['lan','wg'],flows:[{...row,ingress:'lan'},{...row,ingress:'wg',...extra}]}});
+  assert.deepEqual(measure({}).transports.tcp, {common:1,verified:1});
+  assert.deepEqual(measure({}).transports.udp, {common:0,verified:0});
+  for (const extra of [{returnPairs:0},{otherReturnPairs:1},{pinnedExit:'direct',pinInterfaceMatches:true},
+    {policyInterfaceMatches:false},{observedInterface:'other'},{currentPolicy:'direct'},{endpoint:2}]) {
+    assert.equal(measure(extra).transports.tcp.verified,0);
+  }
+  assert.equal(measure({},false).transports.tcp.verified,0);
+});

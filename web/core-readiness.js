@@ -22,9 +22,22 @@ export function readiness(report) {
       groups.get(key).push(row);
     }
   }
+  const paired = report.pairCheck;
+  const transports = {tcp:{common:0, verified:0}, udp:{common:0, verified:0}};
   const comparison = { same: 0, different: 0, unknown: 0 };
   for (const group of groups.values()) {
     if (new Set(group.map(r => r.ingress)).size !== 2) continue;
+    const counts = transports[group[0].protocol];
+    if (counts) {
+      counts.common++;
+      if ((!paired || (paired.lanStarted && paired.wgStarted)) &&
+          new Set(group.map(r => r.currentPolicy)).size === 1 &&
+          new Set(group.map(r => r.observedInterface)).size === 1 &&
+          group.every(r => r.currentPolicy && r.policyInterfaceMatches === true &&
+            r.observedInterface && !['shared','other'].includes(r.observedInterface) &&
+            (!r.pinnedExit || (r.pinnedExit === r.currentPolicy && r.pinInterfaceMatches === true)) &&
+            r.returnPairs > 0 && !r.otherReturnPairs)) counts.verified++;
+    }
     if (group.some(r => !r.currentPolicy)) comparison.unknown++;
     else if (new Set(group.map(r => r.currentPolicy)).size === 1) comparison.same++;
     else comparison.different++;
@@ -39,7 +52,9 @@ export function readiness(report) {
     otherTimers: info.activeTimers?.other ?? null,
     sample: sample?.status || 'notRequested',
     limited: sample?.status === 'sample' ? !!(sample.drops || sample.capped || sample.truncated || sample.unavailable?.length) : null,
-    paths, comparison,
+    paths, comparison, transports,
+    pairedStarted: paired ? !!(paired.lanStarted && paired.wgStarted) : null,
+    archiveChecked: !!report.lastVerifiedArchive,
     ipv4: {
       overlappingMarks: v4?.overlappingMarks ?? null,
       controlDifferent: checks?.filter(c => c.control?.sameTable === false).length ?? null,
@@ -76,12 +91,18 @@ export function readinessText(g) {
         ', расхождений с закреплением ' + p.pinDifferent + ', без замеченного ответа ' + p.noReplySeen : 'нет наблюдений') + '.');
     }
     const c = g.comparison;
+    if (g.pairedStarted === false) lines.push('Один из браузеров не получил команду старта. Создайте новые ссылки.');
     if (g.paths.lan.configured && g.paths.wg.configured) {
+      for (const [proto, count] of Object.entries(g.transports)) {
+        lines.push(proto.toUpperCase() + ' · ' + (count.common ?
+          'совпали политика, интерфейс и двусторонний путь для ' + count.verified + ' из ' + count.common + ' общих назначений.' :
+          'нет общих назначений для оценки.'));
+      }
       lines.push(c.same + c.different + c.unknown ?
         'LAN и WG в одном профиле для одинаковых адреса, протокола и порта · одинаковый выход по политике ' +
         c.same + ', разные выходы ' + c.different + ', недостаточно данных ' + c.unknown +
         '. При расхождениях проверьте персональные правила.' :
-        'Нет общих назначений LAN и WG в одном профиле. Откройте один адрес с обоих клиентов одновременно.');
+        'Нет общих назначений LAN и WG в одном профиле. Повторите через «Сравнить маршруты LAN и WG».');
     }
     lines.push('IPv6 · потоков ' + g.ipv6.observed + '.' +
       (g.ipv6.sharedLANExcluded ? ' На общем интерфейсе LAN/WAN источник IPv6 нельзя надёжно определить.' : ''));
@@ -90,6 +111,6 @@ export function readinessText(g) {
   if (g.ipv4.socketDifferent) lines.push('Расхождений таблиц при проверке сокетов · ' + g.ipv4.socketDifferent + '.');
   if (g.ipv6.overlappingRules) lines.push('Правил IPv6 с пересечением меток · ' + g.ipv6.overlappingRules + '.');
   if (g.noNewPrivileges === false) lines.push('У процесса выключен NoNewPrivs. Нужна проверка службы.');
-  if (g.copy === 'noRecord') lines.push('Перед сбором проверьте копию настроек в разделе обновлений.');
+  if (g.copy === 'noRecord' && !g.archiveChecked) lines.push('Перед сбором проверьте копию настроек в разделе обновлений.');
   return lines.join('\n');
 }

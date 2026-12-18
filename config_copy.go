@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -29,6 +30,13 @@ type copyEvidence struct {
 }
 
 var lastCopyCheck atomic.Pointer[copyEvidence]
+
+type archiveEvidence struct {
+	copyEvidence
+	Checked time.Time `json:"checkedUtc"`
+}
+
+var lastArchiveCheck atomic.Pointer[archiveEvidence]
 var copying atomic.Bool
 
 func checkConfigCopy(ctx context.Context, _ map[string]json.RawMessage) (any, error) {
@@ -85,6 +93,10 @@ func makeConfigCopy(ctx context.Context, password []byte, root string) ([]byte, 
 }
 
 func exportConfigCopy(auth *authThrottle, root string) http.HandlerFunc {
+	return protectedCopy(auth, root, false)
+}
+
+func protectedCopy(auth *authThrottle, root string, verify bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		reject := func(code int, msg string) {
@@ -93,7 +105,7 @@ func exportConfigCopy(auth *authThrottle, root string) http.HandlerFunc {
 			panelapi.JSON(w, map[string]string{"error": msg})
 		}
 		if r.Method != "POST" || r.Header.Get("X-VG") != "1" || !webSSHOrigin(r) {
-			reject(403, "для скачивания копии откройте панель по HTTPS или через локальный туннель")
+			reject(403, "для работы с архивом откройте панель по HTTPS или через локальный туннель")
 			return
 		}
 		// A session cookie alone must not permit export of the gateway keys.
@@ -104,9 +116,20 @@ func exportConfigCopy(auth *authThrottle, root string) http.HandlerFunc {
 			return
 		}
 		var creds struct{ Token, Password string }
-		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
-		defer clear(raw)
-		if err != nil || json.Unmarshal(raw, &creds) != nil {
+		var raw []byte
+		var err error
+		var archive *bufio.Reader
+		if verify {
+			// One bounded JSON line followed by the encrypted archive. Never
+			// spool user uploads or decrypted files to the live gateway.
+			archive = bufio.NewReaderSize(http.MaxBytesReader(w, r.Body, 4096+safecopy.MaxArchive), 4096)
+			raw, err = archive.ReadSlice('\n')
+		} else {
+			raw, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+		}
+		valid := err == nil && json.Unmarshal(raw, &creds) == nil
+		clear(raw)
+		if !valid {
 			reject(400, "неверный запрос")
 			return
 		}
@@ -122,6 +145,28 @@ func exportConfigCopy(auth *authThrottle, root string) http.HandlerFunc {
 		}
 		password := []byte(creds.Password)
 		defer clear(password)
+		if verify {
+			if Sim || !copying.CompareAndSwap(false, true) {
+				reject(409, "проверка недоступна или уже выполняется")
+				return
+			}
+			defer copying.Store(false)
+			ctx, release := gatewayCommands.Bind(r.Context())
+			defer release()
+			start := time.Now()
+			snapshot, err := safecopy.Decrypt(archive, password, Version)
+			if err != nil || ctx.Err() != nil {
+				reject(400, safecopy.ErrInvalid.Error())
+				return
+			}
+			evidence := &archiveEvidence{copyEvidence{snapshot.Captured.UTC(), len(snapshot.Files), snapshot.Size(), time.Since(start).Milliseconds(), "archiveCheck"}, time.Now().UTC()}
+			for _, data := range snapshot.Files {
+				clear(data)
+			}
+			lastArchiveCheck.Store(evidence)
+			panelapi.JSON(w, map[string]any{"result": evidence})
+			return
+		}
 		data, _, err := makeConfigCopy(r.Context(), password, root)
 		if err != nil {
 			reject(409, err.Error())

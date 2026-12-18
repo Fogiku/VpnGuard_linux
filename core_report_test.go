@@ -27,7 +27,7 @@ func TestCoreReportPanelBoundary(t *testing.T) {
 		{"POST", secret, "", 403},
 		{"POST", secret, "1", 200},
 	} {
-		for _, path := range []string{"core-report", "core-labels"} {
+		for _, path := range []string{"core-report", "core-labels", "core-pair"} {
 			req := httptest.NewRequest(tc.method, "/api/diag/"+path, strings.NewReader(`{"data":"/tmp/private"}`))
 			req.RemoteAddr = "127.0.0.1:4321"
 			req.Header.Set("X-VG", tc.header)
@@ -36,6 +36,12 @@ func TestCoreReportPanelBoundary(t *testing.T) {
 			handler.ServeHTTP(rec, req)
 			if rec.Code != tc.status || strings.Contains(rec.Body.String(), "private") {
 				t.Fatalf("%s: %d %s", tc.method, rec.Code, rec.Body.String())
+			}
+			if path == "core-pair" {
+				if tc.status == 200 && !strings.Contains(rec.Body.String(), `"error"`) {
+					t.Fatal("simulated host accepted pair")
+				}
+				continue
 			}
 			if path == "core-labels" {
 				if tc.status == 200 && !strings.Contains(rec.Body.String(), `"localNames":[]`) {

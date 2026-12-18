@@ -1,3 +1,4 @@
+import { openPair, pairRequest } from './core-pair.js';
 import { readiness, readinessText } from './core-readiness.js';
 import { clientPathTable } from './core-paths.js';
 import { $ } from './common.js';
@@ -27,6 +28,11 @@ export function reportSummary(report) {
       if (tableDefaultSeen === false) notes.push('В таблице этого правила не найден обычный маршрут по умолчанию.');
       if (earlierLookups?.length) notes.push('Та же метка подходит под более ранние правила с приоритетом ' + earlierLookups.join(', ') + '.');
     } else if (!check.control) notes.push(prefix + 'Нет результата для контрольного адреса.');
+    if (check.pairTargets) {
+      const confirmed = check.pairTargets.filter(Boolean);
+      notes.push(prefix + 'Локальные запросы к таблице для целей мастера · ' +
+        confirmed.length + ' из 2, выбрана другая таблица · ' + confirmed.filter(r => !r.sameTable).length + '.');
+    }
     const sample = check.sample;
     const answered = sample ? sample.sameTable + sample.differentTable : Number(!!check.socket);
     if (!answered) {
@@ -56,6 +62,9 @@ export function reportSummary(report) {
   if (net?.inetEvidence?.truncated || net?.inetEvidence?.tables?.some(t => t.queuesTruncated)) {
     notes.push('Часть таблиц или очередей не вошла в отчёт.');
   }
+  const otherQueue = net?.nfqueue?.queue208;
+  if (otherQueue?.bound) notes.push('NFQUEUE 208 · прирост счётчика ' + (otherQueue.sequenceDelta ?? '—') +
+    ', потери ' + (otherQueue.dropsDelta ?? '—') + '.');
   const queue = net?.nfqueue?.queue200;
   if (queue?.dropsDelta > 0) notes.push('Потери в NFQUEUE 200 за время замера · ' + queue.dropsDelta + '.');
   if (shared && queue?.bound === false) notes.push('Слушатель NFQUEUE 200 не обнаружен.');
@@ -70,20 +79,32 @@ export function reportSummary(report) {
       const hints = [...new Set([...(unit.unitHints || []), ...(unit.executableHints?.tokens || [])])];
       notes.push('Группа службы подтверждена в systemd' + (unit.vpnguardPrefix ? ' · vpnguard-*' : '') + (unit.source ? ' · ' + unit.source : '') +
         (hints.length ? ' · ' + hints.join(', ') : '') + '.');
+      if (listener.number === 208) {
+        const flags = [];
+        if (unit.unitState === 'enabled') flags.push('включена в автозагрузку');
+        if (unit.overrides) flags.push('есть дополнения systemd');
+        if (unit.signals?.queueArguments?.includes(208)) flags.push('в запуске явно указана очередь 208');
+        if (unit.linkedToAgent) flags.push('есть связь с агентом в зависимостях systemd');
+        if (flags.length) notes.push('Служба очереди 208 · ' + flags.join(', ') + '.');
+      }
       if (unit.timerLinked) notes.push('Связь с таймером systemd' +
         (unit.timerHints?.flat().length ? ' · ' + unit.timerHints.flat().join(', ') : '') + '.');
     } else if (unit?.kind === 'scope') notes.push('Слушатель в группе scope.');
     else if (unit) notes.push('Служба слушателя не подтверждена.');
   }
   if (net?.nfqueue?.listeners?.partial) notes.push('Проверена часть слушателей очередей.');
+  const archive = report.lastVerifiedArchive;
+  if (archive) notes.push('Сохранённый архив проверен ' + archive.checkedUtc + ', файлов · ' + archive.files +
+    '. Это проверка содержимого без восстановления на диске.');
   const copy = report.lastVerifiedConfigCopy;
   if (copy) notes.push('Последняя успешная проверка копии настроек · ' + copy.capturedUtc +
     ', файлов · ' + copy.files + (copy.mode === 'memoryTest' ? '. Только проверка в памяти.' : '. Архив подготовлен для скачивания.'));
-  else notes.push('С запуска агента нет записи об успешной проверке копии.');
+  else if (!archive) notes.push('С запуска агента нет записи об успешной проверке копии.');
   const daemon = info.daemonPrivileges;
   if (daemon?.noNewPrivileges === false) notes.push('В настройках службы выключен NoNewPrivileges. Шаблон VpnGuard включает его.');
   if (typeof daemon?.noNewPrivileges === 'boolean' && typeof info.service?.noNewPrivs === 'boolean' &&
       info.service.noNewPrivs !== daemon.noNewPrivileges) notes.push('Настройка NoNewPrivileges и состояние процесса различаются.');
+  if (info.service?.sandbox?.effective?.sysAdmin) notes.push('У процесса есть CAP_SYS_ADMIN. Проверьте необходимость расширенных прав.');
   if (daemon?.reloadNeeded) notes.push('systemd сообщает об изменении файлов службы на диске.');
   if (routing?.markRulesTruncated) notes.push('Показаны первые 16 правил с метками вне реестра.');
   if (routing?.markRules?.some(rule => rule.negated)) notes.push('Есть правила с инверсией условий.');
@@ -128,13 +149,19 @@ export async function copyReport(field) {
 }
 
 export function createCoreReport({ modal, closeModal, requestCoreReport, requestCoreLabels }) {
-  let request;
+  let request, stopPair;
+  function pair(get) {
+    stopPair = openPair({modal,closeModal,get,run:id => show({pairID:id})});
+  }
   function cancel() {
+    stopPair?.();
+    stopPair = null;
     request?.abort();
     request = null;
   }
   async function show(mode) {
-    const withPaths = mode === true;
+    const session = mode?.pairID;
+    const withPaths = mode === true || !!session;
     modal(`<div class="sec">Отчёт для Platform Core</div>
       <p class="sub">В отчёте есть версия, контрольные суммы, характеристики CPU, памяти и сети, сведения о службах, очередях и правилах IPv4 и IPv6. Адреса, имена устройств, ключи и пароли не включаются. Проверка маршрута запрашивает решение Linux без отправки пакетов. Проверьте текст перед передачей.</p>
       <div id="core-g1" style="white-space:pre-line"></div>
@@ -153,11 +180,13 @@ export function createCoreReport({ modal, closeModal, requestCoreReport, request
     const field = $('core-json'), status = $('core-status'), feedback = $('core-feedback');
     const copy = $('core-copy'), save = $('core-save'), retry = $('core-retry');
     $('core-close').onclick = closeModal;
-    retry.onclick = () => show(withPaths);
+    retry.onclick = session ? closeModal : () => show(withPaths);
+    if (session) retry.textContent = 'Закрыть и создать новую пару в разделе обновлений';
     const current = request = new AbortController();
     const timer = setTimeout(() => current.abort(), withPaths ? 60000 : 45000);
     try {
-      const report = await requestCoreReport(current.signal, withPaths);
+      const report = session ? await pairRequest('run',{id:session},current.signal) :
+        await requestCoreReport(current.signal, withPaths);
       if (!field.isConnected) return;
       if (report?.schema !== 'vpnguard.core-report.v1' || (!report.simulation && !report.inventory)) {
         throw new Error('Шлюз вернул неизвестный формат отчёта.');
@@ -201,6 +230,7 @@ export function createCoreReport({ modal, closeModal, requestCoreReport, request
         setTimeout(() => URL.revokeObjectURL(link.href), 5000);
       };
     } catch (error) {
+      if (session) pairRequest('cancel',{id:session},AbortSignal.timeout(4000)).catch(() => {});
       if (!field.isConnected) return;
       status.textContent = current.signal.aborted ? 'Время сбора истекло.' : 'Не удалось получить отчёт. ' + error.message;
       retry.hidden = false;
@@ -209,5 +239,5 @@ export function createCoreReport({ modal, closeModal, requestCoreReport, request
       if (request === current) request = null;
     }
   }
-  return {show, cancel};
+  return {show, cancel, pair};
 }

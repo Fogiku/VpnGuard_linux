@@ -574,7 +574,10 @@ func webHandler(addr string) http.Handler {
 	listenAddr = addr
 	mux := http.NewServeMux()
 	var panelAuth, remoteAuth authThrottle
+	var pairs pairManager
+	mux.HandleFunc("/core-join", pairs.join)
 	mux.HandleFunc("GET /api/ssh/terminal", serveWebSSH)
+	mux.HandleFunc("/api/backup/verify", protectedCopy(&panelAuth, "/", true))
 	mux.HandleFunc("/api/backup/export", exportConfigCopy(&panelAuth, "/"))
 	sub, _ := fs.Sub(webFS, "web")
 	files := http.FileServer(http.FS(sub))
@@ -623,7 +626,7 @@ func webHandler(addr string) http.Handler {
 				authError(w, r, code, retry, "нужен пароль")
 				return
 			}
-			if path == "flows/reset" || path == "diag/core-report" || path == "diag/core-labels" || path == "backup/check" {
+			if path == "flows/reset" || path == "diag/core-report" || path == "diag/core-labels" || path == "diag/core-pair" || path == "backup/check" {
 				token := webToken()
 				if !panelSessionValid(r, token) && (token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-VG-Token")), []byte(token)) != 1) {
 					authError(w, r, http.StatusUnauthorized, 0, "нужен вход в панель")
@@ -679,6 +682,7 @@ func webHandler(addr string) http.Handler {
 	registerOverviewAPI(api, str)
 	registerRecoveryAPI(api, apiContext, str, routeProtocol)
 	registerDiagnosticsAPI(api, apiContext, str, routeProtocol)
+	apiContext("diag/core-pair", true, pairs.admin)
 	registerExperimentsAPI(api, str)
 	registerModuleAPI(api, str, routeProtocol)
 	registerNetworkAPI(api, str, routeProtocol)

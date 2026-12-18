@@ -71,4 +71,4 @@ class TestCorePaths(unittest.TestCase):
             _, stats = paths.headers()
             sock.setblocking.assert_called_once_with(False)
             self.assertEqual(stats, dict(capped=False, headersRead=1, drops=3, socketPackets=4,
-                                         receiveBufferBytes=425984, durationMs=0))
+                                         receiveBufferBytes=425984, durationMs=0, socketFilter=True))

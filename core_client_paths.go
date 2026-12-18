@@ -26,6 +26,7 @@ type pathObservation struct {
 }
 
 type pathWindow struct {
+	SocketFilter       bool  `json:"socketFilter"`
 	ReceiveBufferBytes int   `json:"receiveBufferBytes"`
 	SocketPackets      int   `json:"socketPackets"`
 	HeadersRead        int   `json:"headersRead"`
@@ -224,14 +225,15 @@ func (t pathTopology) describe(rows []pathObservation, model Routes) []clientPat
 	return result
 }
 
-func collectClientPaths(ctx context.Context) *clientPathReport {
+func pathModel() Routes {
+	rtMu.Lock()
+	defer rtMu.Unlock()
+	return rt
+}
+
+func measureClientPaths(ctx context.Context, p *pairSession) *clientPathReport {
 	report := &clientPathReport{Status: "unavailable"}
-	snapshot := func() Routes {
-		rtMu.Lock()
-		defer rtMu.Unlock()
-		return rt
-	}
-	model := snapshot()
+	model := pathModel()
 	t, err := currentPathTopology(model)
 	if err != nil {
 		return report
@@ -256,10 +258,19 @@ func collectClientPaths(ctx context.Context) *clientPathReport {
 		report.Status = "noIngress"
 		return report
 	}
-	input, _ := json.Marshal(interfaces)
+	var filter []string
+	if p != nil {
+		if p.validate(t, model, wgMod.Clients()) != nil {
+			report.Status = "changed"
+			return report
+		}
+		filter = p.peers[:]
+		report.Ingress = []string{"lan", "wg"}
+	}
+	input, _ := json.Marshal(map[string]any{"interfaces": interfaces, "selected": filter})
 	// Import the embedded reader without entering its CLI. No paths, filters,
 	// program text, or time limits can be supplied by an HTTP client.
-	script := "__name__='flow_snapshot'\n" + flowSnapshotScript + "\n" + corePathsScript + "\nprint(json.dumps(measure(json.load(sys.stdin), attributes, conntrack_dump, installed_classifier)))\n"
+	script := "__name__='flow_snapshot'\n" + flowSnapshotScript + "\n" + corePathsScript + "\nprint(json.dumps(measure(attrs=attributes, dump=conntrack_dump, classifier=installed_classifier, **json.load(sys.stdin))))\n"
 	raw, _, code := command.Run(ctx, 13*time.Second, string(input), "/usr/bin/python3", []string{"-I", "-B", "-c", script}, true, nil)
 	var sample struct {
 		pathWindow
@@ -268,12 +279,21 @@ func collectClientPaths(ctx context.Context) *clientPathReport {
 	if code != 0 || len(raw) > 128<<10 || json.Unmarshal([]byte(raw), &sample) != nil || len(sample.Rows) > 64 {
 		return report
 	}
-	after, err := currentPathTopology(snapshot())
-	if err != nil || !reflect.DeepEqual(t, after) {
+	next := pathModel()
+	after, err := currentPathTopology(next)
+	if err != nil || !reflect.DeepEqual(t, after) || (p != nil && p.validate(after, next, wgMod.Clients()) != nil) {
 		report.Status = "changed"
 		return report
 	}
 	report.pathWindow = sample.pathWindow
+	if p != nil {
+		sample.Rows = slices.DeleteFunc(sample.Rows, func(row pathObservation) bool {
+			role, family := t.source(row)
+			selected := (role == "lan" && row.Source == p.peers[0]) || (role == "wg" && row.Source == p.peers[1])
+			target := row.Destination == "1.1.1.1" || row.Destination == "1.0.0.1"
+			return !selected || family != 4 || !target || row.DestinationPort != 443
+		})
+	}
 	report.Flows = t.describe(sample.Rows, model)
 	report.Status = "sample"
 	return report
