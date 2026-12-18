@@ -22,6 +22,7 @@ var coreSnapshotScript string
 var collectingCoreReport atomic.Bool
 
 type coreReport struct {
+	ClientPaths *clientPathReport          `json:"clientPaths,omitempty"`
 	LastCopy    *copyEvidence              `json:"lastVerifiedConfigCopy,omitempty"`
 	Schema      string                     `json:"schema"`
 	Version     string                     `json:"version"`
@@ -32,7 +33,7 @@ type coreReport struct {
 	RoutingIPv4 *coreRouteReport           `json:"routingIPv4"`
 }
 
-func collectCoreReport(ctx context.Context, _ map[string]json.RawMessage) (any, error) {
+func collectCoreReport(ctx context.Context, options map[string]json.RawMessage) (any, error) {
 	if !collectingCoreReport.CompareAndSwap(false, true) {
 		return nil, errors.New("отчёт Core уже формируется, повторите через несколько секунд")
 	}
@@ -43,9 +44,17 @@ func collectCoreReport(ctx context.Context, _ map[string]json.RawMessage) (any, 
 		return report, nil
 	}
 	parent, release := gatewayCommands.Bind(ctx)
-	parent, cancel := context.WithTimeout(parent, 40*time.Second)
+	withPaths := string(options["clientPaths"]) == "true"
+	budget := 40 * time.Second
+	if withPaths {
+		budget += 15 * time.Second
+	}
+	parent, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	defer release()
+	if withPaths {
+		report.ClientPaths = collectClientPaths(parent)
+	}
 	output, _, code := command.Run(parent, 40*time.Second, coreSnapshotScript, "/usr/bin/python3",
 		[]string{"-I", "-B", "-", "--sample", fmt.Sprintf("--guard-sha256=%x", sha256.Sum256(routeGuardSource)), "--data=" + DataDir}, true, nil)
 	if code != 0 || len(output) > 128<<10 || json.Unmarshal([]byte(output), &report.Inventory) != nil ||

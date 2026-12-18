@@ -68,10 +68,10 @@ def flow(data):
             'application': 'Unknown', 'classificationSource': 'none'}
 
 
-def conntrack_dump(sock, deadline):
+def conntrack_dump(sock, deadline, family=socket.AF_INET):
     sequence = 1
     sock.sendto(struct.pack('=IHHII', 20, 0x101, 0x301, sequence, 0)
-                + struct.pack('=BBH', socket.AF_INET, 0, 0), (0, 0))
+                + struct.pack('=BBH', family, 0, 0), (0, 0))
     for kind, body in netlink_replies(sock, deadline, sequence):
         if kind == 3:
             netlink_error(body)

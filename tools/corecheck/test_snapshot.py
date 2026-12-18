@@ -299,16 +299,36 @@ class FieldSnapshot(unittest.TestCase):
                 (proc / "exe").symlink_to("/private/" + exe)
                 (proc / "cgroup").write_text("0::/private/vpnguard-nfqws2.service\n")
             readings = {208: (77112, 0, 0, 0, 1)}
-            with patch.object(snap, "queue_readings", return_value=readings):
+            with patch.object(snap, "queue_readings", return_value=readings), patch.object(snap, "properties", return_value={}):
                 result = snap.listener_hints(readings)
-            self.assertEqual(result["queues"], [{"number": 208, "processHint": "nfqws2", "managedService": True}])
-            with patch.object(snap, "queue_readings", return_value={}):
+            self.assertEqual(result["queues"], [{"number": 208, "processHint": "nfqws2", "managedService": True,
+                                                  "service": {"kind":"service", "unitHints":["nfqws2"], "verified":False}}])
+            with patch.object(snap, "queue_readings", return_value={}), patch.object(snap, "properties", return_value={}):
                 self.assertEqual(snap.listener_hints(readings), {"partial": True, "queues": []})
+
+    def test_listener_unit_requires_same_control_group(self):
+        group = "/system.slice/private-network-recovery.service"
+        self.assertEqual(snap.listener_group("1:name=systemd:/other\n0::"+group), group)
+        props = {"ControlGroup":group, "LoadState":"loaded", "FragmentPath":"/etc/private",
+                 "ExecStart":"{ path=/usr/local/bin/private-nfqws2 ; argv[]=secret }",
+                 "TriggeredBy":"private-recovery.timer private.socket"}
+        with patch.object(snap, "properties", return_value=props) as show:
+            self.assertEqual(snap.listener_unit("/--bad.service"), {"kind":"unknown"})
+            self.assertEqual(snap.listener_unit("/user.slice/private.scope"), {"kind":"scope"})
+            show.assert_not_called()
+            info = snap.listener_unit(group)
+            self.assertTrue(info["verified"] and info["timerLinked"])
+            self.assertEqual(info["timerHints"], [["recovery"]])
+            self.assertEqual(info["executableHints"]["tokens"], ["nfqws2"])
+            self.assertFalse(any(s in json.dumps(info) for s in ("private", "secret", "/etc")))
+            props["ControlGroup"] = "/another"
+            self.assertFalse(snap.listener_unit(group)["verified"])
+            self.assertNotIn("timerLinked", snap.listener_unit(group))
 
     def test_systemd_directives_and_timer_categories(self):
         raw = ("# /etc/systemd/system/vpnguard.service\n[Service]\nNoNewPrivileges=yes\n"
                "# /private/private.conf\n[Service]\nNoNewPrivileges = false\nEnvironment=SECRET=private")
         with patch.object(snap, "command", return_value=raw):
-            self.assertEqual(snap.privilege_sources(), {"unit": True, "override": False})
+            self.assertEqual(snap.privilege_sources(), {"unit": True, "override": False, "unitRead": True, "overridesRead": 1})
         self.assertEqual(snap.executable_hints({"ExecStart": "{ path=/usr/local/sbin/private-wg-recovery ; argv[]=private ; }"}),
                          {"local": True, "tokens": ["recovery", "wg"]})

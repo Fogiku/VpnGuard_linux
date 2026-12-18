@@ -1,3 +1,4 @@
+import { clientPathTable } from './core-paths.js';
 import { $ } from './common.js';
 
 export function reportSummary(report) {
@@ -58,12 +59,23 @@ export function reportSummary(report) {
     const name = listener.processHint === 'multiple' ? 'несколько вариантов' :
       (!listener.processHint || listener.processHint === 'other') ? 'процесс не определён' : listener.processHint;
     notes.push('NFQUEUE ' + listener.number + ' · ' + name +
-      (listener.managedService === true ? ' (служба VpnGuard nfqws2)' : '') + '.');
+      (listener.managedService === true ? ' (служба VpnGuard nfqws2)' :
+        listener.managedService === false ? ' (вне службы VpnGuard nfqws2)' : '') + '.');
+    const unit = listener.service;
+    if (unit?.verified) {
+      const hints = [...new Set([...(unit.unitHints || []), ...(unit.executableHints?.tokens || [])])];
+      notes.push('Группа службы подтверждена в systemd' + (unit.vpnguardPrefix ? ' · vpnguard-*' : '') + (unit.source ? ' · ' + unit.source : '') +
+        (hints.length ? ' · ' + hints.join(', ') : '') + '.');
+      if (unit.timerLinked) notes.push('Связь с таймером systemd' +
+        (unit.timerHints?.flat().length ? ' · ' + unit.timerHints.flat().join(', ') : '') + '.');
+    } else if (unit?.kind === 'scope') notes.push('Слушатель в группе scope.');
+    else if (unit) notes.push('Служба слушателя не подтверждена.');
   }
   if (net?.nfqueue?.listeners?.partial) notes.push('Проверена часть слушателей очередей.');
   const copy = report.lastVerifiedConfigCopy;
   if (copy) notes.push('Последняя успешная проверка копии настроек · ' + copy.capturedUtc +
     ', файлов · ' + copy.files + (copy.mode === 'memoryTest' ? '. Только проверка в памяти.' : '. Архив подготовлен для скачивания.'));
+  else notes.push('С запуска агента нет записи об успешной проверке копии.');
   const daemon = info.daemonPrivileges;
   if (daemon?.noNewPrivileges === false) notes.push('В настройках службы выключен NoNewPrivileges. Шаблон VpnGuard включает его.');
   if (typeof daemon?.noNewPrivileges === 'boolean' && typeof info.service?.noNewPrivs === 'boolean' &&
@@ -117,10 +129,12 @@ export function createCoreReport({ modal, closeModal, requestCoreReport }) {
     request?.abort();
     request = null;
   }
-  async function show() {
+  async function show(mode) {
+    const withPaths = mode === true;
     modal(`<div class="sec">Отчёт для Platform Core</div>
       <p class="sub">В отчёте есть версия, контрольные суммы, характеристики CPU, памяти и сети, сведения о службах, очередях и правилах IPv4 и IPv6. Адреса, имена устройств, ключи и пароли не включаются. Проверка маршрута запрашивает решение Linux без отправки пакетов. Проверьте текст перед передачей.</p>
-      <p id="core-status" role="status">Собираем сведения на шлюзе…</p>
+      <p id="core-status" role="status">${withPaths ? 'Сопоставляем трафик клиентов и собираем сведения на шлюзе…' : 'Собираем сведения на шлюзе…'}</p>
+      <div id="core-path-table"></div>
       <textarea id="core-json" aria-label="Отчёт Core в JSON" rows="12" readonly hidden spellcheck="false"></textarea>
       <div class="row"><button type="button" class="p" id="core-copy" disabled>Скопировать отчёт</button>
         <button type="button" id="core-save" disabled>Скачать JSON</button>
@@ -130,16 +144,17 @@ export function createCoreReport({ modal, closeModal, requestCoreReport }) {
     const field = $('core-json'), status = $('core-status'), feedback = $('core-feedback');
     const copy = $('core-copy'), save = $('core-save'), retry = $('core-retry');
     $('core-close').onclick = closeModal;
-    retry.onclick = show;
+    retry.onclick = () => show(withPaths);
     const current = request = new AbortController();
-    const timer = setTimeout(() => current.abort(), 45000);
+    const timer = setTimeout(() => current.abort(), withPaths ? 60000 : 45000);
     try {
-      const report = await requestCoreReport(current.signal);
+      const report = await requestCoreReport(current.signal, withPaths);
       if (!field.isConnected) return;
       if (report?.schema !== 'vpnguard.core-report.v1' || (!report.simulation && !report.inventory)) {
         throw new Error('Шлюз вернул неизвестный формат отчёта.');
       }
       status.textContent = reportSummary(report);
+      $('core-path-table').innerHTML = clientPathTable(report.clientPaths);
       field.value = JSON.stringify(report, null, 2);
       field.hidden = false;
       copy.disabled = save.disabled = false;

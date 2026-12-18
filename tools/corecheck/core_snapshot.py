@@ -223,12 +223,16 @@ def privilege_sources():
     # systemd and /proc; a unit file can also contain unrelated secrets.
     source = None
     section = ""
-    values = {"unit": None, "override": None}
+    values = {"unit": None, "override": None, "unitRead": False, "overridesRead": 0}
     for line in command("systemctl", "cat", "vpnguard.service", "--no-pager").splitlines():
         if line.startswith("# /"):
             source = ("unit" if line.endswith("/vpnguard.service") else
                       "override" if line.endswith(".conf") else None)
             section = ""
+            if source == "unit":
+                values["unitRead"] = True
+            elif source == "override":
+                values["overridesRead"] += 1
         if line.strip().startswith("["):
             section = line.strip()
         key, sep, val = line.partition("=")
@@ -334,6 +338,42 @@ def netlink_sockets(ports):
     return sockets
 
 
+def listener_group(text):
+    # Prefer the unified hierarchy. Never pass arbitrary cgroup paths to systemctl.
+    legacy = None
+    for line in (text or "").splitlines():
+        if line.startswith("0::"):
+            return line[3:]
+        if re.match(r"^\d+:name=systemd:", line):
+            legacy = line.split(":", 2)[-1]
+    return legacy
+
+
+def listener_unit(group):
+    if not group or not group.startswith("/"):
+        return None
+    if group.endswith(".scope"):
+        return {"kind": "scope"}
+    unit = group.rsplit("/", 1)[-1]
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@:-]{0,215}\.service", unit):
+        return {"kind": "unknown"}
+    result = {"kind": "service", "unitHints": role_tokens(unit), "verified": False}
+    props = probe(lambda: properties(unit, ["ControlGroup", "FragmentPath", "TriggeredBy",
+                                            "LoadState", "ExecStart", "Transient"]))
+    if not props or props.get("ControlGroup") != group or props.get("LoadState") != "loaded":
+        return result
+    fragment = props.get("FragmentPath", "")
+    triggers = props.get("TriggeredBy")
+    timers = [t for t in (triggers or "").split() if t.endswith(".timer")]
+    result.update(verified=True, vpnguardPrefix=unit.startswith("vpnguard-"),
+                  source=next((x for x in ("etc", "run", "usr", "lib") if fragment.startswith("/"+x+"/")), None),
+                  transient={"yes": True, "no": False}.get(props.get("Transient")),
+                  executableHints=executable_hints(props),
+                  timerLinked=bool(timers) if triggers is not None else None,
+                  timerHints=[role_tokens(t) for t in timers[:4]])
+    return result
+
+
 def listener_hints(after):
     # Do not export PIDs, inodes, paths, command lines or arbitrary unit names.
     numbers = sorted(n for n, reading in after.items() if reading[0])
@@ -363,15 +403,23 @@ def listener_hints(after):
                 if port is None:
                     continue
                 exe = probe(lambda: Path(os.readlink(process / "exe")).name)
-                cgroup = value(process / "cgroup")
-                service = None
-                if cgroup is not None:
-                    service = any(row.endswith("/vpnguard-nfqws2.service") for row in cgroup.splitlines())
-                found[port].add((exe if exe in known else "other", service))
+                group = listener_group(value(process / "cgroup"))
+                if sockets.get(probe(lambda: os.readlink(fd))) == port:
+                    found[port].add((exe if exe in known else "other", group))
+                else:
+                    partial = True
         except FileNotFoundError:
             continue
         except OSError:
             partial = True
+    # Limit systemd lookups to the two queues under investigation.
+    units = {}
+    for n in selected:
+        hints = found[after[n][0]]
+        if n in (200, 208) and len(hints) == 1:
+            _, group = next(iter(hints))
+            if group and group not in units:
+                units[group] = listener_unit(group)
     # Suppress identities if either mapping changed during the scan.
     if sockets != netlink_sockets(ports):
         return None
@@ -385,7 +433,11 @@ def listener_hints(after):
         hints = found[port]
         row = {"number": n, "processHint": None, "managedService": None}
         if len(hints) == 1:
-            row["processHint"], row["managedService"] = next(iter(hints))
+            row["processHint"], group = next(iter(hints))
+            if group:
+                row["managedService"] = group.endswith("/vpnguard-nfqws2.service")
+            if group in units:
+                row["service"] = units[group]
         elif hints:
             row["processHint"] = "multiple"
         rows.append(row)

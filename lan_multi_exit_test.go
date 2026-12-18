@@ -151,6 +151,39 @@ func TestLANWGMultiExitKernel(t *testing.T) {
 			}
 		}
 	}
+	if err := saveJSON(assignmentFile, legacyRouteResources()); err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range []string{lanPID, wgPID} {
+		_, next := kernelPython(t, pid, `import socket,time
+print("ready")
+for i in range(32):
+ for proto,port in [(socket.SOCK_STREAM,444),(socket.SOCK_DGRAM,443),(socket.SOCK_DGRAM,444)]:
+  with socket.socket(socket.AF_INET,proto) as s:
+   s.settimeout(3)
+   s.connect(('198.18.92.2',port))
+   if proto==socket.SOCK_DGRAM: s.send(b'probe')
+   assert s.recv(64)
+ time.sleep(.25)`)
+		if next() != "ready" {
+			t.Fatal("path sender unavailable")
+		}
+	}
+	paths := collectClientPaths(t.Context())
+	seen := map[string]bool{}
+	for _, p := range paths.Flows {
+		if p.Tx > 0 && p.Rx > 0 && p.Profile == 1 && p.PinMatch != nil && *p.PinMatch && p.PolicyMatch != nil && *p.PolicyMatch && p.Rule != 0 {
+			seen[p.Ingress+"/"+p.Actual] = true
+		}
+	}
+	t.Logf("Core client paths %s: %v", paths.Status, seen)
+	for _, role := range []string{"lan", "wg"} {
+		for _, exit := range []string{"meduza", "awg", "wan"} {
+			if !seen[role+"/"+exit] {
+				t.Fatalf("missing bidirectional path %s/%s: %+v", role, exit, paths)
+			}
+		}
+	}
 }
 
 func readMultiExitCounts(t *testing.T) map[string]uint64 {

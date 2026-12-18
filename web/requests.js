@@ -8,8 +8,8 @@ export function createRequests({ login, toast, refresh }) {
     return j.result;
   }
   const get = (path, signal) => read(path, signal);
-  const requestCoreReport = signal => read('diag/core-report', signal, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-VG': '1' }, body: '{}'
+  const requestCoreReport = (signal, withPaths = false) => read('diag/core-report', signal, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-VG': '1' }, body: withPaths === true ? JSON.stringify({clientPaths:true}) : '{}'
   });
   async function post(path, body, quiet, signal) {
     try {

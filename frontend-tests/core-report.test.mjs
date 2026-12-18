@@ -88,3 +88,29 @@ test('Core unavailable queue and privilege evidence stays unknown', () => {
     network:{inetEvidence:{tables:[{queues:[{number:null}]}]},nfqueue:{queue200:null}}}});
   assert.doesNotMatch(text, /NFQUEUE|NoNewPrivileges/);
 });
+
+import { clientPathTable } from '../web/core-paths.js';
+
+test('path sampling is explicit and distinguishes missing replies from a policy mismatch', async t => {
+  t.mock.method(globalThis, 'fetch', async (path,options) => {
+    assert.equal(path,'/api/diag/core-report');
+    assert.deepEqual(JSON.parse(options.body),{clientPaths:true});
+    return {status:200,json:async()=>({result:true})};
+  });
+  assert.equal(await createRequests({}).requestCoreReport(undefined,true),true);
+  const html = clientPathTable({status:'sample', durationMs:5000, ingress:['lan'], unavailable:[6],
+    flows:[{client:1,ingress:'lan',family:4,protocol:'tcp',forwardPairs:2,returnPairs:0,
+      observedInterface:'<secret>',policyInterfaceMatches:false}]});
+  assert.match(html,/Ответ не замечен/);
+  assert.match(html,/Выход отличается/);
+  assert.match(html,/IPv6/);
+  assert.doesNotMatch(html,/<secret>/);
+  assert.match(clientPathTable({status:'changed'}),/изменились/);
+});
+
+test('service clues and missing backup evidence appear in the summary', () => {
+  const text = reportSummary({inventory:{network:{nfqueue:{listeners:{queues:[{number:208,
+    processHint:'nfqws2',managedService:false,service:{verified:true,unitHints:['network'],timerLinked:true,
+      timerHints:[['recovery']]}}]}}}}});
+  for (const s of ['вне службы', 'network', 'recovery', 'нет записи об успешной проверке']) assert.ok(text.includes(s));
+});

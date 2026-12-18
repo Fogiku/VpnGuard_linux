@@ -40,7 +40,8 @@ export function createUpdatesPage({ modal, closeModal, coreReport, exitLabel, ui
       `<div class="card"><div class="sec">Platform Core v2.0 · подготовка</div>
       <p>Этап 00 · Сверка шлюза. Этап 01 · Проект архитектуры подготовлен, решение G1 открыто.</p>
       <p class="sub">Сформируйте сводку для проверки текущей установки. Её можно скопировать или скачать. Автоматической отправки нет.</p>
-      <button type="button" id="core-report">Отчёт Core</button></div>` + (ui.data.sim ? '' : copyCard()) + dependenciesHtml() + developmentHtml() +
+      <button type="button" id="core-report">Отчёт Core</button>
+      ${ui.data.sim ? '' : '<button type="button" id="core-paths">Отчёт Core с путями клиентов</button><p class="sub">Во время загрузки с клиента запустите замер. До 5 секунд шлюз сопоставляет заголовки TCP и UDP в обоих направлениях. Правила сети сохраняются без изменений. Адреса и содержимое пакетов в отчёт не входят.</p>'}</div>` + (ui.data.sim ? '' : copyCard()) + dependenciesHtml() + developmentHtml() +
       (ui.data.releases || []).map(r => `<div class="card"><div class="sec">${esc(r.version)} · ${esc(r.date)}</div><ul>${r.changes.map(c => `<li>${esc(c)}</li>`).join('')}</ul></div>`).join('') +
       `<div class="sec">История установки</div><div class="card">${(ui.data.updates || []).length ? `<table><tr><th>Время</th><th>Версия</th><th>Результат</th><th>Описание</th></tr>${ui.data.updates.slice().reverse().map(e => `<tr><td style="white-space:nowrap">${esc(new Date(e.at).toLocaleString('ru-RU'))}</td><td>${esc(e.version)}</td><td>${esc(statuses[e.status] || e.status)}</td><td>${esc(e.description)}</td></tr>`).join('')}</table>` : '<p class="sub">Установки с журналированием ещё не выполнялись.</p>'}</div>`);
     async function request(action) {
@@ -69,6 +70,7 @@ export function createUpdatesPage({ modal, closeModal, coreReport, exitLabel, ui
     };
     if (!ui.data.sim) bindCopy({modal,closeModal,version:ui.data.version});
     $('core-report').onclick = coreReport.show;
+    if ($('core-paths')) $('core-paths').onclick = () => coreReport.show(true);
     $('rcheck').onclick = () => request('check');
     if ($('rinstall')) $('rinstall').onclick = async () => {
       if (await ask('Агент перезапустится. После восстановления страницы подтвердите обновление в течение четырёх минут, иначе шлюз вернёт прежнюю версию.', 'Установить обновление')) request('install');
