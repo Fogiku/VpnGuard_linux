@@ -1716,7 +1716,7 @@ const { pRouteServices, trafficOptions } = createServicesPage({ ui, hero, setHtm
 const { pRoutes, editGlobalEgress } = createRoutesPage({ ui, ruleList, featureVisible, profileOrigin, lanStatusText, exitLabel, xopts, M, setHtml, hero, trafficOptions, decisions, toast, modal, post, get, render, RT, saveRT, ask, closeModal, globalModes });
 const { pAIJournal } = createJournalPage({ get, ui, M, moduleActionsHtml, aiAction, fieldsHtml, selectModuleTables, aiTable, blockHtml, setHtml, bindModule });
 const coreReport = createCoreReport({ modal, closeModal, requestCoreReport });
-const { pUpdates } = createUpdatesPage({ coreReport, exitLabel, ui, setHtml, developmentHtml, get, post, toast, ask });
+const { pUpdates } = createUpdatesPage({ modal, closeModal, coreReport, exitLabel, ui, setHtml, developmentHtml, get, post, toast, ask });
 const { pLogs } = createLogsPage({ ui, busyUI, get, routeEventsHtml, decisions });
 startResources({ get });
 

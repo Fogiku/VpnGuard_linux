@@ -49,7 +49,34 @@ func main() {
 	appProbe := flag.Bool("reserve-application-probe", false, "измерение приложения в испытательной сети")
 	extra := flag.Bool("reserve-diagnostics", false, "расширенная проверка протоколов")
 	screen := flag.Bool("reserve-network-screen", false, "предварительная проверка сети в изолированном окружении")
+	verifyCopy := flag.String("verify-copy", "", "проверить архив без извлечения, пароль из stdin")
+	copyFile := flag.String("restore-copy", "", "извлечь защищённую копию настроек, пароль из stdin")
+	copyDir := flag.String("restore-dir", "", "новый абсолютный путь для извлечения копии")
 	flag.Parse()
+	if *verifyCopy != "" || *copyFile != "" || *copyDir != "" {
+		if *verifyCopy != "" {
+			if *copyFile != "" || *copyDir != "" {
+				fmt.Fprintln(os.Stderr, "укажите только --verify-copy")
+				os.Exit(2)
+			}
+			if err := unpackCopy(*verifyCopy, "", os.Stdin); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			fmt.Println("Целостность архива и версия подтверждены. Файлы не извлекались.")
+			return
+		}
+		if *copyFile == "" || *copyDir == "" {
+			fmt.Fprintln(os.Stderr, "укажите --restore-copy и --restore-dir")
+			os.Exit(2)
+		}
+		if err := unpackCopy(*copyFile, *copyDir, os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("Файлы проверены и извлечены. Службы не запускались.")
+		return
+	}
 	if *screen {
 		var plan screenPlan
 		if runtime.GOOS != "linux" || json.NewDecoder(os.Stdin).Decode(&plan) != nil || json.NewEncoder(os.Stdout).Encode(probeStrategy(plan, *extra)) != nil {

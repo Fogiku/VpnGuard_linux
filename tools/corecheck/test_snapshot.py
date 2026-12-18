@@ -19,7 +19,7 @@ class FieldSnapshot(unittest.TestCase):
                 return '{"nftables":[{"table":{"family":"inet","name":"private"}}]}'
             if "list-units" in cmd:
                 return "vpnguard-update-private.timer loaded active waiting private"
-            if "show" in cmd:
+            if "show" in cmd or "cat" in cmd:
                 return "0"
             self.fail(cmd)
 
@@ -275,3 +275,40 @@ class FieldSnapshot(unittest.TestCase):
         self.assertTrue(out["reloadNeeded"])
         self.assertEqual(out["unitSource"], "etc")
         self.assertNotIn("private", json.dumps(out))
+
+    def test_queue_interval_excludes_listener_attribution(self):
+        readings = {208: (77, 0, 0, 0, 12)}
+        with patch.object(snap, "command", side_effect=FileNotFoundError), \
+                patch.object(snap, "queue_readings", return_value=readings), \
+                patch.object(snap.time, "monotonic", return_value=0) as clock, \
+                patch.object(snap, "cpu_sample", side_effect=lambda: setattr(clock, "return_value", 1)), \
+                patch.object(snap, "listener_hints", side_effect=lambda _: setattr(clock, "return_value", 1.5)):
+            report = snap.snapshot(Path("/does-not-exist"), sample=True)
+        self.assertEqual(report["network"]["nfqueue"]["durationMs"], 1000)
+
+    def test_listener_identity_uses_netfilter_inode_and_ignores_pid(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(snap, "PROC", Path(d)):
+            root = Path(d)
+            (root / "net").mkdir()
+            (root / "net/netlink").write_text("sk Eth Pid Groups Rmem Wmem Dump Locks Drops Inode\n"
+                                             "0 0 77112 0 0 0 0 0 0 123\n0 12 77112 0 0 0 0 0 0 456\n")
+            for pid, inode, exe in [("77112", 123, "meduzavpnd"), ("99135", 456, "nfqws2")]:
+                proc = root / pid
+                (proc / "fd").mkdir(parents=True)
+                (proc / "fd/8").symlink_to(f"socket:[{inode}]")
+                (proc / "exe").symlink_to("/private/" + exe)
+                (proc / "cgroup").write_text("0::/private/vpnguard-nfqws2.service\n")
+            readings = {208: (77112, 0, 0, 0, 1)}
+            with patch.object(snap, "queue_readings", return_value=readings):
+                result = snap.listener_hints(readings)
+            self.assertEqual(result["queues"], [{"number": 208, "processHint": "nfqws2", "managedService": True}])
+            with patch.object(snap, "queue_readings", return_value={}):
+                self.assertEqual(snap.listener_hints(readings), {"partial": True, "queues": []})
+
+    def test_systemd_directives_and_timer_categories(self):
+        raw = ("# /etc/systemd/system/vpnguard.service\n[Service]\nNoNewPrivileges=yes\n"
+               "# /private/private.conf\n[Service]\nNoNewPrivileges = false\nEnvironment=SECRET=private")
+        with patch.object(snap, "command", return_value=raw):
+            self.assertEqual(snap.privilege_sources(), {"unit": True, "override": False})
+        self.assertEqual(snap.executable_hints({"ExecStart": "{ path=/usr/local/sbin/private-wg-recovery ; argv[]=private ; }"}),
+                         {"local": True, "tokens": ["recovery", "wg"]})

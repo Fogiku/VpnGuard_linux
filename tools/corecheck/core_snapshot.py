@@ -204,7 +204,7 @@ def service_summary(unit):
     started = props.get("ExecMainStartTimestampMonotonic", "")
     result = props.get("Result")
     fragment = props.get("FragmentPath", "")
-    return {"actionHint": service_action(props),
+    return {"actionHint": service_action(props), "executableHints": executable_hints(props),
             "unitSource": next((k for k in ("run", "etc", "usr", "lib") if fragment.startswith("/" + k + "/")), None),
             "hasOverrides": bool(props["DropInPaths"]) if "DropInPaths" in props else None,
             "reloadNeeded": {"yes": True, "no": False}.get(props.get("NeedDaemonReload")),
@@ -216,6 +216,42 @@ def service_summary(unit):
             "root": user in ("", "root", "0") if user is not None else None,
             "noNewPrivileges": {"yes": True, "no": False}.get(props.get("NoNewPrivileges")),
             "netAdminBound": "cap_net_admin" in caps.lower().split() if caps is not None else None}
+
+
+def privilege_sources():
+    # Report explicit simple directives only. Effective values come from
+    # systemd and /proc; a unit file can also contain unrelated secrets.
+    source = None
+    section = ""
+    values = {"unit": None, "override": None}
+    for line in command("systemctl", "cat", "vpnguard.service", "--no-pager").splitlines():
+        if line.startswith("# /"):
+            source = ("unit" if line.endswith("/vpnguard.service") else
+                      "override" if line.endswith(".conf") else None)
+            section = ""
+        if line.strip().startswith("["):
+            section = line.strip()
+        key, sep, val = line.partition("=")
+        if source and section == "[Service]" and sep and key.strip() == "NoNewPrivileges":
+            values[source] = {"on": True, "yes": True, "true": True, "1": True,
+                              "off": False, "no": False, "false": False, "0": False}.get(val.strip().lower())
+    return values
+
+
+def role_tokens(name):
+    parts = set(re.split("[^a-z0-9]+", name.lower()))
+    return sorted(parts.intersection({"meduza", "meduzavpn", "wireguard", "wg", "awg", "vpn", "zapret",
+                                      "zapret2", "nfqws", "nfqws2", "nft", "routes", "route", "routing",
+                                      "netplan", "dns", "wan", "lan", "network", "egress", "queue", "update",
+                                      "boot", "health", "watchdog", "firewall", "backup", "recovery"}))
+
+
+def executable_hints(props):
+    match = re.search(r"(?:^|\{\s*)path=([^\s;]+)", props.get("ExecStart", ""))
+    if not match:
+        return None
+    exe = Path(match[1])
+    return {"local": Path("/usr/local") in exe.parents, "tokens": role_tokens(exe.name)}
 
 
 def timer_summary(unit):
@@ -232,7 +268,7 @@ def timer_summary(unit):
             purpose = word
     return {"calendar": bool(props["TimersCalendar"]) if "TimersCalendar" in props else None,
             "monotonic": bool(props["TimersMonotonic"]) if "TimersMonotonic" in props else None,
-            "roleHint": purpose, "transient": {"yes": True, "no": False}.get(props.get("Transient")),
+            "roleHint": purpose, "unitHints": role_tokens(unit), "transient": {"yes": True, "no": False}.get(props.get("Transient")),
             "source": next((k for k in ("run", "etc", "usr", "lib") if path.startswith("/" + k + "/")), None),
             "pairedService": service == unit[:-6] + ".service" if service else None,
             "service": probe(lambda: service_summary(service)) if linked else None}
@@ -281,6 +317,79 @@ def queue_readings():
                 raise ValueError()
             queues[num] = (port, depth, kernel, user, seq)
     return queues
+
+
+def netlink_sockets(ports):
+    # A port ID is not a PID. Only NETLINK_NETFILTER (12) in our namespace.
+    sockets = {}
+    with (PROC / "net/netlink").open() as handle:
+        for index, line in enumerate(handle):
+            if index > 16384:
+                raise ValueError()
+            fields = line.split()
+            if len(fields) >= 10 and fields[1] == "12" and int(fields[2]) in ports:
+                inode = int(fields[9])
+                if inode > 0:
+                    sockets[f"socket:[{inode}]"] = int(fields[2])
+    return sockets
+
+
+def listener_hints(after):
+    # Do not export PIDs, inodes, paths, command lines or arbitrary unit names.
+    numbers = sorted(n for n, reading in after.items() if reading[0])
+    if not numbers:
+        return None
+    selected = sorted(numbers, key=lambda n: (n not in (200, 208), n))[:16]
+    ports = {after[n][0] for n in selected}
+    sockets = netlink_sockets(ports)
+    found = {port: set() for port in ports}
+    end = min(time.monotonic() + 0.6, DEADLINE or float("inf"))
+    partial = len(selected) != len(numbers)
+    scanned = 0
+    known = {"nfqws", "nfqws2", "meduzavpnd", "vpnguard", "suricata", "snort", "python3"}
+    for process in PROC.iterdir():
+        if not process.name.isdecimal():
+            continue
+        if scanned >= 32768 or time.monotonic() >= end:
+            partial = True
+            break
+        try:
+            for fd in (process / "fd").iterdir():
+                scanned += 1
+                if scanned >= 32768 or time.monotonic() >= end:
+                    partial = True
+                    break
+                port = sockets.get(probe(lambda: os.readlink(fd)))
+                if port is None:
+                    continue
+                exe = probe(lambda: Path(os.readlink(process / "exe")).name)
+                cgroup = value(process / "cgroup")
+                service = None
+                if cgroup is not None:
+                    service = any(row.endswith("/vpnguard-nfqws2.service") for row in cgroup.splitlines())
+                found[port].add((exe if exe in known else "other", service))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            partial = True
+    # Suppress identities if either mapping changed during the scan.
+    if sockets != netlink_sockets(ports):
+        return None
+    final = queue_readings()
+    rows = []
+    for n in selected:
+        port = after[n][0]
+        if n not in final or final[n][0] != port:
+            partial = True
+            continue
+        hints = found[port]
+        row = {"number": n, "processHint": None, "managedService": None}
+        if len(hints) == 1:
+            row["processHint"], row["managedService"] = next(iter(hints))
+        elif hints:
+            row["processHint"] = "multiple"
+        rows.append(row)
+    return {"partial": partial, "queues": rows}
 
 
 def queue_status(num, before, after):
@@ -607,9 +716,11 @@ def snapshot(data, sample=False, expected_guard=None):
     start = time.monotonic()
     activity = probe(cpu_sample) if sample else None
     after = probe(queue_readings)
-    network["nfqueue"] = {"queue200": queue_status(200, before, after),
-                          "durationMs": round((time.monotonic() - start) * 1000)
-                          if before is not None and after is not None else None}
+    # Listener attribution can take another 600 ms after the sample ends.
+    elapsed_ms = round((time.monotonic() - start) * 1000)
+    network["nfqueue"] = {"listeners": probe(lambda: listener_hints(after)) if after else None,
+                          "queue200": queue_status(200, before, after),
+                          "durationMs": elapsed_ms if before is not None and after is not None else None}
     if (network["nftTables"] or {}).get("roleHints", {}).get("other"):
         network["inetEvidence"] = probe(lambda: nft_evidence(before, after))
     return {
@@ -625,6 +736,7 @@ def snapshot(data, sample=False, expected_guard=None):
         "runningMatches1_9_173": running == REFERENCE[arch] if running and arch in REFERENCE else None,
         "activeTimers": counts, "timerDetails": details,
         "daemonPrivileges": probe(lambda: service_summary("vpnguard.service")),
+        "privilegeDirectives": probe(privilege_sources),
         "pendingFiles": pending, "recovery": recovery,
         "network": network,
     }

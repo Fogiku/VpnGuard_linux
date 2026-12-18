@@ -22,6 +22,7 @@ var coreSnapshotScript string
 var collectingCoreReport atomic.Bool
 
 type coreReport struct {
+	LastCopy    *copyEvidence              `json:"lastVerifiedConfigCopy,omitempty"`
 	Schema      string                     `json:"schema"`
 	Version     string                     `json:"version"`
 	Simulation  bool                       `json:"simulation"`
@@ -53,6 +54,7 @@ func collectCoreReport(ctx context.Context, _ map[string]json.RawMessage) (any, 
 	}
 	// Only the standalone baseline tool compares to the historic 1.9.173 tag.
 	delete(report.Inventory, "runningMatches1_9_173")
+	report.LastCopy = lastCopyCheck.Load()
 	report.RoutingIPv4, report.RoutingIPv6 = collectCoreRouting(parent)
 	return report, nil
 }

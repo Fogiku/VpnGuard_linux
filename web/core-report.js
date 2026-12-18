@@ -54,6 +54,16 @@ export function reportSummary(report) {
   const queue = net?.nfqueue?.queue200;
   if (queue?.dropsDelta > 0) notes.push('Потери в NFQUEUE 200 за время замера · ' + queue.dropsDelta + '.');
   if (shared && queue?.bound === false) notes.push('Слушатель NFQUEUE 200 не обнаружен.');
+  for (const listener of net?.nfqueue?.listeners?.queues || []) {
+    const name = listener.processHint === 'multiple' ? 'несколько вариантов' :
+      (!listener.processHint || listener.processHint === 'other') ? 'процесс не определён' : listener.processHint;
+    notes.push('NFQUEUE ' + listener.number + ' · ' + name +
+      (listener.managedService === true ? ' (служба VpnGuard nfqws2)' : '') + '.');
+  }
+  if (net?.nfqueue?.listeners?.partial) notes.push('Проверена часть слушателей очередей.');
+  const copy = report.lastVerifiedConfigCopy;
+  if (copy) notes.push('Последняя успешная проверка копии настроек · ' + copy.capturedUtc +
+    ', файлов · ' + copy.files + (copy.mode === 'memoryTest' ? '. Только проверка в памяти.' : '. Архив подготовлен для скачивания.'));
   const daemon = info.daemonPrivileges;
   if (daemon?.noNewPrivileges === false) notes.push('В настройках службы выключен NoNewPrivileges. Шаблон VpnGuard включает его.');
   if (typeof daemon?.noNewPrivileges === 'boolean' && typeof info.service?.noNewPrivs === 'boolean' &&
