@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -43,7 +45,7 @@ func collectCoreReport(ctx context.Context, _ map[string]json.RawMessage) (any, 
 	defer cancel()
 	defer release()
 	output, _, code := command.Run(parent, 40*time.Second, coreSnapshotScript, "/usr/bin/python3",
-		[]string{"-I", "-B", "-", "--sample", "--data=" + DataDir}, true, nil)
+		[]string{"-I", "-B", "-", "--sample", fmt.Sprintf("--guard-sha256=%x", sha256.Sum256(routeGuardSource)), "--data=" + DataDir}, true, nil)
 	if code != 0 || len(output) > 128<<10 || json.Unmarshal([]byte(output), &report.Inventory) != nil ||
 		string(report.Inventory["schema"]) != `"vpnguard.inventory.v1"` {
 		return nil, errors.New("не удалось собрать отчёт Core. Проверьте доступность Python 3 на шлюзе и повторите сбор")

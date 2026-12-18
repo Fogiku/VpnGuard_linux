@@ -58,8 +58,8 @@ def probe(read):
         return None
 
 
-def digest(path):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as handle:
+def digest(path, nofollow=False):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | (os.O_NOFOLLOW if nofollow else 0)), "rb") as handle:
         before = os.fstat(handle.fileno())
         if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= 256 << 20:
             raise ValueError()
@@ -140,9 +140,55 @@ def properties(unit, keys):
     return dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
 
 
+def service_action(props):
+    # systemd may include arguments and credentials. Only return fixed categories.
+    raw = props.get("ExecStart", "")
+    path = re.search(r"(?:^|\{\s*)path=([^\s;]+)", raw)
+    if not path:
+        return None
+    exe = Path(path[1]).name
+    if exe in {"python", "python3"}:
+        match = re.search(r"argv\[\]=\S+\s+(?:-[IBu]+\s+)*(\S+)", raw)
+        if match:
+            name = Path(match[1]).name
+            return {"route-guard.py": "routeGuard", "route_guard.py": "routeGuard",
+                    "guarded_update.py": "updateGuard", "repository_install.py": "installer"}.get(name, "python")
+        return "python"
+    return {"ip": "routing", "nft": "firewall", "systemctl": "serviceControl",
+            "vpnguard": "agent", "meduzavpnd": "meduza", "wg-quick": "wireguard",
+            "bash": "shell", "sh": "shell", "dash": "shell"}.get(exe, "other")
+
+
+def recovery_summary(directory, counts, pending, expected):
+    def helper():
+        path = directory / "route-guard.py"
+        try:
+            meta = path.lstat()
+        except FileNotFoundError:
+            return "absent"
+        if not stat.S_ISREG(meta.st_mode) or meta.st_size > 1 << 20:
+            return "unexpected"
+        return "matches" if digest(path, nofollow=True) == expected else "different"
+
+    checks = {"routeHelper": probe(helper) if expected else None, "pairs": None}
+    if counts is None or pending is None:
+        return checks
+    pairs = {}
+    for key, journal in (("routes", "routes"), ("netplan", "netplan"), ("update", "release")):
+        n = counts[key]
+        if n > 1:
+            pairs[key] = "multipleTimers"
+        elif n:
+            pairs[key] = "bothSeen" if pending[journal] else "timerOnly"
+        else:
+            pairs[key] = "journalOnly" if pending[journal] else "idle"
+    checks["pairs"] = pairs
+    return checks
+
+
 def service_summary(unit):
     props = properties(unit, ["ActiveState", "LoadState", "User", "NoNewPrivileges", "CapabilityBoundingSet",
-                              "Result", "Type", "ExecMainStartTimestampMonotonic"])
+                              "Result", "Type", "ExecMainStartTimestampMonotonic", "ExecStart"])
     if props.get("LoadState") != "loaded":
         return None
     user = props.get("User")
@@ -150,7 +196,7 @@ def service_summary(unit):
     kind = props.get("Type")
     started = props.get("ExecMainStartTimestampMonotonic", "")
     result = props.get("Result")
-    return {"type": kind if kind in ("oneshot", "notify", "simple", "exec", "forking", "dbus") else None,
+    return {"actionHint": service_action(props), "type": kind if kind in ("oneshot", "notify", "simple", "exec", "forking", "dbus") else None,
             "startedSinceBoot": int(started) > 0 if re.fullmatch(r"[0-9]{1,20}", started) else None,
             "systemdResult": result if result in ("success", "exit-code", "signal", "timeout", "oom-kill",
                                                  "start-limit-hit", "resources", "protocol", "core-dump") else None,
@@ -208,6 +254,53 @@ def ip_count(*args):
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError()
     return len(rows)
+
+
+def nft_evidence():
+    # Terse mode omits set contents. Discard names, expressions, comments and addresses.
+    objects = json.loads(command("nft", "-j", "-t", "list", "ruleset"))["nftables"]
+    tables = {}
+    for obj in objects:
+        table = obj.get("table")
+        if not table or table["family"] != "inet":
+            continue
+        name = table["name"]
+        if name in {"vpnguard", "vpnguard_ingress", "vpnguard_zapret_probe"} or name.startswith("vpnguard_boot_"):
+            continue
+        if len(tables) >= 16:
+            return {"truncated": True, "tables": []}
+        hint = "unknown"
+        for token, label in (("meduza", "meduza"), ("vpnguard", "vpnguard"), ("wg-quick", "wireguard"),
+                             ("firewalld", "firewalld"), ("docker", "docker"), ("tailscale", "tailscale")):
+            if name.lower().startswith(token):
+                hint = label
+                break
+        tables[name] = {"nameHint": hint, "hooks": [], "rules": 0, "packetMarkWrites": 0,
+                        "connectionMarkWrites": 0, "queueRules": 0}
+    for obj in objects:
+        item = obj.get("chain") or obj.get("rule")
+        if not item or item.get("family") != "inet":
+            continue
+        row = tables.get(item.get("table"))
+        if row is None:
+            continue
+        hook = item.get("hook")
+        if hook in {"prerouting", "input", "forward", "output", "postrouting", "ingress", "egress"}:
+            if hook not in row["hooks"]:
+                row["hooks"].append(hook)
+        if "rule" in obj:
+            row["rules"] += 1
+            for expr in item.get("expr", []):
+                if not isinstance(expr, dict):
+                    continue
+                key = (expr.get("mangle") or {}).get("key")
+                if key == {"meta": {"key": "mark"}}:
+                    row["packetMarkWrites"] += 1
+                elif key == {"ct": {"key": "mark"}}:
+                    row["connectionMarkWrites"] += 1
+                if "queue" in expr:
+                    row["queueRules"] += 1
+    return {"truncated": False, "tables": list(tables.values())}
 
 
 def nft_tables():
@@ -425,7 +518,7 @@ def nic_inventory():
     return sorted(rows, key=lambda item: json.dumps(item, sort_keys=True))
 
 
-def snapshot(data, sample=False):
+def snapshot(data, sample=False, expected_guard=None):
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), "other")
     release = re.match(r"\d+\.\d+(?:\.\d+)?", platform.release())
     installed = probe(lambda: digest(Path("/usr/local/bin/vpnguard")))
@@ -441,6 +534,11 @@ def snapshot(data, sample=False):
     cpu = probe(cpu_info)
     model = (cpu or {}).get("model")
     counts, details = probe(timers) or (None, None)
+    matched = options.get("dataMatches")
+    pending = probe(lambda: journals(data)) if matched else None
+    recovery = recovery_summary(data, counts, pending, expected_guard) if matched else None
+    if (network["nftTables"] or {}).get("roleHints", {}).get("other"):
+        network["inetEvidence"] = probe(nft_evidence)
     return {
         "schema": "vpnguard.inventory.v1",
         "capturedUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -454,7 +552,7 @@ def snapshot(data, sample=False):
         "runningMatches1_9_173": running == REFERENCE[arch] if running and arch in REFERENCE else None,
         "activeTimers": counts, "timerDetails": details,
         "daemonPrivileges": probe(lambda: service_summary("vpnguard.service")),
-        "pendingFiles": probe(lambda: journals(data)) if options.get("dataMatches") else None,
+        "pendingFiles": pending, "recovery": recovery,
         "network": network,
     }
 
@@ -463,6 +561,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("/var/lib/vpnguard"))
     parser.add_argument("--sample", action="store_true", help="Read one second of CPU counters")
+    parser.add_argument("--guard-sha256", help=argparse.SUPPRESS)
     args = parser.parse_args()
     DEADLINE = time.monotonic() + 25
-    print(json.dumps(snapshot(args.data, args.sample)))
+    print(json.dumps(snapshot(args.data, args.sample, args.guard_sha256)))

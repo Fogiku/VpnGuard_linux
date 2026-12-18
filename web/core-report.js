@@ -17,6 +17,18 @@ export function reportSummary(report) {
     const count = routing.overlappingMarks;
     notes.push('Возможные пересечения меток IPv4 · ' + count + '. Проверьте приоритет и условия.');
   }
+  const checks = (routing?.markRules || []).filter(r => r.check);
+  if (checks.length) {
+    const different = checks.filter(r => r.check.control?.sameTable === false);
+    if (different.length) notes.push('Для контрольного адреса Linux выбрал другую таблицу у правил ' +
+      different.map(r => r.priority).join(', ') + '.');
+    if (checks.some(r => !r.check.control)) notes.push('Часть запросов маршрута не дала результата.');
+    if (checks.some(r => r.check.socket?.sameTable === false)) {
+      notes.push('Для параметров подключённого сокета Linux выбрал другую таблицу.');
+    } else if (checks.every(r => !r.check.socket)) {
+      notes.push('Путь подключённых сокетов с этими метками не подтверждён.');
+    }
+  }
   if (routing?.markRulesTruncated) notes.push('Показаны первые 16 правил с метками вне реестра.');
   if (routing?.markRules?.some(rule => rule.negated)) notes.push('Есть правила с инверсией условий.');
   for (const item of routing?.resources || []) {
@@ -27,6 +39,13 @@ export function reportSummary(report) {
     }
   }
   if (info.timerDetails?.some(timer => timer?.roleHint === 'unknown')) notes.push('Назначение одного из таймеров неизвестно.');
+  const recovery = info.recovery;
+  if (['different', 'unexpected'].includes(recovery?.routeHelper)) {
+    notes.push('Файл восстановления маршрутов отличается от встроенной версии.');
+  }
+  if (Object.values(recovery?.pairs || {}).some(state => ['timerOnly','journalOnly','multipleTimers'].includes(state))) {
+    notes.push('Таймеры и журналы не согласованы. Повторите сбор после завершения операции.');
+  }
   if (info.sameBinary === false) notes.push('Запущенный и установленный файлы различаются.');
   if (info.service?.options?.dataMatches === false) notes.push('Каталог данных службы отличается.');
   if (Object.values(info.pendingFiles || {}).some(Boolean)) notes.push('Обнаружены незавершённые операции.');
@@ -56,7 +75,7 @@ export function createCoreReport({ modal, closeModal, requestCoreReport }) {
   }
   async function show() {
     modal(`<div class="sec">Отчёт для Platform Core</div>
-      <p class="sub">В отчёте есть версия, контрольные суммы, характеристики CPU, памяти и сети, сведения о службах и сверка правил IPv4. Адреса, имена устройств, ключи и пароли не включаются. Проверьте текст перед передачей.</p>
+      <p class="sub">В отчёте есть версия, контрольные суммы, характеристики CPU, памяти и сети, сведения о службах и сверка правил IPv4. Адреса, имена устройств, ключи и пароли не включаются. Проверка маршрута запрашивает решение Linux без отправки пакетов. Проверьте текст перед передачей.</p>
       <p id="core-status" role="status">Собираем сведения на шлюзе…</p>
       <textarea id="core-json" aria-label="Отчёт Core в JSON" rows="12" readonly hidden spellcheck="false"></textarea>
       <div class="row"><button type="button" class="p" id="core-copy" disabled>Скопировать отчёт</button>

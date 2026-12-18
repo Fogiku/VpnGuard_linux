@@ -1,0 +1,148 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"vpnguard/internal/command"
+)
+
+// Evidence for local routing only. The kernel's answer doesn't identify the
+// rule that won, or prove that a forwarded packet traversed this interface.
+type coreMarkCheck struct {
+	Control           *coreFIBResult `json:"control"`
+	SocketsSeen       *int           `json:"socketsSeen"`
+	MeduzaProcessSeen bool           `json:"meduzaProcessSeen,omitempty"`
+	Socket            *coreFIBResult `json:"socket"`
+}
+
+type coreFIBResult struct {
+	TableClass   string `json:"tableClass"`
+	SameTable    bool   `json:"sameTable"`
+	DefaultRoute bool   `json:"defaultRoute"`
+}
+
+// Only the process hint and count may leave the collector.
+type coreSockets struct {
+	count  int
+	meduza bool
+	tuple  []string
+}
+
+func markedSockets(output string, mark uint32) coreSockets {
+	var sample coreSockets
+	for line := range strings.SplitSeq(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 7 || (fields[0] != "tcp" && fields[0] != "udp") {
+			continue
+		}
+		uid := uint64(0) // ss omits uid for root
+		matched := false
+		for _, field := range fields[6:] {
+			if value, ok := strings.CutPrefix(field, "fwmark:"); ok {
+				n, err := strconv.ParseUint(value, 0, 32)
+				matched = err == nil && uint32(n) == mark
+			}
+			if value, ok := strings.CutPrefix(field, "uid:"); ok {
+				n, err := strconv.ParseUint(value, 10, 32)
+				if err != nil {
+					matched = false
+					break
+				}
+				uid = n
+			}
+		}
+		if !matched {
+			continue
+		}
+		sample.count++
+		sample.meduza = sample.meduza || strings.Contains(line, `("meduzavpnd",pid=`)
+		if sample.tuple != nil || fields[1] != "ESTAB" {
+			continue
+		}
+		local, err1 := netip.ParseAddrPort(fields[4])
+		peer, err2 := netip.ParseAddrPort(fields[5])
+		if err1 != nil || err2 != nil || !local.Addr().Is4() || !peer.Addr().Is4() ||
+			!local.Addr().IsGlobalUnicast() || !peer.Addr().IsGlobalUnicast() || local.Port() == 0 || peer.Port() == 0 {
+			continue
+		}
+		// Minimal installations may have no /etc/protocols.
+		proto := "6"
+		if fields[0] == "udp" {
+			proto = "17"
+		}
+		sample.tuple = []string{peer.Addr().String(), "from", local.Addr().String(), "uid", strconv.FormatUint(uid, 10),
+			"ipproto", proto, "sport", strconv.Itoa(int(local.Port())), "dport", strconv.Itoa(int(peer.Port()))}
+	}
+	return sample
+}
+
+func (report *coreRouteReport) fibResult(output string, expected uint32) *coreFIBResult {
+	var rows []struct {
+		Table json.RawMessage `json:"table"`
+		Type  json.RawMessage `json:"type"`
+		Dst   string          `json:"dst"`
+	}
+	if json.Unmarshal([]byte(output), &rows) != nil || len(rows) != 1 || rows[0].Dst == "" || expected == 0 {
+		return nil
+	}
+	kind := strings.Trim(string(rows[0].Type), `"`)
+	if kind != "1" && kind != "unicast" {
+		return nil
+	}
+	id := coreTableID(strings.Trim(string(rows[0].Table), `"`))
+	if id == 0 {
+		return nil
+	}
+	return &coreFIBResult{TableClass: report.tableClass(id), SameTable: id == expected, DefaultRoute: rows[0].Dst == "default" || rows[0].Dst == "0.0.0.0/0"}
+}
+
+func (report *coreRouteReport) checkMarkPaths(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	collect := func(name string, args ...string) (string, bool) {
+		data, _, code := command.Run(ctx, time.Second, "", name, args, true, nil)
+		if code != 0 || len(data) > 4<<20 {
+			return "", false
+		}
+		return data, true
+	}
+	var sockets string
+	var readable bool
+	count := 0
+	for i := range report.MarkRules {
+		r := &report.MarkRules[i]
+		if len(r.PatternOwners) == 0 || !r.SimpleLookup || r.Negated || r.Mask != 0xffffffff || r.tableID == 0 || r.Mark == 0 {
+			continue
+		}
+		if count == 6 || ctx.Err() != nil {
+			break
+		}
+		if count == 0 {
+			sockets, readable = collect("ss", "-H", "-4", "-n", "-t", "-u", "-a", "-e", "-p", "-O")
+		}
+		count++
+		lookup := func(tuple []string) *coreFIBResult {
+			args := append([]string{"-j", "-4", "-N", "-details", "route", "get", "fibmatch"}, tuple...)
+			args = append(args, "mark", strconv.FormatUint(uint64(r.Mark), 10))
+			data, ok := collect("ip", args...)
+			if !ok {
+				return nil
+			}
+			return report.fibResult(data, r.tableID)
+		}
+		r.Check = &coreMarkCheck{Control: lookup([]string{"198.51.100.23"})}
+		if readable {
+			sample := markedSockets(sockets, r.Mark)
+			r.Check.SocketsSeen = &sample.count
+			r.Check.MeduzaProcessSeen = sample.meduza
+			if sample.tuple != nil {
+				r.Check.Socket = lookup(sample.tuple)
+			}
+		}
+	}
+}

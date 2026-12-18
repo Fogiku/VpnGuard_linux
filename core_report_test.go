@@ -127,3 +127,49 @@ func TestCoreReportDistinguishesMarkPatterns(t *testing.T) {
 		t.Fatal("unbounded or unsafe rule export")
 	}
 }
+
+func TestCoreFIBPrivacyAndExactTable(t *testing.T) {
+	rules := "28814: from all fwmark 0x4d555052 lookup 52807\n28816: from all lookup main suppress_prefixlength 0\n"
+	report := summarizeCoreRoutes(legacyRouteResources(), true, &rules, nil)
+	if len(report.OtherRules) != 1 || *report.OtherRules[0].SuppressPrefixLength != 0 || report.OtherRules[0].TableClass != "main" {
+		t.Fatal("missing unmarked fallback")
+	}
+	id := report.MarkRules[0].tableID
+	for _, v := range []struct {
+		raw, class string
+		same       bool
+	}{
+		{`[{"table":"254","type":"1","dst":"default","dev":"private"}]`, "main", false},
+		{`[{"table":52807,"type":"unicast","dst":"default"}]`, "other", true},
+		{`[{"table":52808,"type":"1","dst":"default"}]`, "other", false},
+	} {
+		f := report.fibResult(v.raw, id)
+		if f == nil || f.TableClass != v.class || f.SameTable != v.same || !f.DefaultRoute {
+			t.Fatal(v.raw)
+		}
+	}
+	for _, bad := range []string{"", "[]", "[{}]", `[{"type":"1","dst":"default"}]`, `[{"type":"blackhole","table":254,"dst":"default"}]`} {
+		if report.fibResult(bad, id) != nil {
+			t.Fatal("ambiguous response was accepted")
+		}
+	}
+	b, _ := json.Marshal(report)
+	if strings.Contains(string(b), "52807") {
+		t.Fatal("private table ID was exported")
+	}
+}
+
+func TestCoreSocketSample(t *testing.T) {
+	const sample = "udp ESTAB 0 0 192.0.2.1:4333 203.0.113.43:443 users:((\"meduzavpnd\",pid=123,fd=7)) uid:999 fwmark:0x4d555052\n" +
+		"tcp LISTEN 0 1 0.0.0.0:80 0.0.0.0:* fwmark:0x4d555052\n" +
+		"tcp ESTAB 0 0 192.0.2.1:801 192.0.2.2:53 fwmark:0x4d555350\n"
+	s := markedSockets(sample, 0x4d555052)
+	if s.count != 2 || !s.meduza || strings.Join(s.tuple, " ") != "203.0.113.43 from 192.0.2.1 uid 999 ipproto 17 sport 4333 dport 443" {
+		t.Fatal("wrong mark or socket tuple")
+	}
+	for _, bad := range []string{"127.0.0.1:3", "::1", "invalid", "0.0.0.0:88", "192.0.2.3%test:9"} {
+		if markedSockets(strings.Replace(sample, "203.0.113.43:443", bad, 1), 0x4d555052).tuple != nil {
+			t.Fatal("unsafe or interface-bound tuple")
+		}
+	}
+}

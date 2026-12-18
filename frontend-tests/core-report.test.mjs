@@ -52,3 +52,15 @@ test('Core notes separate disabled reservations from remaining kernel records', 
   report.routingIPv4.resources[0].dedicatedRoutes = 1;
   assert.match(reportSummary(report), /отключённого модуля AmneziaWG/);
 });
+
+test('Core separates control lookups from observed socket parameters', () => {
+  const check = {control:{sameTable:false}, socketsSeen:0, socket:null};
+  const r = {inventory:{recovery:{routeHelper:'different',pairs:{routes:'timerOnly'}}},
+    routingIPv4:{markRules:[{priority:28814,check}]}};
+  const text = reportSummary(r);
+  for (const phrase of ['28814','не подтверждён','повторите сбор','отличается']) {
+    assert.ok(text.toLowerCase().includes(phrase));
+  }
+  check.socket = {sameTable:false};
+  assert.match(reportSummary(r), /параметров подключённого сокета/);
+});

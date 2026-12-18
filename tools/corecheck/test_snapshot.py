@@ -184,3 +184,38 @@ class FieldSnapshot(unittest.TestCase):
         self.assertTrue(timer["service"]["startedSinceBoot"])
         self.assertEqual(timer["service"]["systemdResult"], "exit-code")
         self.assertNotIn("private", json.dumps([nft, timer]))
+
+    def test_guard_status_and_timer_pairs(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            script = folder / "route-guard.py"
+            counts = dict(routes=0, netplan=1, update=1)
+            pending = dict(routes=True, netplan=False, release=True)
+            out = snap.recovery_summary(folder, counts, pending, "a" * 64)
+            self.assertEqual(out["pairs"], dict(routes="journalOnly", netplan="timerOnly", update="bothSeen"))
+            self.assertEqual(out["routeHelper"], "absent")
+            script.write_text("test-only")
+            self.assertEqual(snap.recovery_summary(folder, None, None, snap.digest(script))["routeHelper"], "matches")
+            self.assertEqual(snap.recovery_summary(folder, None, None, "a" * 64)["routeHelper"], "different")
+            script.unlink()
+            script.symlink_to(folder / "private")
+            self.assertEqual(snap.recovery_summary(folder, None, None, "a" * 64)["routeHelper"], "unexpected")
+
+    def test_service_action_excludes_command_lines(self):
+        props = {"ExecStart": "{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -I /private/route-guard.py private ; }"}
+        self.assertEqual(snap.service_action(props), "routeGuard")
+        self.assertEqual(snap.service_action({"ExecStart": "{ path=/private/private ; }"}), "other")
+        self.assertIsNone(snap.service_action({}))
+
+    def test_terse_inet_table_evidence(self):
+        items = [{"table": {"family":"inet", "name":"private"}},
+                 {"chain": {"family":"inet", "table":"private", "hook":"output", "name":"sensitive"}},
+                 {"rule": {"family":"inet", "table":"private", "expr":[
+                     {"mangle":{"key":{"meta":{"key":"mark"}},"value":123456789}},
+                     {"mangle":{"key":{"ct":{"key":"mark"}},"value":123456789}}]}}]
+        with patch.object(snap, "command", return_value=json.dumps({"nftables": items})):
+            report = snap.nft_evidence()
+        row, = report["tables"]
+        self.assertEqual((row["hooks"],row["packetMarkWrites"],row["connectionMarkWrites"]), (["output"],1,1))
+        for forbidden in ("private", "sensitive", "123456789"):
+            self.assertNotIn(forbidden, json.dumps(report))
