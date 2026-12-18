@@ -64,3 +64,27 @@ test('Core separates control lookups from observed socket parameters', () => {
   check.socket = {sameTable:false};
   assert.match(reportSummary(r), /параметров подключённого сокета/);
 });
+
+test('N100 mixed evidence keeps missing socket data separate for each priority', () => {
+  const report = {inventory: {daemonPrivileges: {noNewPrivileges:false}, service:{noNewPrivs:true},
+    timerDetails:[{roleHint:'recovery',service:{actionHint:'other'}}],
+    network:{inetEvidence:{tables:[{queues:[{number:200},{number:200}]}]},
+      nfqueue:{queue200:{bound:true,dropsDelta:3}}}},
+    routingIPv4:{markRules:[
+      {priority:28814,earlierLookups:[1201],check:{control:{sameTable:false},socketsSeen:0,socket:null}},
+      {priority:28815,check:{control:{sameTable:true},socketsSeen:25,socket:{sameTable:true},
+        sample:{eligible:20,attempted:6,sameTable:4,differentTable:1}}}
+    ]}};
+  const text = reportSummary(report);
+  for (const note of ['1201','28814. Сокетов','28815. Маршрут определён для 5 из 20',
+    'правила · 1','NFQUEUE 200 · 2','замера · 3','NoNewPrivileges','процесса различаются','таймера восстановления']) {
+    assert.ok(text.includes(note), note);
+  }
+  assert.doesNotMatch(text, /28815. Сокетов/);
+});
+
+test('Core unavailable queue and privilege evidence stays unknown', () => {
+  const text = reportSummary({inventory:{daemonPrivileges:{noNewPrivileges:null},
+    network:{inetEvidence:{tables:[{queues:[{number:null}]}]},nfqueue:{queue200:null}}}});
+  assert.doesNotMatch(text, /NFQUEUE|NoNewPrivileges/);
+});

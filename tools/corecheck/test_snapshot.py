@@ -219,3 +219,59 @@ class FieldSnapshot(unittest.TestCase):
         self.assertEqual((row["hooks"],row["packetMarkWrites"],row["connectionMarkWrites"]), (["output"],1,1))
         for forbidden in ("private", "sensitive", "123456789"):
             self.assertNotIn(forbidden, json.dumps(report))
+
+    def test_queue_evidence_scoped_and_redacted(self):
+        first = {200: (76543, 0, 0, 1, 25)}
+        second = {200: (76543, 1, 2, 1, 47)}
+        items = [{"table": {"family": "inet", "name": "private"}},
+                 {"chain": {"family": "inet", "table": "private", "name": "hidden",
+                            "hook": "postrouting", "prio": -151}},
+                 {"chain": {"family": "inet", "table": "vpnguard", "name": "hidden",
+                            "hook": "input", "prio": 25}}]
+        for num in [200, 201, {"range": [100, 105]}, "hidden", True] + [200] * 4:
+            items.append({"rule": {"family": "inet", "table": "private", "chain": "hidden",
+                                   "expr": [{"queue": {"num": num}}]}})
+        with patch.object(snap, "command", return_value=json.dumps({"nftables": items})):
+            report = snap.nft_evidence(first, second)
+        row, = report["tables"]
+        self.assertTrue(row["queuesTruncated"])
+        self.assertEqual((row["queueRules"], len(row["queues"])), (9, 8))
+        queues = row["queues"]
+        self.assertEqual(queues[0], {"number": 200, "hook": "postrouting", "priority": -151,
+                                     "listener": {"bound": True, "depth": 1, "dropsDelta": 2, "sequenceDelta": 22}})
+        self.assertEqual(queues[1]["listener"], {"bound": False})
+        for q in queues[2:5]:
+            self.assertIsNone(q["number"])
+            self.assertIsNone(q["listener"])
+        for secret in ("private", "hidden", "76543"):
+            self.assertNotIn(secret, json.dumps(report))
+
+    def test_queue_proc_and_process_settings(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(snap, "PROC", Path(d)):
+            proc = Path(d)
+            f = proc / "net/netfilter/nfnetlink_queue"
+            f.parent.mkdir(parents=True)
+            self.assertIsNone(snap.probe(snap.queue_readings))
+            f.write_text("200 76543 0 2 65535 1 4 25 1\n")
+            first = snap.queue_readings()
+            self.assertEqual(first, {200: (76543, 0, 1, 4, 25)})
+            for old in [None, {}, {200: (7, 0, 0, 0, 1)}, {200: (76543, 0, 1, 4, 50)}]:
+                status = snap.queue_status(200, old, first)
+                self.assertIsNone(status["dropsDelta"])
+                self.assertIsNone(status["sequenceDelta"])
+            self.assertIsNone(snap.queue_status(200, first, None))
+            f.write_text("200 invalid\n")
+            self.assertIsNone(snap.probe(snap.queue_readings))
+            for val, expected in [("1", True), ("0", False), ("", None), ("10", None)]:
+                (proc / "status").write_text("Name:\tprivate\nNoNewPrivs:\t" + val + "\n")
+                self.assertIs(snap.process_nnp(proc), expected)
+
+    def test_systemd_override_paths_stay_local(self):
+        props = {"LoadState": "loaded", "FragmentPath": "/etc/private",
+                 "DropInPaths": "/etc/private.conf", "NeedDaemonReload": "yes"}
+        with patch.object(snap, "properties", return_value=props):
+            out = snap.service_summary("vpnguard.service")
+        self.assertTrue(out["hasOverrides"])
+        self.assertTrue(out["reloadNeeded"])
+        self.assertEqual(out["unitSource"], "etc")
+        self.assertNotIn("private", json.dumps(out))

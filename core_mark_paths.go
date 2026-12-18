@@ -14,10 +14,20 @@ import (
 // Evidence for local routing only. The kernel's answer doesn't identify the
 // rule that won, or prove that a forwarded packet traversed this interface.
 type coreMarkCheck struct {
-	Control           *coreFIBResult `json:"control"`
-	SocketsSeen       *int           `json:"socketsSeen"`
-	MeduzaProcessSeen bool           `json:"meduzaProcessSeen,omitempty"`
-	Socket            *coreFIBResult `json:"socket"`
+	Control           *coreFIBResult  `json:"control"`
+	SocketsSeen       *int            `json:"socketsSeen"`
+	MeduzaProcessSeen bool            `json:"meduzaProcessSeen,omitempty"`
+	Socket            *coreFIBResult  `json:"socket"`
+	Sample            *socketEvidence `json:"sample,omitempty"`
+}
+
+type socketEvidence struct {
+	Eligible             int `json:"eligible"`
+	Attempted            int `json:"attempted"`
+	SameTable            int `json:"sameTable"`
+	DifferentTable       int `json:"differentTable"`
+	MeduzaSamples        int `json:"meduzaSamples"`
+	MeduzaDifferentTable int `json:"meduzaDifferentTable"`
 }
 
 type coreFIBResult struct {
@@ -26,11 +36,16 @@ type coreFIBResult struct {
 	DefaultRoute bool   `json:"defaultRoute"`
 }
 
-// Only the process hint and count may leave the collector.
-type coreSockets struct {
-	count  int
+// Never serialize the raw socket parameters.
+type coreSocketTuple struct {
+	args   []string
 	meduza bool
-	tuple  []string
+}
+type coreSockets struct {
+	count    int
+	meduza   bool
+	eligible int
+	tuples   []coreSocketTuple
 }
 
 func markedSockets(output string, mark uint32) coreSockets {
@@ -60,8 +75,9 @@ func markedSockets(output string, mark uint32) coreSockets {
 			continue
 		}
 		sample.count++
-		sample.meduza = sample.meduza || strings.Contains(line, `("meduzavpnd",pid=`)
-		if sample.tuple != nil || fields[1] != "ESTAB" {
+		meduza := strings.Contains(line, `("meduzavpnd",pid=`)
+		sample.meduza = sample.meduza || meduza
+		if fields[1] != "ESTAB" {
 			continue
 		}
 		local, err1 := netip.ParseAddrPort(fields[4])
@@ -70,13 +86,18 @@ func markedSockets(output string, mark uint32) coreSockets {
 			!local.Addr().IsGlobalUnicast() || !peer.Addr().IsGlobalUnicast() || local.Port() == 0 || peer.Port() == 0 {
 			continue
 		}
+		sample.eligible++
+		if len(sample.tuples) >= 6 {
+			continue
+		}
 		// Minimal installations may have no /etc/protocols.
 		proto := "6"
 		if fields[0] == "udp" {
 			proto = "17"
 		}
-		sample.tuple = []string{peer.Addr().String(), "from", local.Addr().String(), "uid", strconv.FormatUint(uid, 10),
+		args := []string{peer.Addr().String(), "from", local.Addr().String(), "uid", strconv.FormatUint(uid, 10),
 			"ipproto", proto, "sport", strconv.Itoa(int(local.Port())), "dport", strconv.Itoa(int(peer.Port()))}
+		sample.tuples = append(sample.tuples, coreSocketTuple{args, meduza})
 	}
 	return sample
 }
@@ -98,7 +119,38 @@ func (report *coreRouteReport) fibResult(output string, expected uint32) *coreFI
 	if id == 0 {
 		return nil
 	}
-	return &coreFIBResult{TableClass: report.tableClass(id), SameTable: id == expected, DefaultRoute: rows[0].Dst == "default" || rows[0].Dst == "0.0.0.0/0"}
+	return &coreFIBResult{TableClass: coreTableClass(id, report.Resources), SameTable: id == expected, DefaultRoute: rows[0].Dst == "default" || rows[0].Dst == "0.0.0.0/0"}
+}
+
+func (c *coreMarkCheck) checkSockets(ctx context.Context, sample coreSockets, lookup func([]string) *coreFIBResult) {
+	c.SocketsSeen = &sample.count
+	c.MeduzaProcessSeen = sample.meduza
+	e := &socketEvidence{Eligible: sample.eligible}
+	c.Sample = e
+	for i, tuple := range sample.tuples {
+		if ctx.Err() != nil {
+			break
+		}
+		result := lookup(tuple.args)
+		e.Attempted++
+		if i == 0 {
+			c.Socket = result
+		} // Preserve the v1 first-socket field.
+		if tuple.meduza {
+			e.MeduzaSamples++
+		}
+		if result == nil {
+			continue
+		}
+		if result.SameTable {
+			e.SameTable++
+		} else {
+			e.DifferentTable++
+			if tuple.meduza {
+				e.MeduzaDifferentTable++
+			}
+		}
+	}
 }
 
 func (report *coreRouteReport) checkMarkPaths(ctx context.Context) {
@@ -137,12 +189,7 @@ func (report *coreRouteReport) checkMarkPaths(ctx context.Context) {
 		}
 		r.Check = &coreMarkCheck{Control: lookup([]string{"198.51.100.23"})}
 		if readable {
-			sample := markedSockets(sockets, r.Mark)
-			r.Check.SocketsSeen = &sample.count
-			r.Check.MeduzaProcessSeen = sample.meduza
-			if sample.tuple != nil {
-				r.Check.Socket = lookup(sample.tuple)
-			}
+			r.Check.checkSockets(ctx, markedSockets(sockets, r.Mark), lookup)
 		}
 	}
 }

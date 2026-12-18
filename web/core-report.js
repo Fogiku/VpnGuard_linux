@@ -18,17 +18,47 @@ export function reportSummary(report) {
     notes.push('Возможные пересечения меток IPv4 · ' + count + '. Проверьте приоритет и условия.');
   }
   const checks = (routing?.markRules || []).filter(r => r.check);
-  if (checks.length) {
-    const different = checks.filter(r => r.check.control?.sameTable === false);
-    if (different.length) notes.push('Для контрольного адреса Linux выбрал другую таблицу у правил ' +
-      different.map(r => r.priority).join(', ') + '.');
-    if (checks.some(r => !r.check.control)) notes.push('Часть запросов маршрута не дала результата.');
-    if (checks.some(r => r.check.socket?.sameTable === false)) {
-      notes.push('Для параметров подключённого сокета Linux выбрал другую таблицу.');
-    } else if (checks.every(r => !r.check.socket)) {
-      notes.push('Путь подключённых сокетов с этими метками не подтверждён.');
+  for (const {priority, check, earlierLookups, tableDefaultSeen} of checks) {
+    const prefix = 'Правило ' + (priority ?? 'без номера') + '. ';
+    if (check.control?.sameTable === false) {
+      notes.push(prefix + 'Для контрольного адреса Linux выбрал другую таблицу.');
+      if (tableDefaultSeen === false) notes.push('В таблице этого правила не найден обычный маршрут по умолчанию.');
+      if (earlierLookups?.length) notes.push('Та же метка подходит под более ранние правила с приоритетом ' + earlierLookups.join(', ') + '.');
+    } else if (!check.control) notes.push(prefix + 'Нет результата для контрольного адреса.');
+    const sample = check.sample;
+    const answered = sample ? sample.sameTable + sample.differentTable : Number(!!check.socket);
+    if (!answered) {
+      const why = check.socketsSeen === 0 ? 'Сокетов с этой меткой не найдено.' :
+        check.socketsSeen == null ? 'Список сокетов недоступен.' : 'Нет результата поиска по сокетам.';
+      notes.push(prefix + why + ' Путь подключённых сокетов не подтверждён.');
+    } else if (sample) {
+      notes.push(prefix + 'Маршрут определён для ' + answered + ' из ' + sample.eligible +
+        ' подходящих сокетов. Расхождений с таблицей правила · ' + sample.differentTable + '.');
+    } else if (check.socket.sameTable === false) {
+      notes.push(prefix + 'Для параметров подключённого сокета Linux выбрал другую таблицу.');
     }
   }
+  if (checks.length) notes.push('Локальный поиск маршрута не подтверждает путь пакетов клиентов LAN и WG.');
+  if (report.routingIPv6?.rules) {
+    const rules = report.routingIPv6.rules;
+    notes.push('Правил IPv6 в отчёте · ' + rules.length + ', с меткой · ' + rules.filter(r => r.hasMark).length + '.');
+  }
+  if (report.routingIPv6?.truncated) notes.push('Показаны первые 16 правил IPv6.');
+  const net = info.network;
+  const extraQueues = net?.inetEvidence?.tables?.flatMap(t => t.queues || []) ?? [];
+  const shared = extraQueues.filter(q => q.number === 200).length;
+  if (shared) notes.push('Дополнительные правила с NFQUEUE 200 · ' + shared + '. Повторная обработка пакетов требует проверки.');
+  if (net?.inetEvidence?.truncated || net?.inetEvidence?.tables?.some(t => t.queuesTruncated)) {
+    notes.push('Часть таблиц или очередей не вошла в отчёт.');
+  }
+  const queue = net?.nfqueue?.queue200;
+  if (queue?.dropsDelta > 0) notes.push('Потери в NFQUEUE 200 за время замера · ' + queue.dropsDelta + '.');
+  if (shared && queue?.bound === false) notes.push('Слушатель NFQUEUE 200 не обнаружен.');
+  const daemon = info.daemonPrivileges;
+  if (daemon?.noNewPrivileges === false) notes.push('В настройках службы выключен NoNewPrivileges. Шаблон VpnGuard включает его.');
+  if (typeof daemon?.noNewPrivileges === 'boolean' && typeof info.service?.noNewPrivs === 'boolean' &&
+      info.service.noNewPrivs !== daemon.noNewPrivileges) notes.push('Настройка NoNewPrivileges и состояние процесса различаются.');
+  if (daemon?.reloadNeeded) notes.push('systemd сообщает об изменении файлов службы на диске.');
   if (routing?.markRulesTruncated) notes.push('Показаны первые 16 правил с метками вне реестра.');
   if (routing?.markRules?.some(rule => rule.negated)) notes.push('Есть правила с инверсией условий.');
   for (const item of routing?.resources || []) {
@@ -39,6 +69,10 @@ export function reportSummary(report) {
     }
   }
   if (info.timerDetails?.some(timer => timer?.roleHint === 'unknown')) notes.push('Назначение одного из таймеров неизвестно.');
+  if (info.timerDetails?.some(timer => timer?.roleHint === 'recovery' &&
+      (!timer.service?.actionHint || ['other', 'shell', 'python'].includes(timer.service.actionHint)))) {
+    notes.push('Действие таймера восстановления не установлено.');
+  }
   const recovery = info.recovery;
   if (['different', 'unexpected'].includes(recovery?.routeHelper)) {
     notes.push('Файл восстановления маршрутов отличается от встроенной версии.');
@@ -75,7 +109,7 @@ export function createCoreReport({ modal, closeModal, requestCoreReport }) {
   }
   async function show() {
     modal(`<div class="sec">Отчёт для Platform Core</div>
-      <p class="sub">В отчёте есть версия, контрольные суммы, характеристики CPU, памяти и сети, сведения о службах и сверка правил IPv4. Адреса, имена устройств, ключи и пароли не включаются. Проверка маршрута запрашивает решение Linux без отправки пакетов. Проверьте текст перед передачей.</p>
+      <p class="sub">В отчёте есть версия, контрольные суммы, характеристики CPU, памяти и сети, сведения о службах, очередях и правилах IPv4 и IPv6. Адреса, имена устройств, ключи и пароли не включаются. Проверка маршрута запрашивает решение Linux без отправки пакетов. Проверьте текст перед передачей.</p>
       <p id="core-status" role="status">Собираем сведения на шлюзе…</p>
       <textarea id="core-json" aria-label="Отчёт Core в JSON" rows="12" readonly hidden spellcheck="false"></textarea>
       <div class="row"><button type="button" class="p" id="core-copy" disabled>Скопировать отчёт</button>

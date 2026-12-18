@@ -27,6 +27,7 @@ type coreReport struct {
 	Simulation  bool                       `json:"simulation"`
 	CapturedUTC string                     `json:"capturedUtc"`
 	Inventory   map[string]json.RawMessage `json:"inventory"`
+	RoutingIPv6 *coreIPv6Rules             `json:"routingIPv6"`
 	RoutingIPv4 *coreRouteReport           `json:"routingIPv4"`
 }
 
@@ -52,6 +53,6 @@ func collectCoreReport(ctx context.Context, _ map[string]json.RawMessage) (any, 
 	}
 	// Only the standalone baseline tool compares to the historic 1.9.173 tag.
 	delete(report.Inventory, "runningMatches1_9_173")
-	report.RoutingIPv4 = collectCoreRouting(parent)
+	report.RoutingIPv4, report.RoutingIPv6 = collectCoreRouting(parent)
 	return report, nil
 }

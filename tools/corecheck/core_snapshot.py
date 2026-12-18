@@ -122,17 +122,23 @@ def check_data(process, data):
     return {"simulated": sim, "dataMatches": probe(lambda: data.samefile(base / relative))}
 
 
+def process_nnp(process):
+    line = re.search(r"^NoNewPrivs:[ \t]*([01])$", (process / "status").read_text(), re.M)
+    return line[1] == "1" if line else None
+
+
 def live_binary(data):
     pid = service_pid()
     if pid == 0:
         return {"activePid": False, "sha256": None}
-    path = Path("/proc") / str(pid) / "exe"
+    path = PROC / str(pid) / "exe"
     before = path.stat()
     sha = digest(path)
     options = probe(lambda: check_data(path.parent, data))
+    nnp = probe(lambda: process_nnp(path.parent))
     if pid != service_pid() or not os.path.samestat(before, path.stat()):
         raise ValueError("process changed")
-    return {"activePid": True, "sha256": sha, "options": options}
+    return {"activePid": True, "sha256": sha, "options": options, "noNewPrivs": nnp}
 
 
 def properties(unit, keys):
@@ -188,7 +194,8 @@ def recovery_summary(directory, counts, pending, expected):
 
 def service_summary(unit):
     props = properties(unit, ["ActiveState", "LoadState", "User", "NoNewPrivileges", "CapabilityBoundingSet",
-                              "Result", "Type", "ExecMainStartTimestampMonotonic", "ExecStart"])
+                              "Result", "Type", "ExecMainStartTimestampMonotonic", "ExecStart",
+                              "FragmentPath", "DropInPaths", "NeedDaemonReload"])
     if props.get("LoadState") != "loaded":
         return None
     user = props.get("User")
@@ -196,7 +203,12 @@ def service_summary(unit):
     kind = props.get("Type")
     started = props.get("ExecMainStartTimestampMonotonic", "")
     result = props.get("Result")
-    return {"actionHint": service_action(props), "type": kind if kind in ("oneshot", "notify", "simple", "exec", "forking", "dbus") else None,
+    fragment = props.get("FragmentPath", "")
+    return {"actionHint": service_action(props),
+            "unitSource": next((k for k in ("run", "etc", "usr", "lib") if fragment.startswith("/" + k + "/")), None),
+            "hasOverrides": bool(props["DropInPaths"]) if "DropInPaths" in props else None,
+            "reloadNeeded": {"yes": True, "no": False}.get(props.get("NeedDaemonReload")),
+            "type": kind if kind in ("oneshot", "notify", "simple", "exec", "forking", "dbus") else None,
             "startedSinceBoot": int(started) > 0 if re.fullmatch(r"[0-9]{1,20}", started) else None,
             "systemdResult": result if result in ("success", "exit-code", "signal", "timeout", "oom-kill",
                                                  "start-limit-hit", "resources", "protocol", "core-dump") else None,
@@ -256,11 +268,58 @@ def ip_count(*args):
     return len(rows)
 
 
-def nft_evidence():
+def queue_readings():
+    # The second field is a netlink port ID. Compare locally, never export it.
+    queues = {}
+    with (PROC / "net/netfilter/nfnetlink_queue").open() as handle:
+        for line in handle:
+            fields = line.split()
+            if len(fields) < 8 or len(queues) >= 4096:
+                raise ValueError()
+            num, port, depth, _, _, kernel, user, seq = map(int, fields[:8])
+            if num in queues or not 0 <= num <= 65535 or min(port, depth, kernel, user, seq) < 0:
+                raise ValueError()
+            queues[num] = (port, depth, kernel, user, seq)
+    return queues
+
+
+def queue_status(num, before, after):
+    if after is None or num is None:
+        return None
+    current = after.get(num)
+    if not current or not current[0]:
+        return {"bound": False}
+    port, depth, kernel, user, seq = current
+    result = {"bound": True, "depth": depth, "dropsDelta": None, "sequenceDelta": None}
+    old = (before or {}).get(num)
+    if old and port == old[0] and kernel >= old[2] and user >= old[3] and seq >= old[4]:
+        result.update(dropsDelta=kernel - old[2] + user - old[3], sequenceDelta=seq - old[4])
+    return result
+
+
+HOOKS = {"prerouting", "input", "forward", "output", "postrouting", "ingress", "egress"}
+
+
+def queue_detail(queue, chain, before, after):
+    # Ranges or computed selectors cannot be attributed to a single queue.
+    queue = queue if isinstance(queue, dict) else {}
+    num = queue.get("num")
+    if type(num) is not int or not 0 <= num <= 65535:
+        num = None
+    hook, priority = chain.get("hook"), chain.get("prio")
+    return {"number": num, "hook": hook if hook in HOOKS else None,
+            "priority": priority if type(priority) is int else None,
+            "listener": queue_status(num, before, after)}
+
+
+def nft_evidence(before=None, after=None):
     # Terse mode omits set contents. Discard names, expressions, comments and addresses.
     objects = json.loads(command("nft", "-j", "-t", "list", "ruleset"))["nftables"]
-    tables = {}
+    tables, chains = {}, {}
     for obj in objects:
+        chain = obj.get("chain")
+        if chain and chain.get("family") == "inet":
+            chains[chain["table"], chain["name"]] = chain
         table = obj.get("table")
         if not table or table["family"] != "inet":
             continue
@@ -271,12 +330,13 @@ def nft_evidence():
             return {"truncated": True, "tables": []}
         hint = "unknown"
         for token, label in (("meduza", "meduza"), ("vpnguard", "vpnguard"), ("wg-quick", "wireguard"),
-                             ("firewalld", "firewalld"), ("docker", "docker"), ("tailscale", "tailscale")):
+                             ("firewalld", "firewalld"), ("docker", "docker"), ("tailscale", "tailscale"),
+                             ("zapret", "zapret"), ("nfqws", "nfqws")):
             if name.lower().startswith(token):
                 hint = label
                 break
         tables[name] = {"nameHint": hint, "hooks": [], "rules": 0, "packetMarkWrites": 0,
-                        "connectionMarkWrites": 0, "queueRules": 0}
+                        "connectionMarkWrites": 0, "queueRules": 0, "queues": [], "queuesTruncated": False}
     for obj in objects:
         item = obj.get("chain") or obj.get("rule")
         if not item or item.get("family") != "inet":
@@ -285,7 +345,7 @@ def nft_evidence():
         if row is None:
             continue
         hook = item.get("hook")
-        if hook in {"prerouting", "input", "forward", "output", "postrouting", "ingress", "egress"}:
+        if hook in HOOKS:
             if hook not in row["hooks"]:
                 row["hooks"].append(hook)
         if "rule" in obj:
@@ -300,6 +360,11 @@ def nft_evidence():
                     row["connectionMarkWrites"] += 1
                 if "queue" in expr:
                     row["queueRules"] += 1
+                    if len(row["queues"]) < 8:
+                        chain = chains.get((item["table"], item.get("chain")), {})
+                        row["queues"].append(queue_detail(expr["queue"], chain, before, after))
+                    else:
+                        row["queuesTruncated"] = True
     return {"truncated": False, "tables": list(tables.values())}
 
 
@@ -537,15 +602,23 @@ def snapshot(data, sample=False, expected_guard=None):
     matched = options.get("dataMatches")
     pending = probe(lambda: journals(data)) if matched else None
     recovery = recovery_summary(data, counts, pending, expected_guard) if matched else None
+    # Share the CPU sampling interval. A missing proc file is not an empty queue list.
+    before = probe(queue_readings) if sample else None
+    start = time.monotonic()
+    activity = probe(cpu_sample) if sample else None
+    after = probe(queue_readings)
+    network["nfqueue"] = {"queue200": queue_status(200, before, after),
+                          "durationMs": round((time.monotonic() - start) * 1000)
+                          if before is not None and after is not None else None}
     if (network["nftTables"] or {}).get("roleHints", {}).get("other"):
-        network["inetEvidence"] = probe(nft_evidence)
+        network["inetEvidence"] = probe(lambda: nft_evidence(before, after))
     return {
         "schema": "vpnguard.inventory.v1",
         "capturedUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "arch": arch, "kernel": release[0] if release else None,
         "cpu": cpu, "memory": probe(memory_info), "linux": probe(kernel_features),
         "intelN100": intel_model(model, "N100"), "intelN200": intel_model(model, "N200"),
-        "cpuSample": probe(cpu_sample) if sample else None,
+        "cpuSample": activity,
         "logicalCPUs": os.cpu_count(), "nics": probe(nic_inventory),
         "installedSha256": installed, "service": live,
         "sameBinary": running == installed if running and installed else None,

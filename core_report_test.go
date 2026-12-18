@@ -164,12 +164,73 @@ func TestCoreSocketSample(t *testing.T) {
 		"tcp LISTEN 0 1 0.0.0.0:80 0.0.0.0:* fwmark:0x4d555052\n" +
 		"tcp ESTAB 0 0 192.0.2.1:801 192.0.2.2:53 fwmark:0x4d555350\n"
 	s := markedSockets(sample, 0x4d555052)
-	if s.count != 2 || !s.meduza || strings.Join(s.tuple, " ") != "203.0.113.43 from 192.0.2.1 uid 999 ipproto 17 sport 4333 dport 443" {
+	if s.count != 2 || !s.meduza || len(s.tuples) != 1 || strings.Join(s.tuples[0].args, " ") != "203.0.113.43 from 192.0.2.1 uid 999 ipproto 17 sport 4333 dport 443" {
 		t.Fatal("wrong mark or socket tuple")
 	}
 	for _, bad := range []string{"127.0.0.1:3", "::1", "invalid", "0.0.0.0:88", "192.0.2.3%test:9"} {
-		if markedSockets(strings.Replace(sample, "203.0.113.43:443", bad, 1), 0x4d555052).tuple != nil {
+		if markedSockets(strings.Replace(sample, "203.0.113.43:443", bad, 1), 0x4d555052).tuples != nil {
 			t.Fatal("unsafe or interface-bound tuple")
+		}
+	}
+}
+
+func TestCoreSocketEvidenceBounded(t *testing.T) {
+	plain := "tcp ESTAB 0 0 192.0.2.1:4333 203.0.113.43:443 fwmark:0x4d555350\n"
+	owned := strings.Replace(plain, "fwmark:", `users:(("meduzavpnd",pid=123,fd=7)) fwmark:`, 1)
+	sample := markedSockets(plain+strings.Repeat(owned, 24), 0x4d555350)
+	var check coreMarkCheck
+	calls := 0
+	check.checkSockets(t.Context(), sample, func(args []string) *coreFIBResult {
+		calls++
+		if calls == 3 {
+			return nil
+		}
+		return &coreFIBResult{SameTable: calls != 4}
+	})
+	want := socketEvidence{Eligible: 25, Attempted: 6, SameTable: 4, DifferentTable: 1, MeduzaSamples: 5, MeduzaDifferentTable: 1}
+	if calls != 6 || *check.SocketsSeen != 25 || !check.Socket.SameTable || *check.Sample != want {
+		t.Fatalf("incorrect aggregate %+v", check.Sample)
+	}
+	raw, _ := json.Marshal(check)
+	if strings.Contains(string(raw), "192.0.2") || strings.Contains(string(raw), "pid=") {
+		t.Fatal("local socket details exported")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var stopped coreMarkCheck
+	stopped.checkSockets(ctx, sample, func([]string) *coreFIBResult { t.Fatal("lookup after cancellation"); return nil })
+	if stopped.Sample.Attempted != 0 || stopped.Socket != nil {
+		t.Fatal("cancelled sample reported as checked")
+	}
+}
+
+func TestCoreMarkPriorityAndTableIdentity(t *testing.T) {
+	const earlier = "1201: from all fwmark 0x40000000/0x40000000 lookup 254\n"
+	const late = "28814: from all fwmark 0x4d555052 lookup 52807\n28817: not from all fwmark 52807 lookup 52807\n28818: from all lookup 55000"
+	for _, prefix := range []string{"", earlier} {
+		rules := prefix + late
+		routes := "default dev private\n192.0.2.0/24 dev private table 52807\n"
+		r := summarizeCoreRoutes(legacyRouteResources(), true, &rules, &routes)
+		if r.MarkRules[0].TableDefaultSeen == nil || *r.MarkRules[0].TableDefaultSeen {
+			t.Fatal("main default misattributed to external table")
+		}
+		a, b := r.MarkRules[0], r.MarkRules[1]
+		if a.TableRef == 0 || b.TableRef != a.TableRef || r.OtherRules[0].TableRef == a.TableRef || len(b.EarlierLookups) > 0 {
+			t.Fatal("wrong table identity or inversion")
+		}
+		if (len(a.EarlierLookups) > 0) != (prefix != "") || prefix != "" && a.EarlierLookups[0] != 1201 {
+			t.Fatal("reservation confused with installed rule")
+		}
+	}
+	ip6 := summarizeIPv6Rules(strings.Repeat("28814: not from 2001:db8::/32 fwmark 0x11 iif private lookup 54321 suppress_prefixlength 96\n", 17))
+	r := ip6.Rules[0]
+	if len(ip6.Rules) != 16 || !ip6.Truncated || !r.Negated || !r.HasMark || r.TableClass != "other" || *r.SuppressPrefixLength != 96 {
+		t.Fatal("bad IPv6 evidence")
+	}
+	raw, _ := json.Marshal(ip6)
+	for _, s := range []string{"2001:db8", "private", "54321", "0x11"} {
+		if strings.Contains(string(raw), s) {
+			t.Fatal("IPv6 selector leaked")
 		}
 	}
 }

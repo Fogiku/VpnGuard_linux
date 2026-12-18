@@ -31,23 +31,27 @@ type coreReservation struct {
 	DedicatedRoutes *int `json:"dedicatedRoutes"`
 }
 
-func collectCoreRouting(ctx context.Context) *coreRouteReport {
-	entries, saved, err := loadRouteAssignments()
-	if err != nil || validateRouteResources(entries) != nil {
-		return nil
-	}
-	read := func(args ...string) *string {
+func collectCoreRouting(ctx context.Context) (*coreRouteReport, *coreIPv6Rules) {
+	read := func(family string, args ...string) *string {
 		output, _, code := command.Run(ctx, 3*time.Second, "", "ip",
-			append([]string{"-4", "-N", "-o"}, args...), true, nil)
+			append([]string{family, "-N", "-o"}, args...), true, nil)
 		if code != 0 || len(output) > 4<<20 {
 			return nil
 		}
 		return &output
 	}
-	report := summarizeCoreRoutes(entries, saved, read("rule", "show"), read("route", "show", "table", "all"))
+	var ipv6 *coreIPv6Rules
+	if rules := read("-6", "rule", "show"); rules != nil {
+		ipv6 = summarizeIPv6Rules(*rules)
+	}
+	entries, saved, err := loadRouteAssignments()
+	if err != nil || validateRouteResources(entries) != nil {
+		return nil, ipv6
+	}
+	report := summarizeCoreRoutes(entries, saved, read("-4", "rule", "show"), read("-4", "route", "show", "table", "all"))
 	report.checkMarkPaths(ctx)
 	report.ModuleEnabled = map[string]bool{"awg": familyEnabled("awg"), "meduza": cfgBool("meduza.enabled", true), "zapret": cfgBool("zapret.enabled", true)}
-	return report
+	return report, ipv6
 }
 
 func summarizeCoreRoutes(entries []routeResource, saved bool, rules, routes *string) *coreRouteReport {
@@ -74,11 +78,17 @@ func summarizeCoreRoutes(entries []routeResource, saved bool, rules, routes *str
 		}
 		report.Resources = append(report.Resources, item)
 	}
+	// Only track explicit table numbers. Plain defaults in main do not
+	// demonstrate that an external policy table has a usable route.
+	externalDefaults := make(map[uint32]bool)
 	if routes != nil {
 		for line := range strings.SplitSeq(*routes, "\n") {
 			fields := strings.Fields(line)
 			for i := 0; i+1 < len(fields); i++ {
 				if fields[i] == "table" {
+					if fields[0] == "default" || fields[0] == "0.0.0.0/0" {
+						externalDefaults[coreTableID(fields[i+1])] = true
+					}
 					if count := dedicated[fields[i+1]]; count != nil {
 						*count++
 					}
@@ -94,6 +104,7 @@ func summarizeCoreRoutes(entries []routeResource, saved bool, rules, routes *str
 	report.StandardRules = new(int)
 	report.MarkRules = []coreMarkRule{}
 	report.OtherRules = []coreUnmarkedRule{}
+	refs := tableRefs{}
 	for line := range strings.SplitSeq(*rules, "\n") {
 		f := strings.Fields(line)
 		if len(f) == 0 {
@@ -119,7 +130,9 @@ func summarizeCoreRoutes(entries []routeResource, saved bool, rules, routes *str
 		}
 		if !slices.Contains(f, "fwmark") {
 			if len(report.OtherRules) < 16 {
-				report.OtherRules = append(report.OtherRules, report.ruleDetails(f))
+				rule := ruleDetails(f, 32, report.Resources)
+				refs.set(&rule)
+				report.OtherRules = append(report.OtherRules, rule)
 			} else {
 				report.OtherRulesTruncated = true
 			}
@@ -134,8 +147,16 @@ func summarizeCoreRoutes(entries []routeResource, saved bool, rules, routes *str
 				report.OverlappingMarks = nil
 				break
 			}
-			report.recordMarkRule(f, mark, mask)
+			report.recordMarkRule(f, mark, mask, refs)
 			break
+		}
+	}
+	if routes != nil {
+		for i := range report.MarkRules {
+			rule := &report.MarkRules[i]
+			if rule.TableRef != 0 {
+				rule.TableDefaultSeen = new(externalDefaults[rule.tableID])
+			}
 		}
 	}
 	return report
@@ -145,11 +166,13 @@ func summarizeCoreRoutes(entries []routeResource, saved bool, rules, routes *str
 // to an entire rule, so a pattern alone cannot predict a packet's path.
 type coreMarkRule struct {
 	coreUnmarkedRule
-	Mark          uint32         `json:"mark"`
-	Mask          uint32         `json:"mask"`
-	SimpleLookup  bool           `json:"simpleLookup"`
-	PatternOwners []string       `json:"patternOwners"`
-	Check         *coreMarkCheck `json:"check,omitempty"`
+	Mark             uint32         `json:"mark"`
+	Mask             uint32         `json:"mask"`
+	SimpleLookup     bool           `json:"simpleLookup"`
+	TableDefaultSeen *bool          `json:"tableDefaultSeen,omitempty"`
+	EarlierLookups   []int          `json:"earlierLookups,omitempty"`
+	PatternOwners    []string       `json:"patternOwners"`
+	Check            *coreMarkCheck `json:"check,omitempty"`
 }
 
 type coreUnmarkedRule struct {
@@ -158,10 +181,11 @@ type coreUnmarkedRule struct {
 	Action               string  `json:"action"`
 	TableClass           string  `json:"tableClass,omitempty"`
 	SuppressPrefixLength *uint8  `json:"suppressPrefixLength,omitempty"`
+	TableRef             int     `json:"tableRef,omitempty"`
 	tableID              uint32  // local comparison only
 }
 
-func (report *coreRouteReport) tableClass(table uint32) string {
+func coreTableClass(table uint32, resources []coreReservation) string {
 	switch table {
 	case 255:
 		return "local"
@@ -170,7 +194,7 @@ func (report *coreRouteReport) tableClass(table uint32) string {
 	case 253:
 		return "default"
 	}
-	for _, res := range report.Resources {
+	for _, res := range resources {
 		if res.Table == strconv.FormatUint(uint64(table), 10) {
 			return "reserved"
 		}
@@ -194,7 +218,7 @@ func coreTableID(s string) uint32 {
 	return uint32(n)
 }
 
-func (report *coreRouteReport) ruleDetails(fields []string) coreUnmarkedRule {
+func ruleDetails(fields []string, prefixBits uint64, resources []coreReservation) coreUnmarkedRule {
 	rule := coreUnmarkedRule{Action: "other", Negated: slices.Contains(fields, "not")}
 	if p, err := strconv.ParseUint(strings.TrimSuffix(fields[0], ":"), 10, 32); err == nil {
 		rule.Priority = new(uint32(p))
@@ -205,11 +229,11 @@ func (report *coreRouteReport) ruleDetails(fields []string) coreUnmarkedRule {
 			if i+1 < len(fields) {
 				rule.Action = "lookup"
 				rule.tableID = coreTableID(fields[i+1])
-				rule.TableClass = report.tableClass(rule.tableID)
+				rule.TableClass = coreTableClass(rule.tableID, resources)
 			}
 		case "suppress_prefixlength":
 			if i+1 < len(fields) {
-				if n, err := strconv.ParseUint(fields[i+1], 10, 8); err == nil && n <= 32 {
+				if n, err := strconv.ParseUint(fields[i+1], 10, 8); err == nil && n <= prefixBits {
 					rule.SuppressPrefixLength = new(uint8(n))
 				}
 			}
@@ -220,20 +244,68 @@ func (report *coreRouteReport) ruleDetails(fields []string) coreUnmarkedRule {
 	return rule
 }
 
-func (report *coreRouteReport) recordMarkRule(fields []string, mark, mask uint32) {
-	rule := coreMarkRule{coreUnmarkedRule: report.ruleDetails(fields), Mark: mark, Mask: mask, PatternOwners: []string{}}
+func (report *coreRouteReport) recordMarkRule(fields []string, mark, mask uint32, refs tableRefs) {
+	rule := coreMarkRule{coreUnmarkedRule: ruleDetails(fields, 32, report.Resources), Mark: mark, Mask: mask, PatternOwners: []string{}}
 	rule.SimpleLookup = len(fields) == 7 && fields[1] == "from" && fields[2] == "all" && fields[3] == "fwmark" && fields[5] == "lookup"
 	for _, res := range report.Resources {
 		if (mark^res.Mark)&mask&res.Mask == 0 {
 			rule.PatternOwners = append(rule.PatternOwners, res.Owner)
+			// Only count selectors already seen in the ordered output of ip rule.
+			if rule.SimpleLookup && rule.Priority != nil && rule.Mask == 0xffffffff &&
+				res.MatchingRules != nil && *res.MatchingRules > 0 && uint32(res.Priority) < *rule.Priority {
+				rule.EarlierLookups = append(rule.EarlierLookups, res.Priority)
+			}
 		}
 	}
 	if len(rule.PatternOwners) > 0 && report.OverlappingMarks != nil {
 		*report.OverlappingMarks++
 	}
 	if len(report.MarkRules) < 16 {
+		refs.set(&rule.coreUnmarkedRule)
 		report.MarkRules = append(report.MarkRules, rule)
 	} else {
 		report.MarkRulesTruncated = true
 	}
+}
+
+// Opaque identifiers are local to a single family and snapshot.
+type tableRefs map[uint32]int
+
+func (refs tableRefs) set(rule *coreUnmarkedRule) {
+	if rule.tableID == 0 || rule.TableClass != "other" {
+		return
+	}
+	if refs[rule.tableID] == 0 {
+		refs[rule.tableID] = len(refs) + 1
+	}
+	rule.TableRef = refs[rule.tableID]
+}
+
+// IPv6 has its own policy database. IPv4 resource ownership doesn't apply.
+type coreIPv6Rules struct {
+	Rules     []coreIPv6Rule `json:"rules"`
+	Truncated bool           `json:"truncated"`
+}
+type coreIPv6Rule struct {
+	coreUnmarkedRule
+	HasMark bool `json:"hasMark"`
+}
+
+func summarizeIPv6Rules(rules string) *coreIPv6Rules {
+	report := &coreIPv6Rules{Rules: []coreIPv6Rule{}}
+	refs := tableRefs{}
+	for line := range strings.SplitSeq(rules, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if len(report.Rules) >= 16 {
+			report.Truncated = true
+			break
+		}
+		rule := ruleDetails(fields, 128, nil)
+		refs.set(&rule)
+		report.Rules = append(report.Rules, coreIPv6Rule{rule, slices.Contains(fields, "fwmark")})
+	}
+	return report
 }
