@@ -27,6 +27,7 @@ var edges = map[string][]string{
 	"adapters":                 {"contracts", "sdk"},
 	"internal/core/kernel":     {"contracts"},
 	"internal/core/routing":    {"contracts"},
+	"internal/core/state":      {"contracts"},
 	"internal/core/store":      {"contracts", "internal/core/kernel"},
 	"internal/core/management": {"contracts", "internal/core/kernel"},
 	"internal/netapi":          {"contracts"},
@@ -60,13 +61,13 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		if from == "cmd/vpnguard-core" || from == "internal/core/kernel" {
+		if from == "cmd/vpnguard-core" || from == "internal/core/kernel" || from == "internal/core/state" {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
 				return false
 			}
 		}
-		if from == "contracts" || from == "internal/core/routing" {
+		if from == "contracts" || from == "internal/core/routing" || from == "internal/core/state" {
 			switch target {
 			case "os", "os/exec", "syscall", "net", "net/http", "plugin":
 				return false
@@ -158,6 +159,13 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/routing", "vpnguard/internal/executor/linux", false},
 		{"internal/core/routing", "os/exec", false},
 		{"internal/core/routing", "vpnguard/contractsExtra", false},
+		{"internal/core/state", "vpnguard/contracts", true},
+		{"internal/core/state", "vpnguard/internal/core/kernel", false},
+		{"internal/core/state", "vpnguard/internal/core/store", false},
+		{"internal/core/state", "vpnguard/internal/executor/linux", false},
+		{"internal/core/state", "net/http", false},
+		{"internal/core/state", "os", false},
+		{"internal/core/kernel", "vpnguard/internal/core/state", false},
 		{"internal/core/kernel", "vpnguard", false},
 		{"internal/core/kernel", "vpnguard/adapters/legacy", false},
 		{"internal/core/unknown", "fmt", false},
