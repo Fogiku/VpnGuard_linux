@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -194,6 +195,16 @@ func read(ctx context.Context, tx *sql.Tx, id string) (op.Record, error) {
 // Advance serializes a transition with competing writers. Dispatch is allowed
 // only after Claim returns successfully. An ambiguous commit requires read-back.
 func (s *Store) Advance(ctx context.Context, id string, action op.Action, fact op.Evidence) (op.Record, error) {
+	return s.advance(ctx, id, action, fact, nil)
+}
+
+// ResolvePending consumes a read-back only if the checkpoint still matches
+// the one read before the external observation, including its cancellation flag.
+func (s *Store) ResolvePending(ctx context.Context, expected op.Record, fact op.Evidence) (op.Record, error) {
+	return s.advance(ctx, expected.ID, op.Resolve, fact, &expected)
+}
+
+func (s *Store) advance(ctx context.Context, id string, action op.Action, fact op.Evidence, expected *op.Record) (op.Record, error) {
 	var zero op.Record
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -203,6 +214,9 @@ func (s *Store) Advance(ctx context.Context, id string, action op.Action, fact o
 	r, err := read(ctx, tx, id)
 	if err != nil {
 		return zero, err
+	}
+	if expected != nil && (r.Terminal() || !reflect.DeepEqual(r, *expected)) {
+		return zero, op.ErrConflict
 	}
 	if !r.Terminal() {
 		if err = current(ctx, tx, r); err != nil {

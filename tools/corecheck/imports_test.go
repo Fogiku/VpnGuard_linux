@@ -21,23 +21,25 @@ const module = "vpnguard"
 // Paths below describe roles. A role may depend on its own subpackages.
 // Keep the table in sync with docs/core-v2/DESIGN.md.
 var edges = map[string][]string{
-	"contracts":                {},
-	"sdk":                      {"contracts"},
-	"modules":                  {"contracts", "sdk"},
-	"adapters":                 {"contracts", "sdk"},
-	"internal/core/kernel":     {"contracts"},
-	"internal/core/routing":    {"contracts"},
-	"internal/core/state":      {"contracts"},
-	"internal/core/config":     {"contracts"},
-	"internal/core/operation":  {},
-	"internal/core/reconcile":  {"internal/core/state"},
-	"internal/core/store":      {"contracts", "internal/core/kernel", "internal/core/operation"},
-	"internal/core/management": {"contracts", "internal/core/kernel"},
-	"internal/netapi":          {"contracts"},
-	"internal/executor/broker": {"internal/netapi", "contracts"},
-	"internal/executor/linux":  {"internal/netapi", "contracts"},
-	"cmd/vpnguard-core":        {"contracts", "internal/core/kernel", "internal/core/routing", "internal/core/store", "internal/core/management", "internal/netapi"},
-	"cmd/vpnguard-net":         {"internal/netapi", "internal/executor/broker", "internal/executor/linux"},
+	"internal/core/integration": {"internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"contracts":                 {},
+	"sdk":                       {"contracts"},
+	"modules":                   {"contracts", "sdk"},
+	"adapters":                  {"contracts", "sdk"},
+	"internal/core/kernel":      {"contracts"},
+	"internal/core/routing":     {"contracts"},
+	"internal/core/state":       {"contracts"},
+	"internal/core/config":      {"contracts"},
+	"internal/core/operation":   {},
+	"internal/core/recovery":    {"internal/core/operation", "internal/core/kernel"},
+	"internal/core/reconcile":   {"internal/core/state"},
+	"internal/core/store":       {"contracts", "internal/core/kernel", "internal/core/operation"},
+	"internal/core/management":  {"contracts", "internal/core/kernel"},
+	"internal/netapi":           {"contracts"},
+	"internal/executor/broker":  {"internal/netapi", "contracts"},
+	"internal/executor/linux":   {"internal/netapi", "contracts"},
+	"cmd/vpnguard-core":         {"contracts", "internal/core/kernel", "internal/core/routing", "internal/core/store", "internal/core/management", "internal/netapi"},
+	"cmd/vpnguard-net":          {"internal/netapi", "internal/executor/broker", "internal/executor/linux"},
 }
 
 func role(dir string) string {
@@ -66,7 +68,7 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		pure := from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
+		pure := from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
 		if from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
@@ -110,6 +112,9 @@ func check(tree fs.FS) ([]string, error) {
 			return nil
 		}
 		dir := path.Dir(name)
+		if role(dir) == "internal/core/integration" && !strings.HasSuffix(name, "_test.go") {
+			violations = append(violations, name+": integration is test-only")
+		}
 		if role(dir) == "unassigned" {
 			violations = append(violations, name+": unassigned package")
 			return nil
@@ -167,6 +172,10 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/routing", "vpnguard/contractsExtra", false},
 		{"internal/core/operation", "vpnguard/internal/core/store", false},
 		{"internal/core/operation", "os", false},
+		{"internal/core/recovery", "vpnguard/internal/core/kernel/services", true},
+		{"internal/core/recovery", "vpnguard/internal/core/store", false},
+		{"internal/core/recovery", "vpnguard/internal/executor/linux", false},
+		{"internal/core/recovery", "os", false},
 		{"internal/core/store", "vpnguard/internal/core/operation", true},
 		{"internal/core/store", "github.com/ncruces/go-sqlite3/driver", true},
 		{"internal/core/kernel", "github.com/ncruces/go-sqlite3/driver", false},
@@ -220,5 +229,12 @@ func TestBoundaryFixtures(t *testing.T) {
 		if err != nil || (len(got) == 0) != c.ok {
 			t.Errorf("%s -> %s: %v %v", c.dir, c.dep, got, err)
 		}
+	}
+}
+
+func TestIntegrationOnlyContainsTests(t *testing.T) {
+	problems, err := check(fstest.MapFS{"internal/core/integration/main.go": {Data: []byte("package integration")}})
+	if err != nil || len(problems) != 1 || !strings.Contains(problems[0], "test-only") {
+		t.Fatal(problems, err)
 	}
 }
