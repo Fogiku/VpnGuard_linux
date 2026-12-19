@@ -203,3 +203,50 @@ test('UDP/443 cannot count as the separate STUN path', () => {
   flows[3].returnPairs=0;
   assert.equal(sample().stun.verified,0);
 });
+
+test('G1 separates a control mismatch without evidence from a partially sampled rule', () => {
+  const g = readiness({inventory:{},routingIPv4:{markRules:[
+    {priority:28814,earlierLookups:[1201],check:{control:{sameTable:false},socketsSeen:0,
+      sample:{eligible:0,attempted:0,sameTable:0,differentTable:0}}},
+    {priority:28815,check:{control:{sameTable:true},socketsSeen:25,socket:{sameTable:false},
+      sample:{eligible:20,attempted:6,sameTable:4,differentTable:1}}}
+  ]}});
+  const [empty, partial] = g.ipv4.byRule;
+  assert.equal(empty.status,'none');
+  assert.equal(empty.different,null);
+  assert.equal(empty.controlSameTable,false);
+  assert.equal(partial.status,'partial');
+  assert.equal(partial.answered,5);
+  assert.equal(partial.unanswered,1);
+  assert.equal(partial.notAttempted,14);
+  assert.equal(g.ipv4.socketDifferent,1); // The legacy first result is already part of sample.
+  assert.equal(g.ipv4.withoutSocketResult,1);
+  const text = readinessText(g);
+  assert.match(text,/28814.*Контрольный.*1201/);
+  assert.match(text,/28814.*не замечены/);
+  assert.match(text,/28815.*5 из 20.*расхождений · 1/);
+  assert.equal(g.decision,'open');
+});
+
+test('missing socket checks stay distinct from successful lookups and earlier report formats', () => {
+  const rules = [
+    {priority:3,patternOwners:['example']},
+    {priority:3,check:{socketsSeen:null}},
+    {priority:4,check:{socketsSeen:2,sample:{eligible:0,attempted:0,sameTable:0,differentTable:0}}},
+    {priority:5,check:{socketsSeen:2,sample:{eligible:1,attempted:1,sameTable:0,differentTable:0}}},
+  ];
+  const read = () => readiness({inventory:{},routingIPv4:{markRules:rules}});
+  const unknown = read().ipv4;
+  assert.deepEqual(unknown.byRule.map(r => r.status),['notChecked','unavailable','noEligible','unresolved']);
+  assert.equal(unknown.socketDifferent,null);
+  assert.equal(unknown.withoutSocketResult,3);
+  assert.equal(readiness({inventory:{}}).ipv4.byRule,null);
+  rules.push({priority:6,check:{socket:{sameTable:true},socketsSeen:1}},
+    {priority:7,check:{sample:{eligible:1,attempted:1,sameTable:1,differentTable:0}}});
+  const result = read().ipv4;
+  assert.equal(result.socketDifferent,0);
+  assert.equal(result.byRule[4].status,'unknownCoverage');
+  assert.equal(result.byRule[4].notAttempted,null);
+  assert.equal(result.byRule[5].status,'complete');
+  assert.ok(!JSON.stringify(result).includes('example'));
+});

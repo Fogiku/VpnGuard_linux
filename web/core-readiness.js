@@ -1,3 +1,31 @@
+// Keep each rule separate even when several rules share the same priority.
+// Only copy counts and priorities. Socket details stay outside the summary.
+function ruleEvidence({priority, earlierLookups, check}) {
+  const sample = check?.sample;
+  const legacy = check?.socket?.sameTable;
+  const same = sample?.sameTable ?? Number(legacy === true);
+  const different = sample?.differentTable ?? Number(legacy === false);
+  const answered = same + different;
+  const attempted = sample?.attempted ?? null;
+  const eligible = sample?.eligible ?? null;
+  let status;
+  if (!check) status = 'notChecked';
+  else if (answered) {
+    if (!sample || eligible === null) status = 'unknownCoverage';
+    else status = answered < eligible ? 'partial' : 'complete';
+  } else if (check.socketsSeen == null) status = 'unavailable';
+  else if (check.socketsSeen === 0) status = 'none';
+  else if (eligible === 0) status = 'noEligible';
+  else status = 'unresolved';
+  return {
+    priority: priority ?? null, earlierLookups: earlierLookups ?? [],
+    controlSameTable: check?.control?.sameTable ?? null,
+    status, eligible, attempted, answered, different: answered ? different : null,
+    unanswered: attempted === null ? null : attempted - answered,
+    notAttempted: eligible === null || attempted === null ? null : eligible - attempted
+  };
+}
+
 // Evidence from a single snapshot. G1 requires a separate restore and review.
 export function readiness(report) {
   const { inventory: info, clientPaths: sample, routingIPv4: v4, routingIPv6: v6 } = report;
@@ -52,7 +80,8 @@ export function readiness(report) {
     else if (new Set(group.map(r => r.currentPolicy)).size === 1) comparison.same++;
     else comparison.different++;
   }
-  const checks = v4?.markRules?.filter(r => r.check).map(r => r.check);
+  const byRule = v4?.markRules?.filter(r => r.check || r.patternOwners?.length).map(ruleEvidence) ?? null;
+  const checks = byRule?.filter(r => r.status !== 'notChecked');
   const listeners = info.network?.nfqueue?.listeners;
   return {
     decision: 'open',
@@ -69,9 +98,10 @@ export function readiness(report) {
     archiveMatchesLastExport: report.lastVerifiedArchive?.matchesLastExport ?? null,
     ipv4: {
       overlappingMarks: v4?.overlappingMarks ?? null,
-      controlDifferent: checks?.filter(c => c.control?.sameTable === false).length ?? null,
-      socketDifferent: checks?.reduce((n,c) => n + (c.sample?.differentTable ?? Number(c.socket?.sameTable === false)), 0) ?? null,
-      withoutSocketResult: checks?.filter(c => !c.socket && !(c.sample?.sameTable || c.sample?.differentTable)).length ?? null
+      byRule,
+      controlDifferent: checks?.filter(c => c.controlSameTable === false).length ?? null,
+      socketDifferent: checks?.some(c => c.answered) ? checks.reduce((n,c) => n + (c.different ?? 0), 0) : null,
+      withoutSocketResult: checks?.filter(c => !c.answered).length ?? null
     },
     ipv6: {
       observed: rows.filter(r => r.family === 6).length,
@@ -125,7 +155,25 @@ export function readinessText(g) {
       (g.ipv6.sharedLANExcluded ? ' На общем интерфейсе LAN/WAN источник IPv6 нельзя надёжно определить.' : ''));
     if (g.limited) lines.push('Выборка неполная. Повторите замер для подтверждения.');
   }
-  if (g.ipv4.socketDifferent) lines.push('Расхождений таблиц при проверке сокетов · ' + g.ipv4.socketDifferent + '.');
+  for (const r of g.ipv4.byRule || []) {
+    const prefix = 'IPv4 · правило ' + (r.priority ?? 'без номера') + '. ';
+    if (r.controlSameTable === false) {
+      lines.push(prefix + 'Контрольный запрос выбрал другую таблицу.' +
+        (r.earlierLookups.length ? ' Сверьте более ранние правила ' + r.earlierLookups.join(', ') + '.' : ''));
+    }
+    const reason = {
+      notChecked: 'Проверка для этой метки не выполнялась.',
+      unavailable: 'Список сокетов недоступен.',
+      none: 'Сокеты с этой меткой не замечены. Повторите замер во время подключения.',
+      noEligible: 'Нет подходящих подключённых сокетов.',
+      unresolved: 'Не удалось определить таблицу по параметрам сокетов.'
+    }[r.status];
+    if (reason) lines.push(prefix + reason);
+    else if (r.different || r.status !== 'complete') {
+      const total = r.eligible === null ? ' (объём выборки неизвестен)' : ' из ' + r.eligible;
+      lines.push(prefix + 'Сокетов с результатом · ' + r.answered + total + ', расхождений · ' + r.different + '.');
+    }
+  }
   if (g.ipv6.overlappingRules) lines.push('Правил IPv6 с пересечением меток · ' + g.ipv6.overlappingRules + '.');
   if (g.noNewPrivileges === false) lines.push('У процесса выключен NoNewPrivs. Нужна проверка службы.');
   if (!g.archiveChecked) {
