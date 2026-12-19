@@ -62,7 +62,9 @@ Linux и хранилище метаданных могут прерваться
 | `modules/<id>`, `adapters/<id>` | `contracts`, `sdk` |
 | `internal/core/kernel`, `internal/core/routing`, `internal/core/state`, `internal/core/config`, `internal/netapi` | `contracts` |
 | `internal/core/reconcile` | `internal/core/state` |
-| `internal/core/store`, `internal/core/management` | `contracts`, `internal/core/kernel` |
+| `internal/core/operation` | Только стандартная библиотека |
+| `internal/core/store` | `contracts`, `internal/core/kernel`, `internal/core/operation`. Только корневому пакету хранилища доступен драйвер `github.com/ncruces/go-sqlite3/driver` |
+| `internal/core/management` | `contracts`, `internal/core/kernel` |
 | `internal/executor/broker`, `internal/executor/linux` | `contracts`, `internal/netapi` |
 | `cmd/vpnguard-core` | Компоненты Core, `contracts` и `internal/netapi` |
 | `cmd/vpnguard-net` | Оба компонента исполнителя и `internal/netapi` |

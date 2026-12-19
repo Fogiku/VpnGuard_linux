@@ -21,6 +21,9 @@
 Нужны Go версии из go.mod или совместимой более новой версии и Python 3.11 или новее для всех инструментов проверки. Из корня репозитория под обычной учётной записью с доступным /proc выполните следующие команды.
 
 ```sh
+# Для тестов хранилища этапа 03 заранее загрузить закреплённые версии модулей.
+GOWORK=off go list -buildvcs=false -mod=readonly -deps -test ./internal/core/store > /dev/null
+go mod verify
 out=$(mktemp -d)
 GOWORK=off GOPROXY=off go test -mod=readonly -count=1 ./cmd/vpnguard-core ./internal/core/... ./tools/corecheck
 python3 tools/corecheck/build_runtime.py "$out" --cycles 100
