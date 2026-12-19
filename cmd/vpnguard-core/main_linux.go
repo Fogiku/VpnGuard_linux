@@ -25,6 +25,12 @@ func main() {
 }
 
 func run(check bool) error {
+	// PR_SET_NO_NEW_PRIVS is per Linux thread. Set it before readiness on
+	// every Go thread so that future threads inherit the restriction too.
+	const prSetNoNewPrivs = 38
+	if _, _, errno := syscall.AllThreadsSyscall6(syscall.SYS_PRCTL, prSetNoNewPrivs, 1, 0, 0, 0, 0); errno != 0 {
+		return fmt.Errorf("set no_new_privs: %w", errno)
+	}
 	status, err := os.ReadFile("/proc/self/status")
 	if err != nil {
 		return err

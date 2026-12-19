@@ -25,6 +25,26 @@ def check_state(line, state):
         raise RuntimeError(f"expected {state}, got {line!r}")
 
 
+def check_threads(pid):
+    # Read back the live process independently of its own ready message.
+    tasks = Path(f"/proc/{pid}/task")
+    checked = 0
+    for task in tasks.iterdir():
+        try:
+            status = dict(line.split(":", 1) for line in (task / "status").read_text().splitlines())
+        except FileNotFoundError:
+            continue  # transient runtime worker
+        if status["NoNewPrivs"].strip() != "1":
+            raise RuntimeError("thread can acquire privileges")
+        for key in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
+            if int(status[key], 16):
+                raise RuntimeError(f"nonzero thread {key}")
+        checked += 1
+    if not checked:
+        raise RuntimeError("no live threads found")
+    print(f"PASS NoNewPrivs and zero capabilities on {checked} threads")
+
+
 def smoke(binary, cwd):
     def invoke(*args):
         return subprocess.run([binary, *args], cwd=cwd, env={}, capture_output=True,
@@ -52,6 +72,7 @@ def smoke(binary, cwd):
                     check_state(os.read(proc.stdout.fileno(), 4096), "ready")
                     if selector.select(0.1):
                         raise RuntimeError("runtime did not wait for a signal")
+                check_threads(proc.pid)
                 proc.send_signal(sig)
                 output, _ = proc.communicate(timeout=TIMEOUT)
                 if proc.returncode:
@@ -94,6 +115,12 @@ def build(out):
                 raise RuntimeError(f"unexpected Core dependency graph: {deps}")
         binary = temp / BINARY
         go("build", "-trimpath", "-buildvcs=false", "-o", str(binary), "./" + COMMAND)
+        # A local dependency, embedding rule or build tag must not produce
+        # a different artifact when the legacy sources are present.
+        full = temp / "full"
+        go("build", "-trimpath", "-buildvcs=false", "-o", str(full), "./" + COMMAND, cwd=ROOT)
+        if full.read_bytes() != binary.read_bytes():
+            raise RuntimeError("minimal and full Core builds differ")
         print(go("version", "-m", str(binary)))
         empty = temp / "runtime"
         empty.mkdir()
