@@ -29,6 +29,8 @@ class PolicyContract(unittest.TestCase):
     def test_example(self):
         for item in (self.request, self.result, self.event):
             self.validate.validate(item)
+        for field in ("commandId", "correlationId"):
+            self.assertEqual(self.request[field], self.result[field])
         self.assertEqual(self.event["operationId"], self.result["operationId"])
         self.assertEqual(self.request["profileId"], self.event["profileId"])
         self.assertEqual(self.request["commandId"], self.event["causationId"])
@@ -78,8 +80,12 @@ class PlatformContract(unittest.TestCase):
         self.assertEqual(manifest["moduleId"], observation["producer"])
         for k in ("operationId", "correlationId", "phase", "epoch", "planDigest"):
             self.assertEqual(command[k], receipt[k])
-        _, result, event = json.loads((CONTRACTS / "example.json").read_text())
-        self.assertEqual(result["planDigest"], receipt["planDigest"])
+        self.assertLess(observation["timestamp"], observation["expiresAt"])
+        request, result, event = json.loads((CONTRACTS / "example.json").read_text())
+        for key in ("operationId", "correlationId", "planDigest"):
+            self.assertEqual(result[key], receipt[key])
+        self.assertLessEqual(command["deadline"], request["deadline"])
+        self.assertEqual(event["producer"], command["owner"])
         self.assertEqual(event["generation"], command["generation"])
         validator.validate(dict(receipt, status="refused", error="stale_epoch"))
         validator.validate(dict(receipt, status="unknown", error="timeout"))

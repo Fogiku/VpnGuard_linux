@@ -109,7 +109,7 @@ def check_inherited_socket(binary, cwd):
                 raise RuntimeError(f"unexpected result with inherited socket: {result}")
 
 
-def run_once(binary, cwd, sig, close_reader=False, soak=None):
+def run_once(binary, cwd, sig, close_reader=False, soak=None, on_sample=None):
     with subprocess.Popen([binary, "--run"], cwd=cwd, env={}, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
@@ -124,7 +124,8 @@ def run_once(binary, cwd, sig, close_reader=False, soak=None):
 
                 if soak:
                     result = runtime_soak.measure(
-                        *soak, wait, lambda: runtime_soak.snapshot(proc.pid, check_threads)
+                        *soak, wait, lambda: runtime_soak.snapshot(proc.pid, check_threads),
+                        on_sample=on_sample,
                     )
                 else:
                     wait(0.1)
@@ -201,9 +202,14 @@ def source_commit():
     return git("rev-parse", "HEAD")
 
 
-def build(out, cycles=2, expected_arch=None, soak=None):
+def build(out, cycles=2, expected_arch=None, soak=None, progress=None):
     if sys.platform != "linux" or os.geteuid() == 0:
         raise SystemExit("use a non-root Linux build runner")
+    if progress is not None:
+        if not soak or progress.resolve().is_relative_to(out.resolve()):
+            raise SystemExit("use --progress-jsonl outside the artifact directory with --soak-seconds")
+        if progress.exists() or progress.is_symlink() or not progress.parent.is_dir():
+            raise SystemExit("choose a new progress file in an existing directory")
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
         raise SystemExit("use an empty artifact directory")
@@ -252,9 +258,10 @@ def build(out, cycles=2, expected_arch=None, soak=None):
                   "identical_builds": True, "lifecycle": checks}
         if soak:
             print(f"Observing one idle Core for {soak[0]} seconds after warmup", flush=True)
-            report["soak"] = run_once(binary, empty, signal.SIGTERM, soak=soak)
-            if any(empty.iterdir()):
-                raise RuntimeError("runtime created files during observation")
+            with runtime_soak.journal(progress, report, soak) as on_sample:
+                report["soak"] = run_once(binary, empty, signal.SIGTERM, soak=soak, on_sample=on_sample)
+                if any(empty.iterdir()):
+                    raise RuntimeError("runtime created files during observation")
         evidence = out / "checks.json"
         shutil.copy2(binary, out / BINARY)
         evidence.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="ascii")
@@ -273,6 +280,7 @@ if __name__ == "__main__":
     parser.add_argument("--soak-seconds", type=int, help="observe one additional process for up to 24 h")
     parser.add_argument("--warmup-seconds", type=int, help="warmup before the first reading (default 60)")
     parser.add_argument("--sample-seconds", type=int, help="sampling interval (default up to 60)")
+    parser.add_argument("--progress-jsonl", type=Path, help="new live observation log outside the artifact directory")
     args = parser.parse_args()
     if args.cycles < 2:
         parser.error("at least two cycles are required to test both signals")
@@ -293,4 +301,4 @@ if __name__ == "__main__":
         raise SystemExit(128 + signum)
 
     signal.signal(signal.SIGTERM, terminate)
-    build(args.out.resolve(), args.cycles, args.expect_arch, soak)
+    build(args.out.resolve(), args.cycles, args.expect_arch, soak, args.progress_jsonl)
