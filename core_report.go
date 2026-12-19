@@ -25,6 +25,7 @@ type coreReport struct {
 	Pair        *pairEvidence              `json:"pairCheck,omitempty"`
 	ClientPaths *clientPathReport          `json:"clientPaths,omitempty"`
 	LastArchive *archiveEvidence           `json:"lastVerifiedArchive,omitempty"`
+	LastExport  *copyEvidence              `json:"lastConfigExport,omitempty"`
 	LastCopy    *copyEvidence              `json:"lastVerifiedConfigCopy,omitempty"`
 	Schema      string                     `json:"schema"`
 	Version     string                     `json:"version"`
@@ -72,11 +73,17 @@ func collectReport(ctx context.Context, capture func(context.Context, *coreRepor
 	}
 	// Only the standalone baseline tool compares to the historic 1.9.173 tag.
 	delete(report.Inventory, "runningMatches1_9_173")
-	records := currentCopyRecords()
-	report.LastCopy = records.latest
-	report.LastArchive = records.archive
+	report.recordCopies(currentCopyRecords())
 	report.RoutingIPv4, report.RoutingIPv6 = collectCoreRouting(parent)
 	return report, nil
+}
+
+// Use one snapshot for the last operation, last export and archive check.
+// The encrypted file digest stays in the agent.
+func (report *coreReport) recordCopies(records copyRecords) {
+	report.LastCopy = records.latest
+	report.LastExport = records.exported
+	report.LastArchive = records.archive
 }
 
 // Local labels have their own authenticated response. Never put them into

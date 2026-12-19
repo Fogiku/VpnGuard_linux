@@ -44,6 +44,8 @@ test('verified archive, same export and actual restoration are separate evidence
     assert.equal(g1.archiveChecked,true);
     assert.equal(g1.archiveMatchesLastExport, matchesLastExport ?? null);
     assert.equal(g1.decision,'open');
+    assert.match(readinessText(g1), matchesLastExport === true ? /совпадает с последним экспортом/ :
+      matchesLastExport === false ? /отличается от последнего экспорта/ : /сравнение недоступно/);
   }
 });
 
@@ -57,4 +59,18 @@ test('memory and export results offer the next verification step', () => {
     assert.equal(g1.archiveMatchesLastExport,null);
     assert.match(readinessText(g1), expected);
   }
+});
+
+test('memory test after export retains the correct next step even before file verification', () => {
+  const report = {inventory:{},lastConfigExport:{mode:'encryptedExport',capturedUtc:'earlier',files:5},
+    lastVerifiedConfigCopy:{mode:'memoryTest',capturedUtc:'later',files:6}};
+  const g = readiness(report);
+  assert.equal(g.copy,'memoryTest');
+  assert.equal(g.exportRecorded,true);
+  assert.equal(g.archiveChecked,false);
+  assert.match(readinessText(g),/Проверить сохранённый архив/);
+  assert.doesNotMatch(readinessText(g),/скачайте зашифрованную копию/);
+  assert.match(reportSummary(report),/экспорт до проверки в памяти · earlier, файлов · 5/);
+  delete report.lastConfigExport;
+  assert.equal(readiness(report).exportRecorded,false);
 });

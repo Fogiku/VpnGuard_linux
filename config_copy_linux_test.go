@@ -142,7 +142,16 @@ func TestConfigCopyBoundaryAndRestore(t *testing.T) {
 	if err != nil || data != nil || e.Mode != "memoryTest" || e.Files != 1 {
 		t.Fatal("memory test", err)
 	}
-	raw, _ := json.Marshal(currentCopyRecords().latest)
+	var report coreReport
+	report.recordCopies(currentCopyRecords())
+	if report.LastCopy != e || report.LastExport == nil || report.LastExport.Mode != "encryptedExport" ||
+		report.LastExport == e || report.LastArchive == nil {
+		t.Fatal("memory test must preserve independent export and archive records")
+	}
+	raw, _ := json.Marshal(report)
+	if !bytes.Contains(raw, []byte(`"lastConfigExport"`)) || bytes.Contains(raw, []byte("exportDigest")) {
+		t.Fatal("invalid public export summary")
+	}
 	if bytes.Contains(raw, []byte(token)) || bytes.Contains(raw, []byte("config.json")) {
 		t.Fatal("secret in report")
 	}
@@ -151,7 +160,9 @@ func TestConfigCopyBoundaryAndRestore(t *testing.T) {
 		t.Fatal("memory test must not replace the export or verification")
 	}
 	second := request(tls, tls, token, secret)
-	if second.Code != 200 || currentCopyRecords().archive != nil {
+	previousExport := report.LastExport
+	report.recordCopies(currentCopyRecords())
+	if second.Code != 200 || report.LastArchive != nil || report.LastExport == previousExport || report.LastExport != report.LastCopy {
 		t.Fatal("new export must invalidate old verification")
 	}
 	// The same settings encrypted twice must still be distinguishable.
@@ -165,6 +176,10 @@ func TestConfigCopyBoundaryAndRestore(t *testing.T) {
 	} {
 		if tc.file == nil {
 			copyHistory.Store(nil) // agent restart
+			report.recordCopies(currentCopyRecords())
+			if report.LastExport != nil || report.LastArchive != nil || report.LastCopy != nil {
+				t.Fatal("retained copy records after restart")
+			}
 			tc.file = second.Body.Bytes()
 		}
 		w := verify(tls, token, secret, tc.file)

@@ -123,6 +123,10 @@ export function reportSummary(report) {
   if (archive) notes.push('Сохранённый архив проверен ' + archive.checkedUtc + ', файлов · ' + archive.files +
     '. ' + archiveMatchText(archive.matchesLastExport) + ' Восстановление на диске не выполнялось.');
   const copy = report.lastVerifiedConfigCopy;
+  if (report.lastConfigExport && copy?.mode === 'memoryTest') {
+    notes.push('Последний экспорт до проверки в памяти · ' + report.lastConfigExport.capturedUtc +
+      ', файлов · ' + report.lastConfigExport.files + '.');
+  }
   if (copy) notes.push('Последняя успешная проверка копии настроек · ' + copy.capturedUtc +
     ', файлов · ' + copy.files + (copy.mode === 'memoryTest' ? '. Только проверка в памяти.' : '. Архив подготовлен для скачивания.'));
   else if (!archive) notes.push('С запуска агента нет записи об успешной проверке копии.');

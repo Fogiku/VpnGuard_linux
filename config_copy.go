@@ -41,6 +41,7 @@ type archiveEvidence struct {
 // Only the digest of the encrypted file lives here, never in the report.
 type copyRecords struct {
 	latest       *copyEvidence
+	exported     *copyEvidence
 	archive      *archiveEvidence
 	exportDigest *[sha256.Size]byte
 }
@@ -108,6 +109,7 @@ func makeConfigCopy(ctx context.Context, password []byte, root string) ([]byte, 
 		data = nil
 	} else {
 		digest := sha256.Sum256(data)
+		records.exported = stat
 		records.exportDigest = &digest
 		records.archive = nil
 	}

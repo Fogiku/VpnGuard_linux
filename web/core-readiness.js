@@ -64,6 +64,7 @@ export function readiness(report) {
     limited: sample?.status === 'sample' ? !!(sample.drops || sample.capped || sample.truncated || sample.unavailable?.length) : null,
     paths, comparison, transports, stun,
     pairedStarted: paired ? !!(paired.lanStarted && paired.wgStarted) : null,
+    exportRecorded: !!report.lastConfigExport || report.lastVerifiedConfigCopy?.mode === 'encryptedExport',
     archiveChecked: !!report.lastVerifiedArchive,
     archiveMatchesLastExport: report.lastVerifiedArchive?.matchesLastExport ?? null,
     ipv4: {
@@ -128,8 +129,14 @@ export function readinessText(g) {
   if (g.ipv6.overlappingRules) lines.push('Правил IPv6 с пересечением меток · ' + g.ipv6.overlappingRules + '.');
   if (g.noNewPrivileges === false) lines.push('У процесса выключен NoNewPrivs. Нужна проверка службы.');
   if (!g.archiveChecked) {
-    if (g.copy === 'encryptedExport') lines.push('Выберите скачанный файл в разделе «Проверить сохранённый архив».');
+    if (g.exportRecorded) lines.push('Выберите скачанный файл в разделе «Проверить сохранённый архив».');
     else lines.push('Для проверки сохранённого файла скачайте зашифрованную копию по HTTPS или через локальный SSH-туннель и проверьте архив.');
+  } else if (g.archiveMatchesLastExport === false) {
+    lines.push('Проверенный архив отличается от последнего экспорта. Выберите последний скачанный файл и повторите проверку.');
+  } else if (g.archiveMatchesLastExport === null) {
+    lines.push('Архив совместим, но сравнение недоступно. Для сверки скачайте и проверьте копию без перезапуска агента.');
+  } else {
+    lines.push('Файл совпадает с последним экспортом. Проверьте восстановление на отдельной системе с той же версией VpnGuard.');
   }
   return lines.join('\n');
 }
