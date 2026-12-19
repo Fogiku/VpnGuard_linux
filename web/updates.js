@@ -69,7 +69,7 @@ export function createUpdatesPage({ modal, closeModal, coreReport, exitLabel, ui
       catch (err) { dependencyError = err.message; }
       finally { dependencyPending = false; if (ui.page === 'updates') pUpdates(); }
     };
-    if (!ui.data.sim) bindCopy({modal,closeModal,version:ui.data.version});
+    if (!ui.data.sim) bindCopy({modal,closeModal,version:ui.data.version,showReport:coreReport.show});
     $('core-report').onclick = coreReport.show;
     if ($('core-pair')) $('core-pair').onclick = () => coreReport.pair(get);
     if ($('core-paths')) $('core-paths').onclick = () => coreReport.show(true);

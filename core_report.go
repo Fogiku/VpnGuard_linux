@@ -72,8 +72,9 @@ func collectReport(ctx context.Context, capture func(context.Context, *coreRepor
 	}
 	// Only the standalone baseline tool compares to the historic 1.9.173 tag.
 	delete(report.Inventory, "runningMatches1_9_173")
-	report.LastCopy = lastCopyCheck.Load()
-	report.LastArchive = lastArchiveCheck.Load()
+	records := currentCopyRecords()
+	report.LastCopy = records.latest
+	report.LastArchive = records.archive
 	report.RoutingIPv4, report.RoutingIPv6 = collectCoreRouting(parent)
 	return report, nil
 }

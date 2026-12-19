@@ -24,7 +24,13 @@ export function copyPasswordError(token,password,repeat) {
   return '';
 }
 
-export function bindCopy({modal,closeModal,version}) {
+export function archiveMatchText(match) {
+  if (match === true) return 'Файл совпадает с последней копией, подготовленной этим шлюзом.';
+  if (match === false) return 'Файл отличается от последнего экспорта. Проверьте, какой архив вы выбрали.';
+  return 'Нет данных для сравнения с последним экспортом. Для сверки скачайте и проверьте копию без перезапуска агента.';
+}
+
+export function bindCopy({modal,closeModal,version,showReport}) {
   function open(download,verify=false) {
     const secure = download || verify;
     if (secure && !secureCopyOrigin(location)) return;
@@ -33,11 +39,13 @@ export function bindCopy({modal,closeModal,version}) {
         <p>Архив содержит ключи и пароли, включая все стандартные конфигурации WireGuard, AmneziaWG и Netplan на шлюзе. Храните его отдельно от пароля копии. Не прикладывайте архив к отчёту.</p>
         <label class="field">Пароль веб-панели<input id="copy-token" type="password" autocomplete="current-password" required></label>
         <label class="field">Отдельный пароль копии, минимум 16 символов<input id="copy-pass" type="password" autocomplete="new-password" required></label>
-        ${verify ? '<p>Зашифрованный файл отправляется только на этот шлюз. Проверяются пароль, целостность, версия и состав. Настройки останутся без изменений.</p><label class="field">Файл .vgcopy этой версии<input id="copy-file" type="file" accept=".vgcopy" required></label>' : '<label class="field">Повторите пароль копии<input id="copy-repeat" type="password" autocomplete="new-password" required></label>'}` : ''}
+        ${verify ? '<p>Зашифрованный файл отправляется только на этот шлюз. Проверяются пароль, целостность, версия и состав. При наличии экспорта с запуска агента сравним файлы. Настройки останутся без изменений.</p><label class="field">Файл .vgcopy этой версии<input id="copy-file" type="file" accept=".vgcopy" required></label>' : '<label class="field">Повторите пароль копии<input id="copy-repeat" type="password" autocomplete="new-password" required></label>'}` : ''}
       <p role="status" id="copy-status"></p><div class="row">
       <button class="p" id="copy-submit" type="submit">${download ? 'Зашифровать и скачать' : 'Проверить'}</button>
+      <button class="p" id="copy-next" type="button" hidden>${download ? 'Проверить сохранённый архив' : 'Сформировать отчёт Core'}</button>
       <button id="copy-close" type="button">Закрыть</button></div></form>`);
-    const status = $('copy-status'), submit = $('copy-submit'), form = $('copy-form');
+    const status = $('copy-status'), submit = $('copy-submit'), form = $('copy-form'), next = $('copy-next');
+    next.onclick = download ? () => open(false,true) : () => showReport();
     $('copy-close').onclick = closeModal;
     form.onsubmit = async event => {
       event.preventDefault();
@@ -72,14 +80,18 @@ export function bindCopy({modal,closeModal,version}) {
           link.download = 'vpnguard-' + version + '-' + new Date().toISOString().replace(/:/g,'-') + '.vgcopy';
           link.click();
           setTimeout(() => URL.revokeObjectURL(link.href),5000);
-          status.textContent = 'Архив проверен. Убедитесь, что браузер сохранил файл .vgcopy.';
+          status.textContent = 'Архив подготовлен. После скачивания выберите сохранённый файл .vgcopy для проверки.';
         } else {
           const result = await response.json();
+          if (!form.isConnected) return;
           if (result.error || !response.ok || download) throw new Error(result.error || 'Скопировать настройки не удалось.');
           const {files,bytes,durationMs} = result.result;
-          status.textContent = verify ? `Архив совместим. Создан ${result.result.capturedUtc}. Файлов · ${files}, байт · ${bytes}, проверка · ${durationMs} мс. Восстановление не выполнялось.` : `Файлы совпали. Проверено файлов · ${files}, байт · ${bytes}, время · ${durationMs} мс. Архив не сохранён. Теперь сформируйте отчёт Core.`;
+          status.textContent = verify ? `Архив совместим. ${archiveMatchText(result.result.matchesLastExport)} Создан ${result.result.capturedUtc}. Файлов · ${files}, байт · ${bytes}, проверка · ${durationMs} мс. Восстановление не выполнялось.` : `Файлы совпали. Проверено файлов · ${files}, байт · ${bytes}, время · ${durationMs} мс. Архив не сохранён. Теперь сформируйте отчёт Core.`;
         }
         submit.hidden = true;
+        for (const field of form.querySelectorAll('.field')) field.hidden = true;
+        next.hidden = false;
+        next.focus();
       } catch (e) { status.textContent = e.message; submit.disabled = false; }
     };
     if (!secure) form.requestSubmit();

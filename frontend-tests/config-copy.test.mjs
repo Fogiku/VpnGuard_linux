@@ -28,3 +28,33 @@ test('Core summary distinguishes an in-memory check from an exported copy', () =
   r.lastVerifiedConfigCopy.mode = 'encryptedExport';
   assert.match(reportSummary(r),/подготовлен для скачивания/);
 });
+
+import {readiness, readinessText} from '../web/core-readiness.js';
+
+test('verified archive, same export and actual restoration are separate evidence', () => {
+  for (const [matchesLastExport, expected] of [
+    [true, /Файл совпадает/], [false, /Файл отличается/],
+    [null, /Нет данных для сравнения/], [undefined, /Нет данных для сравнения/]
+  ]) {
+    const report = {inventory:{},lastVerifiedArchive:{files:1, checkedUtc:'now',matchesLastExport}};
+    const summary = reportSummary(report);
+    assert.match(summary, expected);
+    assert.match(summary, /Восстановление на диске не выполнялось/);
+    const g1 = readiness(report);
+    assert.equal(g1.archiveChecked,true);
+    assert.equal(g1.archiveMatchesLastExport, matchesLastExport ?? null);
+    assert.equal(g1.decision,'open');
+  }
+});
+
+test('memory and export results offer the next verification step', () => {
+  for (const [mode, expected] of [
+    ['memoryTest', /скачайте зашифрованную копию/],
+    ['encryptedExport', /Проверить сохранённый архив/]
+  ]) {
+    const g1 = readiness({inventory:{},lastVerifiedConfigCopy:{mode}});
+    assert.equal(g1.archiveChecked,false);
+    assert.equal(g1.archiveMatchesLastExport,null);
+    assert.match(readinessText(g1), expected);
+  }
+});

@@ -65,6 +65,7 @@ export function readiness(report) {
     paths, comparison, transports, stun,
     pairedStarted: paired ? !!(paired.lanStarted && paired.wgStarted) : null,
     archiveChecked: !!report.lastVerifiedArchive,
+    archiveMatchesLastExport: report.lastVerifiedArchive?.matchesLastExport ?? null,
     ipv4: {
       overlappingMarks: v4?.overlappingMarks ?? null,
       controlDifferent: checks?.filter(c => c.control?.sameTable === false).length ?? null,
@@ -126,6 +127,9 @@ export function readinessText(g) {
   if (g.ipv4.socketDifferent) lines.push('Расхождений таблиц при проверке сокетов · ' + g.ipv4.socketDifferent + '.');
   if (g.ipv6.overlappingRules) lines.push('Правил IPv6 с пересечением меток · ' + g.ipv6.overlappingRules + '.');
   if (g.noNewPrivileges === false) lines.push('У процесса выключен NoNewPrivs. Нужна проверка службы.');
-  if (g.copy === 'noRecord' && !g.archiveChecked) lines.push('Перед сбором проверьте копию настроек в разделе обновлений.');
+  if (!g.archiveChecked) {
+    if (g.copy === 'encryptedExport') lines.push('Выберите скачанный файл в разделе «Проверить сохранённый архив».');
+    else lines.push('Для проверки сохранённого файла скачайте зашифрованную копию по HTTPS или через локальный SSH-туннель и проверьте архив.');
+  }
   return lines.join('\n');
 }

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -29,14 +30,30 @@ type copyEvidence struct {
 	Mode     string    `json:"mode"`
 }
 
-var lastCopyCheck atomic.Pointer[copyEvidence]
-
 type archiveEvidence struct {
 	copyEvidence
-	Checked time.Time `json:"checkedUtc"`
+	Checked           time.Time `json:"checkedUtc"`
+	MatchesLastExport *bool     `json:"matchesLastExport"`
 }
 
-var lastArchiveCheck atomic.Pointer[archiveEvidence]
+// Serialized by copying. Publish a single immutable snapshot so reports
+// never associate an older verification with a newly generated archive.
+// Only the digest of the encrypted file lives here, never in the report.
+type copyRecords struct {
+	latest       *copyEvidence
+	archive      *archiveEvidence
+	exportDigest *[sha256.Size]byte
+}
+
+var copyHistory atomic.Pointer[copyRecords]
+
+func currentCopyRecords() copyRecords {
+	if records := copyHistory.Load(); records != nil {
+		return *records
+	}
+	return copyRecords{}
+}
+
 var copying atomic.Bool
 
 func checkConfigCopy(ctx context.Context, _ map[string]json.RawMessage) (any, error) {
@@ -85,10 +102,16 @@ func makeConfigCopy(ctx context.Context, password []byte, root string) ([]byte, 
 		return nil, nil, err
 	}
 	stat := &copyEvidence{snapshot.Captured, len(snapshot.Files), snapshot.Size(), time.Since(start).Milliseconds(), mode}
-	lastCopyCheck.Store(stat)
+	records := currentCopyRecords()
+	records.latest = stat
 	if mode == "memoryTest" {
 		data = nil
+	} else {
+		digest := sha256.Sum256(data)
+		records.exportDigest = &digest
+		records.archive = nil
 	}
+	copyHistory.Store(&records)
 	return data, stat, nil
 }
 
@@ -154,16 +177,26 @@ func protectedCopy(auth *authThrottle, root string, verify bool) http.HandlerFun
 			ctx, release := gatewayCommands.Bind(r.Context())
 			defer release()
 			start := time.Now()
-			snapshot, err := safecopy.Decrypt(archive, password, Version)
+			digest := sha256.New()
+			snapshot, err := safecopy.Decrypt(io.TeeReader(archive, digest), password, Version)
+			for _, data := range snapshot.Files {
+				clear(data)
+			}
 			if err != nil || ctx.Err() != nil {
 				reject(400, safecopy.ErrInvalid.Error())
 				return
 			}
-			evidence := &archiveEvidence{copyEvidence{snapshot.Captured.UTC(), len(snapshot.Files), snapshot.Size(), time.Since(start).Milliseconds(), "archiveCheck"}, time.Now().UTC()}
-			for _, data := range snapshot.Files {
-				clear(data)
+			evidence := &archiveEvidence{
+				copyEvidence: copyEvidence{snapshot.Captured.UTC(), len(snapshot.Files), snapshot.Size(), time.Since(start).Milliseconds(), "archiveCheck"},
+				Checked:      time.Now().UTC(),
 			}
-			lastArchiveCheck.Store(evidence)
+			records := currentCopyRecords()
+			if records.exportDigest != nil {
+				match := bytes.Equal(records.exportDigest[:], digest.Sum(nil))
+				evidence.MatchesLastExport = &match
+			}
+			records.archive = evidence
+			copyHistory.Store(&records)
 			panelapi.JSON(w, map[string]any{"result": evidence})
 			return
 		}

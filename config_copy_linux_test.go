@@ -15,9 +15,9 @@ import (
 func TestConfigCopyBoundaryAndRestore(t *testing.T) {
 	const token = "test-only-panel-password"
 	const secret = "settings-copy-secret-01"
-	prev, old := Sim, lastCopyCheck.Swap(nil)
+	prev, old := Sim, copyHistory.Swap(nil)
 	Sim = false
-	t.Cleanup(func() { Sim = prev; lastCopyCheck.Store(old) })
+	t.Cleanup(func() { Sim = prev; copyHistory.Store(old) })
 	panel := authTestHandler(t, map[string]string{"web.token": token})
 	root := t.TempDir()
 	export := exportConfigCopy(&authThrottle{}, root)
@@ -79,8 +79,17 @@ func TestConfigCopyBoundaryAndRestore(t *testing.T) {
 	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || bytes.Contains(rec.Body.Bytes(), []byte(token)) {
 		t.Fatal("export failed", rec.Code)
 	}
-	oldArchive := lastArchiveCheck.Swap(nil)
-	t.Cleanup(func() { lastArchiveCheck.Store(oldArchive) })
+	verify := func(origin, user, pass string, blob []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		credentials, _ := json.Marshal(map[string]string{"token": user, "password": pass})
+		r := httptest.NewRequest("POST", origin+"/api/backup/verify", bytes.NewReader(append(append(credentials, '\n'), blob...)))
+		r.RemoteAddr = "192.0.2.3:1234"
+		r.Header.Set("Origin", origin)
+		r.Header.Set("X-VG", "1")
+		w := httptest.NewRecorder()
+		panel.ServeHTTP(w, r)
+		return w
+	}
 	for _, v := range []struct {
 		origin, user, pass string
 		corrupt            bool
@@ -92,23 +101,20 @@ func TestConfigCopyBoundaryAndRestore(t *testing.T) {
 		{tls, token, secret, true, 400},
 		{tls, token, secret, false, 200},
 	} {
-		credentials, _ := json.Marshal(map[string]string{"token": v.user, "password": v.pass})
 		blob := bytes.Clone(rec.Body.Bytes())
 		if v.corrupt {
 			blob[len(blob)-1] ^= 1
 		}
-		r := httptest.NewRequest("POST", v.origin+"/api/backup/verify", bytes.NewReader(append(append(credentials, '\n'), blob...)))
-		r.RemoteAddr = "192.0.2.3:1234"
-		r.Header.Set("Origin", v.origin)
-		r.Header.Set("X-VG", "1")
-		w := httptest.NewRecorder()
-		panel.ServeHTTP(w, r)
+		w := verify(v.origin, v.user, v.pass, blob)
 		if w.Code != v.code || strings.Contains(w.Body.String(), token) || strings.Contains(w.Body.String(), secret) || strings.Contains(w.Body.String(), "config.json") {
 			t.Fatal("archive boundary", w.Code)
 		}
-		if (v.code == 200) != (lastArchiveCheck.Load() != nil) {
+		if (v.code == 200) != (currentCopyRecords().archive != nil) {
 			t.Fatal("wrong archive evidence")
 		}
+	}
+	if match := currentCopyRecords().archive.MatchesLastExport; match == nil || !*match {
+		t.Fatal("just exported file must match")
 	}
 	file := filepath.Join(root, "test.vgcopy")
 	if err := os.WriteFile(file, rec.Body.Bytes(), 0600); err != nil {
@@ -136,8 +142,35 @@ func TestConfigCopyBoundaryAndRestore(t *testing.T) {
 	if err != nil || data != nil || e.Mode != "memoryTest" || e.Files != 1 {
 		t.Fatal("memory test", err)
 	}
-	raw, _ := json.Marshal(lastCopyCheck.Load())
+	raw, _ := json.Marshal(currentCopyRecords().latest)
 	if bytes.Contains(raw, []byte(token)) || bytes.Contains(raw, []byte("config.json")) {
 		t.Fatal("secret in report")
+	}
+
+	if match := currentCopyRecords().archive.MatchesLastExport; match == nil || !*match {
+		t.Fatal("memory test must not replace the export or verification")
+	}
+	second := request(tls, tls, token, secret)
+	if second.Code != 200 || currentCopyRecords().archive != nil {
+		t.Fatal("new export must invalidate old verification")
+	}
+	// The same settings encrypted twice must still be distinguishable.
+	for _, tc := range []struct {
+		file []byte
+		want string
+	}{
+		{rec.Body.Bytes(), "false"},
+		{second.Body.Bytes(), "true"},
+		{nil, "null"},
+	} {
+		if tc.file == nil {
+			copyHistory.Store(nil) // agent restart
+			tc.file = second.Body.Bytes()
+		}
+		w := verify(tls, token, secret, tc.file)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"matchesLastExport":`+tc.want) ||
+			strings.Contains(w.Body.String(), "digest") || strings.Contains(w.Body.String(), "config.json") {
+			t.Fatalf("expected match %s, status %d", tc.want, w.Code)
+		}
 	}
 }

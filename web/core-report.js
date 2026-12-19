@@ -1,3 +1,4 @@
+import { archiveMatchText } from './config-copy.js';
 import { openPair, pairRequest } from './core-pair.js';
 import { readiness, readinessText } from './core-readiness.js';
 import { clientPathTable } from './core-paths.js';
@@ -120,7 +121,7 @@ export function reportSummary(report) {
   if (net?.nfqueue?.listeners?.partial) notes.push('Проверена часть слушателей очередей.');
   const archive = report.lastVerifiedArchive;
   if (archive) notes.push('Сохранённый архив проверен ' + archive.checkedUtc + ', файлов · ' + archive.files +
-    '. Это проверка содержимого без восстановления на диске.');
+    '. ' + archiveMatchText(archive.matchesLastExport) + ' Восстановление на диске не выполнялось.');
   const copy = report.lastVerifiedConfigCopy;
   if (copy) notes.push('Последняя успешная проверка копии настроек · ' + copy.capturedUtc +
     ', файлов · ' + copy.files + (copy.mode === 'memoryTest' ? '. Только проверка в памяти.' : '. Архив подготовлен для скачивания.'));
