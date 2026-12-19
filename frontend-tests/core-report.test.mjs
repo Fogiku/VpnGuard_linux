@@ -176,3 +176,30 @@ test('common policy does not certify a failed or missing return path', () => {
   }
   assert.equal(measure({},false).transports.tcp.verified,0);
 });
+
+test('pair diagnostics separate DNS, WebRTC, packet counter and table references', () => {
+  const data = {inventory:{network:{inetEvidence:{tables:[{hooks:['postrouting'],unitMentions:[208]}]}}},
+    pairCheck:{udpRequested:true,lanStarted:true,wgStarted:true,lanWebRTC:true,stunTargets:1},
+    clientPaths:{queue200:{bound:true,sequenceDelta:5,dropsDelta:0}}};
+  const text = reportSummary(data);
+  assert.match(text,/WebRTC недоступен на устройстве WG/);
+  assert.match(text,/прирост 5/);
+  assert.match(text,/postrouting.*208/);
+  data.pairCheck.stunTargets=0;
+  assert.match(reportSummary(data),/STUN пропущена/);
+});
+
+test('UDP/443 cannot count as the separate STUN path', () => {
+  const pairCheck = {udpRequested:true,lanStarted:true,wgStarted:true};
+  const row = {family:4,profile:2,currentPolicy:'meduza',observedInterface:'meduza',
+    policyInterfaceMatches:true,protocol:'udp',returnPairs:1};
+  const flows = ['lan','wg'].map(ingress => ({...row,ingress,endpoint:1}));
+  const sample = () => readiness({inventory:{},pairCheck,clientPaths:{status:'sample',ingress:['lan','wg'],flows}});
+  flows.push({...row,ingress:'lan',endpoint:2,stunTarget:true});
+  assert.equal(sample().transports.udp.verified,1);
+  assert.deepEqual(sample().stun,{lan:true,wg:false,common:0,verified:0});
+  flows.push({...row,ingress:'wg',endpoint:2,stunTarget:true});
+  assert.equal(sample().stun.verified,1);
+  flows[3].returnPairs=0;
+  assert.equal(sample().stun.verified,0);
+});

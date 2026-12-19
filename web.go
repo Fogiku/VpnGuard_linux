@@ -679,7 +679,7 @@ func webHandler(addr string) http.Handler {
 		}
 		authError(w, r, http.StatusUnauthorized, 0, "неверный пароль")
 	})
-	registerOverviewAPI(api, str)
+	registerOverviewAPI(api, str, &pairs)
 	registerRecoveryAPI(api, apiContext, str, routeProtocol)
 	registerDiagnosticsAPI(api, apiContext, str, routeProtocol)
 	apiContext("diag/core-pair", true, pairs.admin)
@@ -709,7 +709,7 @@ func webHandler(addr string) http.Handler {
 
 type contextRegistrar func(string, bool, func(context.Context, map[string]json.RawMessage) (any, error))
 
-func registerOverviewAPI(api apiRegistrar, str apiText) {
+func registerOverviewAPI(api apiRegistrar, str apiText, pairs *pairManager) {
 	api("repository/check", false, func(map[string]json.RawMessage) (any, error) {
 		r, err := fetchRelease()
 		if err != nil {
@@ -743,6 +743,9 @@ func registerOverviewAPI(api apiRegistrar, str apiText) {
 		offset, _ := strconv.Atoi(str(body, "_offset"))
 		state := buildPageState(str(body, "_page"), offset, str(body, "_flowClient"))
 		state["clientIP"] = str(body, "_remoteIP")
+		if _, role, _ := pairs.invitation(str(body, "_directIP"), time.Now()); role != "" {
+			state["pairInvitation"] = role
+		}
 		if page := str(body, "_page"); page == "gateway" || page == "recovery" {
 			state["netplan"] = map[string]any{"enabled": netplanChangesEnabled(), "change": netplanState(str(body, "_remoteIP"))}
 		}

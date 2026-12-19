@@ -309,7 +309,7 @@ class FieldSnapshot(unittest.TestCase):
                 patch.object(snap, "queue_readings", return_value=readings), \
                 patch.object(snap.time, "monotonic", return_value=0) as clock, \
                 patch.object(snap, "cpu_sample", side_effect=lambda: setattr(clock, "return_value", 1)), \
-                patch.object(snap, "listener_hints", side_effect=lambda _: setattr(clock, "return_value", 1.5)):
+                patch.object(snap, "listener_hints", side_effect=lambda _, **kw: setattr(clock, "return_value", 1.5)):
             report = snap.snapshot(Path("/does-not-exist"), sample=True)
         self.assertEqual(report["network"]["nfqueue"]["durationMs"], 1000)
 
@@ -332,6 +332,23 @@ class FieldSnapshot(unittest.TestCase):
                                                   "service": {"kind":"service", "unitHints":["nfqws2"], "verified":False}}])
             with patch.object(snap, "queue_readings", return_value={}), patch.object(snap, "properties", return_value={}):
                 self.assertEqual(snap.listener_hints(readings), {"partial": True, "queues": []})
+
+    def test_literal_tables_of_verified_queue_units_stay_private(self):
+        group = "/system.slice/private.service"
+        refs = set()
+        props = {"ControlGroup":group, "LoadState":"loaded",
+                 "ExecStartPre":"nft add rule inet secret chain queue num 208",
+                 "ExecStop":"nft delete table inet secret2"}
+        with patch.object(snap, "properties", return_value=props):
+            snap.listener_unit("/other.service", refs)
+            self.assertFalse(refs)
+            unit = snap.listener_unit(group, refs)
+        self.assertEqual(refs, {"secret","secret2"})
+        data = {"nftables":[{"table":{"family":"inet","name":name}} for name in ("secret","secret2","secret3")]}
+        with patch.object(snap,"command",return_value=json.dumps(data)):
+            report = snap.nft_evidence(mentions={208:refs})
+        self.assertEqual([r["unitMentions"] for r in report["tables"]], [[208],[208],[]])
+        self.assertNotIn("secret",json.dumps([report,unit]))
 
     def test_execution_signals_reveal_only_bounded_hints(self):
         info = snap.execution_signals({"ExecStart": "{ path=/private/network-recovery ; argv[]=private --qnum=208 --qnum=2001 }",

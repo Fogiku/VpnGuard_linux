@@ -34,3 +34,24 @@ func TestRejectMalformedAndReplaceMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectPeerMetadataCannotBeSuppliedByCaller(t *testing.T) {
+	for _, header := range []string{"", "Forwarded", "X-Forwarded-For"} {
+		req := httptest.NewRequest("POST", "/api/diag/core-pair", strings.NewReader(`{"action":"mine","_directIP":"spoof"}`))
+		req.RemoteAddr = "192.0.2.1:12345"
+		req.Header.Set("X-VG", "1")
+		if header != "" {
+			req.Header.Set(header, "192.0.2.1")
+		}
+		rec := httptest.NewRecorder()
+		Serve(rec, req, "diag/core-pair", true, func(_ context.Context, b map[string]json.RawMessage) (any, error) {
+			if (header == "" && string(b["_directIP"]) != `"192.0.2.1"`) || (header != "" && b["_directIP"] != nil) {
+				t.Fatal("untrusted direct address")
+			}
+			return true, nil
+		})
+		if rec.Code != 200 {
+			t.Fatal(rec.Code)
+		}
+	}
+}

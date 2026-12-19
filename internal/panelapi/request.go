@@ -60,6 +60,12 @@ func Serve(w http.ResponseWriter, r *http.Request, path string, post bool, h Han
 	body["_service"], _ = json.Marshal(query.Get("service"))
 	body["_page"], _ = json.Marshal(query.Get("page"))
 	body["_remoteIP"], _ = json.Marshal(host)
+	if path == "diag/core-pair" || path == "state" {
+		delete(body, "_directIP")
+		if r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" {
+			body["_directIP"], _ = json.Marshal(host)
+		}
+	}
 	if path == "diag/core-pair" {
 		scheme := "http://"
 		if r.TLS != nil {

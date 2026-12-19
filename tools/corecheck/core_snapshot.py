@@ -376,7 +376,17 @@ def listener_group(text):
     return legacy
 
 
-def listener_unit(group):
+def nft_table_mentions(props):
+    # Compare literal table references locally. Unit arguments can contain secrets.
+    refs = set()
+    for key in ("ExecStartPre", "ExecStart", "ExecStartPost", "ExecStop", "ExecStopPost"):
+        text = props.get(key, "")
+        if re.search(r"(?:^|[\s=/])nft(?:\s|$)", text):
+            refs.update(re.findall(r"\b(?:table|chain|rule|set|element)\s+inet\s+([a-zA-Z0-9_.-]{1,128})(?=[\s;}]|$)", text))
+    return refs
+
+
+def listener_unit(group, refs=None):
     if not group or not group.startswith("/"):
         return None
     if group.endswith(".scope"):
@@ -387,12 +397,14 @@ def listener_unit(group):
     result = {"kind": "service", "unitHints": role_tokens(unit), "verified": False}
     props = probe(lambda: properties(unit, ["ControlGroup", "FragmentPath", "TriggeredBy",
                                             "LoadState", "ExecStart", "Transient", "UnitFileState", "DropInPaths", "NoNewPrivileges",
-                                            "ExecStartPre", "ExecStartPost", "PartOf", "RequiredBy", "WantedBy"]))
+                                            "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "PartOf", "RequiredBy", "WantedBy"]))
     if not props or props.get("ControlGroup") != group or props.get("LoadState") != "loaded":
         return result
     fragment = props.get("FragmentPath", "")
     triggers = props.get("TriggeredBy")
     timers = [t for t in (triggers or "").split() if t.endswith(".timer")]
+    if refs is not None:
+        refs.update(nft_table_mentions(props))
     state = props.get("UnitFileState")
     result.update(verified=True, signals=execution_signals(props),
                   linkedToAgent=any("vpnguard.service" in props.get(k, "").split() for k in ("PartOf","RequiredBy","WantedBy"))
@@ -409,7 +421,7 @@ def listener_unit(group):
     return result
 
 
-def listener_hints(after, local=None):
+def listener_hints(after, local=None, mentions=None):
     # Do not export PIDs, inodes, paths, command lines or arbitrary unit names.
     numbers = sorted(n for n, reading in after.items() if reading[0])
     if not numbers:
@@ -448,13 +460,13 @@ def listener_hints(after, local=None):
         except OSError:
             partial = True
     # Limit systemd lookups to the two queues under investigation.
-    units = {}
+    units, references = {}, {}
     for n in selected:
         hints = found[after[n][0]]
         if n in (200, 208) and len(hints) == 1:
             _, group = next(iter(hints))
             if group and group not in units:
-                units[group] = listener_unit(group)
+                units[group] = listener_unit(group, references.setdefault(group, set()))
     # Suppress identities if either mapping changed during the scan.
     if sockets != netlink_sockets(ports):
         return None
@@ -473,6 +485,8 @@ def listener_hints(after, local=None):
                 row["managedService"] = group.endswith("/vpnguard-nfqws2.service")
             if group in units:
                 row["service"] = units[group]
+                if mentions is not None and n in (200, 208) and (units[group] or {}).get("verified"):
+                    mentions[n] = references[group]
                 if local is not None and (units[group] or {}).get("verified"):
                     local.append("NFQUEUE " + str(n) + " · " + group.rsplit("/", 1)[-1])
         elif hints:
@@ -510,7 +524,7 @@ def queue_detail(queue, chain, before, after):
             "listener": queue_status(num, before, after)}
 
 
-def nft_evidence(before=None, after=None, local=None):
+def nft_evidence(before=None, after=None, local=None, mentions=None):
     # Terse mode omits set contents. Discard names, expressions, comments and addresses.
     objects = json.loads(command("nft", "-j", "-t", "list", "ruleset"))["nftables"]
     tables, chains = {}, {}
@@ -568,6 +582,9 @@ def nft_evidence(before=None, after=None, local=None):
             if re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}", name):
                 numbers = sorted({str(q["number"]) for q in item["queues"] if q["number"] is not None})
                 local.append("inet · " + name + (" · NFQUEUE " + ", ".join(numbers) if numbers else ""))
+    if mentions:
+        for name, row in tables.items():
+            row["unitMentions"] = [n for n in (200, 208) if name in mentions.get(n, set())]
     return {"truncated": False, "tables": list(tables.values())}
 
 
@@ -847,12 +864,13 @@ def snapshot(data, sample=False, expected_guard=None):
     after = probe(queue_readings)
     # Listener attribution can take another 600 ms after the sample ends.
     elapsed_ms = round((time.monotonic() - start) * 1000)
-    network["nfqueue"] = {"listeners": probe(lambda: listener_hints(after)) if after else None,
+    mentions = {}
+    network["nfqueue"] = {"listeners": probe(lambda: listener_hints(after, mentions=mentions)) if after else None,
                           "queue200": queue_status(200, before, after),
                           "queue208": queue_status(208, before, after),
                           "durationMs": elapsed_ms if before is not None and after is not None else None}
     if (network["nftTables"] or {}).get("roleHints", {}).get("other"):
-        network["inetEvidence"] = probe(lambda: nft_evidence(before, after))
+        network["inetEvidence"] = probe(lambda: nft_evidence(before, after, mentions=mentions))
     return {
         "schema": "vpnguard.inventory.v1",
         "capturedUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),

@@ -31,11 +31,18 @@ type pairSession struct {
 	running  bool
 	started  [2]bool
 	revision string
+	udp      bool
+	stun     []string
+	rtc      [2]bool
 }
 
 type pairEvidence struct {
-	LANStarted bool `json:"lanStarted"`
-	WGStarted  bool `json:"wgStarted"`
+	LANStarted   bool `json:"lanStarted"`
+	WGStarted    bool `json:"wgStarted"`
+	UDPRequested bool `json:"udpRequested"`
+	STUNTargets  int  `json:"stunTargets"`
+	LANWebRTC    bool `json:"lanWebRTC"`
+	WGWebRTC     bool `json:"wgWebRTC"`
 }
 
 func (p *pairSession) ready(now time.Time, i int) bool {
@@ -64,6 +71,45 @@ func (p *pairSession) validate(t pathTopology, model Routes, peers []WgClient) e
 	return nil
 }
 
+// Only a directly connected, authenticated panel may retrieve its own
+// invitation. Reading it does not mark the device ready or start traffic.
+func (m *pairManager) invitation(ip string, now time.Time) (string, string, bool) {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return "", "", false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.current
+	if p != nil && !p.running && now.Before(p.expires) {
+		for i, peer := range p.peers {
+			if peer == addr.Unmap().String() {
+				return p.tickets[i], [2]string{"LAN", "WG"}[i], p.udp
+			}
+		}
+	}
+	return "", "", false
+}
+
+// Only the fixed service name is ever used by the browser. Restrict capture
+// independently to public IPv4 answers observed by the gateway.
+func stunTargets(ctx context.Context) []string {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ips, _ := net.DefaultResolver.LookupNetIP(ctx, "ip4", "stun.cloudflare.com")
+	var targets []string
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !slices.Contains(targets, ip.String()) {
+			targets = append(targets, ip.String())
+			if len(targets) == 4 {
+				break
+			}
+		}
+	}
+	return targets
+}
+
 func (m *pairManager) join(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	deny := func() {
@@ -78,20 +124,20 @@ func (m *pairManager) join(w http.ResponseWriter, r *http.Request) {
 		deny()
 		return
 	}
-	status := m.touch(r.Header.Get("X-VG-Participant"), ip.Addr().Unmap().String(), time.Now())
+	status, udp := m.participate(r.Header.Get("X-VG-Participant"), ip.Addr().Unmap().String(), time.Now(), r.Header.Get("X-VG-WebRTC") == "1")
 	if status == "" {
 		deny()
 		return
 	}
-	panelapi.JSON(w, map[string]string{"state": status})
+	panelapi.JSON(w, map[string]any{"state": status, "udp": udp})
 }
 
-func (m *pairManager) touch(ticket, ip string, now time.Time) string {
+func (m *pairManager) participate(ticket, ip string, now time.Time, rtc bool) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p := m.current
 	if p == nil || ticket == "" || !now.Before(p.expires) {
-		return ""
+		return "", false
 	}
 	for i, key := range p.tickets {
 		if key != ticket || p.peers[i] != ip {
@@ -99,23 +145,24 @@ func (m *pairManager) touch(ticket, ip string, now time.Time) string {
 		}
 		p.seen[i] = now
 		if !p.running {
-			return "waiting"
+			return "waiting", p.udp
 		}
 		if p.started[i] {
-			return "used"
+			return "used", false
 		}
 		p.started[i] = true
-		return "start"
+		p.rtc[i] = rtc
+		return "start", p.udp && len(p.stun) > 0
 	}
-	return ""
+	return "", false
 }
 
-func (m *pairManager) create(base string, peers [2]string, revision string, now time.Time) (any, error) {
+func (m *pairManager) create(base string, peers [2]string, revision string, now time.Time, udp bool, stun []string) (any, error) {
 	u, err := url.Parse(base)
 	if err != nil || len(base) > 300 || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || base != u.Scheme+"://"+u.Host || u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback() {
 		return nil, errors.New("откройте панель по адресу шлюза, доступному обоим клиентам")
 	}
-	p := &pairSession{id: rand.Text(), tickets: [2]string{rand.Text(), rand.Text()}, peers: peers, revision: revision, expires: now.Add(3 * time.Minute)}
+	p := &pairSession{udp: udp, stun: stun, id: rand.Text(), tickets: [2]string{rand.Text(), rand.Text()}, peers: peers, revision: revision, expires: now.Add(3 * time.Minute)}
 	m.mu.Lock()
 	if m.current != nil && now.Before(m.current.expires) {
 		m.mu.Unlock()
@@ -137,7 +184,7 @@ func (m *pairManager) finish(p *pairSession) *pairEvidence {
 	if m.current == p {
 		m.current = nil
 	}
-	return &pairEvidence{p.started[0], p.started[1]}
+	return &pairEvidence{LANStarted: p.started[0], WGStarted: p.started[1], UDPRequested: p.udp, STUNTargets: len(p.stun), LANWebRTC: p.rtc[0], WGWebRTC: p.rtc[1]}
 }
 
 func (m *pairManager) admin(ctx context.Context, b map[string]json.RawMessage) (any, error) {
@@ -146,6 +193,10 @@ func (m *pairManager) admin(ctx context.Context, b map[string]json.RawMessage) (
 	}
 	read := func(k string) string { var s string; _ = json.Unmarshal(b[k], &s); return s }
 	action := read("action")
+	if action == "mine" {
+		ticket, role, udp := m.invitation(read("_directIP"), time.Now())
+		return map[string]any{"ticket": ticket, "role": role, "udp": udp}, nil
+	}
 	if action == "create" {
 		model := pathModel()
 		t, err := currentPathTopology(model)
@@ -156,7 +207,12 @@ func (m *pairManager) admin(ctx context.Context, b map[string]json.RawMessage) (
 		if err := p.validate(t, model, wgMod.Clients()); err != nil {
 			return nil, err
 		}
-		return m.create(read("_origin"), p.peers, t.Revision, time.Now())
+		udp := string(b["udp"]) == "true"
+		var stun []string
+		if udp {
+			stun = stunTargets(ctx)
+		}
+		return m.create(read("_origin"), p.peers, t.Revision, time.Now(), udp, stun)
 	}
 	now := time.Now()
 	m.mu.Lock()

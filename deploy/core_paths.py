@@ -37,19 +37,22 @@ def header(data, ethertype):
 TEST_TARGETS = (socket.inet_aton('1.1.1.1'), socket.inet_aton('1.0.0.1'))
 
 
-def header_filter(sock, paired):
+def header_filter(sock, paired, targets=TEST_TARGETS):
     # Classic socket BPF applies only to this reader. Truncate in the kernel
     # before queueing. In paired mode retain both directions across NAT.
-    accept = (0x06, 0, 0, 68)  # RET 68
-    program = [accept]
+    accept, reject = (0x06, 0, 0, 68), (0x06, 0, 0, 0)
+    # SOCK_DGRAM starts at L3. Ignore non-IP and protocols header() skips.
+    program = [(0x30, 0, 0, 0), (0x54, 0, 0, 0xf0),  # version
+               (0x15, 2, 0, 0x40), (0x15, 3, 0, 0x60), reject,
+               (0x30, 0, 0, 9), (0x05, 0, 0, 1),
+               (0x30, 0, 0, 6), (0x15, 2, 0, 6), (0x15, 1, 0, 17), reject, accept]
     if paired:
-        a, b = (int.from_bytes(addr, 'big') for addr in TEST_TARGETS)
-        program = [
-            (0x20, 0, 0, 12),  # LD IPv4 source
-            (0x15, 5, 0, a), (0x15, 4, 0, b),
-            (0x20, 0, 0, 16),  # LD IPv4 destination
-            (0x15, 2, 0, a), (0x15, 1, 0, b),
-            (0x06, 0, 0, 0), accept]
+        program = [(0x30, 0, 0, 0), (0x54, 0, 0, 0xf0), (0x15, 1, 0, 0x40), reject]
+        for offset in (12, 16):
+            program.append((0x20, 0, 0, offset))
+            for addr in targets:
+                program.extend([(0x15, 0, 1, int.from_bytes(addr, 'big')), accept])
+        program.append(reject)
     code = array.array('B', b''.join(struct.pack('=HBBI', *op) for op in program))
     # sock_fprog contains a native pointer. The kernel copies the instructions
     # during setsockopt. On restricted hosts userspace filtering still applies.
@@ -61,14 +64,25 @@ def header_filter(sock, paired):
         return False
 
 
-def headers(paired=False):
+def headers(paired=False, targets=TEST_TARGETS, queues=None):
     records = defaultdict(list)
     with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3)) as sock:
         # Request a larger private queue within the kernel limit. Drain bursts
         # without an extra poll syscall per packet. Do not change host sysctls.
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
         capacity = sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
-        filtered = header_filter(sock, paired)
+        # Bursts can exceed rmem_max even when average CPU use is low.
+        # Limit the override to this short-lived Linux socket. No sysctl writes.
+        if not paired and capacity < 4 << 20:
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, getattr(socket, 'SO_RCVBUFFORCE', 33), 2 << 20)
+                capacity = sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+            except OSError:
+                pass
+        filtered = header_filter(sock, paired, targets)
+        if queues:
+            read, status = queues
+            before = read()
         sock.setblocking(False)
         start = time.monotonic()
         count = 0
@@ -85,7 +99,7 @@ def headers(paired=False):
             count += 1
             if kind not in (0, 4) or iface == 'lo':
                 continue
-            if paired and (eth != 0x0800 or (raw[12:16] not in TEST_TARGETS and raw[16:20] not in TEST_TARGETS)):
+            if paired and (eth != 0x0800 or (raw[12:16] not in targets and raw[16:20] not in targets)):
                 continue
             parsed = header(raw, eth)
             if parsed:
@@ -94,7 +108,11 @@ def headers(paired=False):
         duration = round((time.monotonic() - start) * 1000)
         # SOL_PACKET / PACKET_STATISTICS includes drops on this socket only.
         packets, drops = struct.unpack('=II', sock.getsockopt(263, 6, 8))
-    return records, dict(durationMs=duration, drops=drops, capped=count == MAX_HEADERS,
+    counters = {}
+    if queues:
+        after = read()
+        counters = {f'queue{n}': status(n, before, after) for n in (200, 208)}
+    return records, dict(**counters, durationMs=duration, drops=drops, capped=count == MAX_HEADERS,
                          receiveBufferBytes=capacity, socketPackets=packets, headersRead=count, socketFilter=filtered)
 
 
@@ -151,9 +169,10 @@ def connections(family, records, attrs, dump):
     return found, False
 
 
-def measure(interfaces, attrs, dump, classifier, selected=None):
+def measure(interfaces, attrs, dump, classifier, selected=None, stun=None, queues=None):
     sources = {socket.inet_aton(ip) for ip in selected or ()}
-    records, stats = headers(bool(sources))
+    udp_targets = tuple(socket.inet_aton(ip) for ip in stun or ())
+    records, stats = headers(bool(sources), TEST_TARGETS + udp_targets, queues)
     rows, unavailable = [], []
     truncated = False
     try:
@@ -180,8 +199,11 @@ def measure(interfaces, attrs, dump, classifier, selected=None):
         for key, reply, mark, zone in entries:
             if zone or occurrences[key] != 1 or occurrences[reply] != 1:
                 continue
-            if sources and (key[0] not in sources or key[1] not in TEST_TARGETS or key[4] != b'\x01\xbb'):
-                continue
+            if sources:
+                https = key[1] in TEST_TARGETS and key[4] == b'\x01\xbb'
+                stun_probe = key[1] in udp_targets and key[2] == 17 and key[4] == b'\x0d\x96'
+                if key[0] not in sources or not (https or stun_probe):
+                    continue
             forward = pairs(records, key, reverse(reply))
             if not forward:
                 continue

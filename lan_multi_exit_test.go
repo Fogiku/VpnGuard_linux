@@ -187,13 +187,13 @@ for i in range(32):
 	}
 	// The test destinations live only on our isolated receiver. Exercise the
 	// real pinned policy and NAT for both transports and both ingress roles.
-	for _, target := range []string{"1.1.1.1", "1.0.0.1"} {
+	for _, target := range []string{"1.1.1.1", "1.0.0.1", "192.0.2.9"} {
 		kernelCommand(t, "nsenter", "-t", wanPID, "-n", "ip", "addr", "add", target+"/32", "dev", "peer0")
 		kernelCommand(t, "ip", "route", "add", target+"/32", "via", dest, "dev", "out0")
 	}
 	_, listen := kernelPython(t, wanPID, `import socket
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
-s.bind(('1.0.0.1',443))
+s.bind(('192.0.2.9',3478))
 print("ready")
 while True:
  data,addr=s.recvfrom(1024)
@@ -204,10 +204,10 @@ while True:
 	for _, pid := range []string{lanPID, wgPID} {
 		_, next := kernelPython(t, pid, `import socket,time
 for i in range(34):
- for target,typ in [('1.1.1.1',socket.SOCK_STREAM),('1.0.0.1',socket.SOCK_DGRAM)]:
+ for target,typ in [('1.1.1.1',socket.SOCK_STREAM),('192.0.2.9',socket.SOCK_DGRAM)]:
   with socket.socket(socket.AF_INET,typ) as s:
    s.settimeout(3)
-   s.connect((target,443))
+   s.connect((target,3478 if typ==socket.SOCK_DGRAM else 443))
    if typ==socket.SOCK_DGRAM:s.send(b'test')
    assert s.recv(64)
  if not i: print("ready")
@@ -216,10 +216,13 @@ for i in range(34):
 			t.Fatal("pair sender failed")
 		}
 	}
-	session := &pairSession{peers: [2]string{lan, wg}, revision: routeRevision(rt)}
+	session := &pairSession{udp: true, stun: []string{"192.0.2.9"}, peers: [2]string{lan, wg}, revision: routeRevision(rt)}
 	paired := measureClientPaths(t.Context(), session)
 	common := map[string]bool{}
 	for _, flow := range paired.Flows {
+		if (flow.Protocol == "udp") != flow.STUNTarget {
+			t.Fatal("incorrect probe type")
+		}
 		if flow.PolicyMatch != nil && *flow.PolicyMatch && flow.Rx > 0 && flow.Expected == "direct" {
 			common[flow.Ingress+"/"+flow.Protocol] = true
 		}

@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' https://1.1.1.1 https://1.0.0.1; base-uri 'none'; form-action 'none'">
 <title>VpnGuard · Проверка пути</title>
 <style>body{background:#07121d;color:#d9ecf8;font:17px/1.6 system-ui;margin:12vh auto;padding:0 6vw;max-width:34rem}h1{font-size:1.55rem}small{color:#65cced}progress{width:100%;accent-color:#21d3a8}</style>
-<script src="/core-join.js" defer></script></head>
+<script type="module" src="/core-join.js"></script></head>
 <body><small>VpnGuard · LAN / WireGuard</small><h1>Проверка пути</h1>
 <p id="message" role="status">Проверяем ссылку…</p><progress id="steps" max="10"></progress>
-<p>После подключения обоих устройств браузер несколько секунд запрашивает две страницы Cloudflare без передачи пароля и файлов. Сервис видит адрес выхода. Закройте вкладку, чтобы прервать запросы.</p></body></html>
+<p>После подключения обоих устройств браузер несколько секунд запрашивает две страницы Cloudflare без передачи пароля и файлов. При включённой проверке UDP браузер также обращается к Cloudflare STUN. Сервис видит адрес выхода. Закройте вкладку, чтобы прервать запросы.</p></body></html>

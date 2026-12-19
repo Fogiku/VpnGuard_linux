@@ -18,6 +18,7 @@ var corePathsScript string
 
 // Collector rows are local only. Do not embed them in the transferable report.
 type pathObservation struct {
+	stunTarget                           bool
 	Source, Ingress, Exit, Protocol, Tag string
 	Destination                          string
 	DestinationPort                      int
@@ -25,16 +26,24 @@ type pathObservation struct {
 	Tx, Rx, Asymmetric                   int
 }
 
+type pathQueue struct {
+	Bound    bool    `json:"bound"`
+	Sequence *uint64 `json:"sequenceDelta"`
+	Drops    *uint64 `json:"dropsDelta"`
+}
+
 type pathWindow struct {
-	SocketFilter       bool  `json:"socketFilter"`
-	ReceiveBufferBytes int   `json:"receiveBufferBytes"`
-	SocketPackets      int   `json:"socketPackets"`
-	HeadersRead        int   `json:"headersRead"`
-	Duration           int   `json:"durationMs"`
-	Drops              int   `json:"drops"`
-	Capped             bool  `json:"capped"`
-	Truncated          bool  `json:"truncated"`
-	Unavailable        []int `json:"unavailable"`
+	Queue200           *pathQueue `json:"queue200,omitempty"`
+	Queue208           *pathQueue `json:"queue208,omitempty"`
+	SocketFilter       bool       `json:"socketFilter"`
+	ReceiveBufferBytes int        `json:"receiveBufferBytes"`
+	SocketPackets      int        `json:"socketPackets"`
+	HeadersRead        int        `json:"headersRead"`
+	Duration           int        `json:"durationMs"`
+	Drops              int        `json:"drops"`
+	Capped             bool       `json:"capped"`
+	Truncated          bool       `json:"truncated"`
+	Unavailable        []int      `json:"unavailable"`
 }
 
 type clientPathReport struct {
@@ -46,6 +55,7 @@ type clientPathReport struct {
 }
 
 type clientPath struct {
+	STUNTarget  bool   `json:"stunTarget,omitempty"`
 	Endpoint    int    `json:"endpoint,omitempty"`
 	Client      int    `json:"client"`
 	Profile     int    `json:"profile,omitempty"`
@@ -184,7 +194,7 @@ func (t pathTopology) describe(rows []pathObservation, model Routes) []clientPat
 			continue
 		}
 		p := clientPath{
-			Client: ref(clients, r.Ingress+"/"+r.Source), Ingress: role, Family: family, Protocol: r.Protocol,
+			STUNTarget: r.stunTarget, Client: ref(clients, r.Ingress+"/"+r.Source), Ingress: role, Family: family, Protocol: r.Protocol,
 			Actual: interfaces[r.Exit], Tx: r.Tx, Rx: r.Rx, Asymmetric: r.Asymmetric,
 		}
 		if p.Actual == "" {
@@ -258,19 +268,24 @@ func measureClientPaths(ctx context.Context, p *pairSession) *clientPathReport {
 		report.Status = "noIngress"
 		return report
 	}
-	var filter []string
+	var filter, stun []string
 	if p != nil {
 		if p.validate(t, model, wgMod.Clients()) != nil {
 			report.Status = "changed"
 			return report
 		}
 		filter = p.peers[:]
+		stun = p.stun
 		report.Ingress = []string{"lan", "wg"}
 	}
-	input, _ := json.Marshal(map[string]any{"interfaces": interfaces, "selected": filter})
+	input, _ := json.Marshal(map[string]any{"interfaces": interfaces, "selected": filter, "stun": stun})
 	// Import the embedded reader without entering its CLI. No paths, filters,
 	// program text, or time limits can be supplied by an HTTP client.
-	script := "__name__='flow_snapshot'\n" + flowSnapshotScript + "\n" + corePathsScript + "\nprint(json.dumps(measure(attrs=attributes, dump=conntrack_dump, classifier=installed_classifier, **json.load(sys.stdin))))\n"
+	// Keep the inventory reader in its own namespace. Both samples use the
+	// same netlink counter semantics, but cover distinct time windows.
+	script := "__name__='flow_snapshot'\n" + flowSnapshotScript + "\n" + corePathsScript +
+		"\nfrom types import SimpleNamespace\ninv=SimpleNamespace(__name__='inventory')\nexec(" + strconv.Quote(coreSnapshotScript) + ",vars(inv))\n" +
+		"print(json.dumps(measure(attrs=attributes, dump=conntrack_dump, classifier=installed_classifier, queues=(lambda: inv.probe(inv.queue_readings),inv.queue_status), **json.load(sys.stdin))))\n"
 	raw, _, code := command.Run(ctx, 13*time.Second, string(input), "/usr/bin/python3", []string{"-I", "-B", "-c", script}, true, nil)
 	var sample struct {
 		pathWindow
@@ -287,12 +302,19 @@ func measureClientPaths(ctx context.Context, p *pairSession) *clientPathReport {
 	}
 	report.pathWindow = sample.pathWindow
 	if p != nil {
-		sample.Rows = slices.DeleteFunc(sample.Rows, func(row pathObservation) bool {
+		selectedRows := sample.Rows[:0]
+		for _, row := range sample.Rows {
 			role, family := t.source(row)
 			selected := (role == "lan" && row.Source == p.peers[0]) || (role == "wg" && row.Source == p.peers[1])
 			target := row.Destination == "1.1.1.1" || row.Destination == "1.0.0.1"
-			return !selected || family != 4 || !target || row.DestinationPort != 443
-		})
+			https := target && row.DestinationPort == 443
+			udp := row.Protocol == "udp" && row.DestinationPort == 3478 && slices.Contains(p.stun, row.Destination)
+			if selected && family == 4 && (https || udp) {
+				row.stunTarget = udp
+				selectedRows = append(selectedRows, row)
+			}
+		}
+		sample.Rows = selectedRows
 	}
 	report.Flows = t.describe(sample.Rows, model)
 	report.Status = "sample"

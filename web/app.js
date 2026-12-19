@@ -409,6 +409,7 @@ async function refreshState(force, signal) {
     if (ui.page !== page) return;
     ui.data = state;
   } catch (e) { $('agent').textContent = 'нет связи с агентом'; $('adot').className = 'dot l2'; return; }
+  $('pair-notice').hidden = !ui.data.pairInvitation;
   const olcModal = $('olc-install-modal');
   if (MODAL && olcModal && ui.data.olcInstall) olcModal.innerHTML = olcInstallHtml(ui.data.olcInstall);
   const pending = ui.data.routes.pending;
@@ -1716,6 +1717,7 @@ const { pRouteServices, trafficOptions } = createServicesPage({ ui, hero, setHtm
 const { pRoutes, editGlobalEgress } = createRoutesPage({ ui, ruleList, featureVisible, profileOrigin, lanStatusText, exitLabel, xopts, M, setHtml, hero, trafficOptions, decisions, toast, modal, post, get, render, RT, saveRT, ask, closeModal, globalModes });
 const { pAIJournal } = createJournalPage({ get, ui, M, moduleActionsHtml, aiAction, fieldsHtml, selectModuleTables, aiTable, blockHtml, setHtml, bindModule });
 const coreReport = createCoreReport({ modal, closeModal, requestCoreReport, requestCoreLabels });
+$('pair-open').onclick = () => coreReport.pair(get);
 const { pUpdates } = createUpdatesPage({ modal, closeModal, coreReport, exitLabel, ui, setHtml, developmentHtml, get, post, toast, ask });
 const { pLogs } = createLogsPage({ ui, busyUI, get, routeEventsHtml, decisions });
 startResources({ get });

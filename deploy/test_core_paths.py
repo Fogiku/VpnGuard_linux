@@ -66,9 +66,32 @@ class TestCorePaths(unittest.TestCase):
         with patch.object(paths.socket, 'socket') as create, patch.object(paths.select, 'select', return_value=([], [], [])), \
                 patch.object(paths.time, 'monotonic', return_value=1):
             sock = create.return_value.__enter__.return_value
-            sock.getsockopt.side_effect = [425984, paths.struct.pack('=II', 4, 3)]
+            sock.getsockopt.side_effect = [425984, 4194304, paths.struct.pack('=II', 4, 3)]
             sock.recvfrom.side_effect = [(bytes(12), ('lo', 0, 0)), BlockingIOError()]
             _, stats = paths.headers()
             sock.setblocking.assert_called_once_with(False)
             self.assertEqual(stats, dict(capped=False, headersRead=1, drops=3, socketPackets=4,
-                                         receiveBufferBytes=425984, durationMs=0, socketFilter=True))
+                                         receiveBufferBytes=4194304, durationMs=0, socketFilter=True))
+
+    def test_denied_buffer_override_and_queue_windows(self):
+        with patch.object(paths.socket,'socket') as create, patch.object(paths.select,'select',return_value=([],[],[])):
+            sock = create.return_value.__enter__.return_value
+            sock.getsockopt.side_effect = [425984, paths.struct.pack('=II', 0, 0)]
+            sock.setsockopt.side_effect = [None, PermissionError(), None]
+            sock.recvfrom.side_effect = BlockingIOError()
+            samples = iter((1, 2))
+            _, stats = paths.headers(queues=(lambda: next(samples), lambda num,a,b: (num,a,b)))
+            self.assertEqual(stats['receiveBufferBytes'],425984)
+            self.assertEqual(stats['queue208'], (208,1,2))
+            self.assertEqual(stats['queue200'], (200,1,2))
+
+    def test_stun_requires_selected_client_udp_port_and_resolved_target(self):
+        def entry(source='10.1.1.2',target='192.0.2.9',proto=17,port=3478):
+            key = (socket.inet_aton(source),socket.inet_aton(target),proto,b'aa',port.to_bytes(2,'big'))
+            return key,paths.reverse(key),0,0
+        data = [entry(),entry(source='10.1.1.3'),entry(target='192.0.2.8'),entry(proto=6),entry(port=3477)]
+        with patch.object(paths,'headers',return_value=({},{})), patch.object(paths,'connections',return_value=(data,False)), \
+                patch.object(paths,'pairs',return_value={('lan','wan'):1}):
+            for targets,num in ((None,0),(['192.0.2.9'],1)):
+                sample = paths.measure(['lan'],None,None,lambda:None,['10.1.1.2'],targets)
+                self.assertEqual(len(sample['rows']),num)

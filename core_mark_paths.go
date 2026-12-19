@@ -14,12 +14,14 @@ import (
 // Evidence for local routing only. The kernel's answer doesn't identify the
 // rule that won, or prove that a forwarded packet traversed this interface.
 type coreMarkCheck struct {
-	PairTargets       []*coreFIBResult `json:"pairTargets,omitempty"`
-	Control           *coreFIBResult   `json:"control"`
-	SocketsSeen       *int             `json:"socketsSeen"`
-	MeduzaProcessSeen bool             `json:"meduzaProcessSeen,omitempty"`
-	Socket            *coreFIBResult   `json:"socket"`
-	Sample            *socketEvidence  `json:"sample,omitempty"`
+	Rechecked          bool             `json:"rechecked,omitempty"`
+	EarlierSocketsSeen *int             `json:"earlierSocketsSeen,omitempty"`
+	PairTargets        []*coreFIBResult `json:"pairTargets,omitempty"`
+	Control            *coreFIBResult   `json:"control"`
+	SocketsSeen        *int             `json:"socketsSeen"`
+	MeduzaProcessSeen  bool             `json:"meduzaProcessSeen,omitempty"`
+	Socket             *coreFIBResult   `json:"socket"`
+	Sample             *socketEvidence  `json:"sample,omitempty"`
 }
 
 type socketEvidence struct {
@@ -164,6 +166,11 @@ func (report *coreRouteReport) checkMarkPaths(ctx context.Context) {
 		}
 		return data, true
 	}
+	readSockets := func() (string, bool) {
+		return collect("ss", "-H", "-4", "-n", "-t", "-u", "-a", "-e", "-p", "-O")
+	}
+	var retry *string
+	retried := false
 	var sockets string
 	var readable bool
 	count := 0
@@ -176,7 +183,7 @@ func (report *coreRouteReport) checkMarkPaths(ctx context.Context) {
 			break
 		}
 		if count == 0 {
-			sockets, readable = collect("ss", "-H", "-4", "-n", "-t", "-u", "-a", "-e", "-p", "-O")
+			sockets, readable = readSockets()
 		}
 		count++
 		lookup := func(tuple []string) *coreFIBResult {
@@ -190,7 +197,29 @@ func (report *coreRouteReport) checkMarkPaths(ctx context.Context) {
 		}
 		r.Check = &coreMarkCheck{Control: lookup([]string{"198.51.100.23"})}
 		if readable {
-			r.Check.checkSockets(ctx, markedSockets(sockets, r.Mark), lookup)
+			sample := markedSockets(sockets, r.Mark)
+			if sample.eligible == 0 && r.Check.Control != nil && !r.Check.Control.SameTable && ctx.Err() == nil {
+				// A short-lived socket may have been absent from the first dump.
+				// At most one extra ss invocation per report, within the same budget.
+				if !retried {
+					retried = true
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(300 * time.Millisecond):
+					}
+					if raw, ok := readSockets(); ok {
+						retry = &raw
+					}
+				}
+				if retry != nil {
+					first := sample.count
+					r.Check.EarlierSocketsSeen = &first
+					r.Check.Rechecked = true
+					sample = markedSockets(*retry, r.Mark)
+				}
+			}
+			r.Check.checkSockets(ctx, sample, lookup)
 		}
 		// Local FIB lookups only. The first targets in the paired browser
 		// experiment can have more-specific routes than the documentation IP.

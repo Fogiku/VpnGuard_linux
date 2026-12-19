@@ -7,6 +7,25 @@ export function reportSummary(report) {
   if (report.simulation) return 'Имитация. Сведения с физического шлюза не собирались.';
   const info = report.inventory;
   const notes = [];
+  const pair = report.pairCheck;
+  if (pair?.udpRequested) {
+    if (!pair.stunTargets) notes.push('UDP · шлюз не получил IPv4-адрес Cloudflare STUN. Проверка STUN пропущена.');
+    else if (pair.lanStarted && pair.wgStarted && (!pair.lanWebRTC || !pair.wgWebRTC)) {
+      notes.push('UDP · WebRTC недоступен на устройстве ' +
+        [!pair.lanWebRTC && 'LAN',!pair.wgWebRTC && 'WG'].filter(Boolean).join(' и ') + '.');
+    } else notes.push('Проверка STUN использует UDP/3478. Браузер и шлюз могут получить разные адреса DNS. Результат не подтверждает работу QUIC.');
+  }
+  for (const n of [200,208]) {
+    const counter = report.clientPaths?.['queue'+n];
+    if (counter?.bound) notes.push('NFQUEUE ' + n + ' за окно путей всех клиентов · прирост ' +
+      (counter.sequenceDelta ?? 'неизвестен') + ', потери ' + (counter.dropsDelta ?? 'неизвестны') + '.');
+  }
+  if (info.privilegeDirectives?.unitRead && info.service?.noNewPrivs === false) {
+    notes.push('NoNewPrivileges в шаблоне службы включён. ' +
+      (info.privilegeDirectives.override === false ? 'В дополнении он явно отключён.' :
+       info.privilegeDirectives.unit === false ? 'В файле службы он явно отключён.' :
+       'Сверьте локальную службу и дополнения с шаблоном установки.'));
+  }
   if (info.cpu?.model) notes.push(info.cpu.model + '.');
   const ram = info.memory?.MemTotalKiB;
   if (Number.isFinite(ram)) notes.push('ОЗУ ' + (ram / 1048576).toFixed(1) + ' ГиБ.');
@@ -33,6 +52,8 @@ export function reportSummary(report) {
       notes.push(prefix + 'Локальные запросы к таблице для целей мастера · ' +
         confirmed.length + ' из 2, выбрана другая таблица · ' + confirmed.filter(r => !r.sameTable).length + '.');
     }
+    if (check.rechecked) notes.push(prefix + 'Сокеты проверены повторно. В первом снимке с этой меткой · ' +
+      check.earlierSocketsSeen + ', во втором · ' + check.socketsSeen + '.');
     const sample = check.sample;
     const answered = sample ? sample.sameTable + sample.differentTable : Number(!!check.socket);
     if (!answered) {
@@ -56,6 +77,10 @@ export function reportSummary(report) {
   const ip6 = net?.ipv6Context;
   if (ip6) notes.push('IPv6 · пересылка ' + (ip6.forwarding == null ? 'неизвестна' : ip6.forwarding ? 'включена' : 'выключена') +
     ', адресов scope global · ' + (ip6.globalAddresses ?? '—') + ', маршрутов по умолчанию · ' + (ip6.unicastDefaults ?? '—') + '.');
+  for (const table of net?.inetEvidence?.tables || []) {
+    if (table.unitMentions?.length) notes.push('Дополнительная таблица inet (' + table.hooks.join(', ') +
+      ') упоминается в команде службы очереди ' + table.unitMentions.join(', ') + '. Авторство правил требует проверки.');
+  }
   const extraQueues = net?.inetEvidence?.tables?.flatMap(t => t.queues || []) ?? [];
   const shared = extraQueues.filter(q => q.number === 200).length;
   if (shared) notes.push('Дополнительные правила с NFQUEUE 200 · ' + shared + '. Повторная обработка пакетов требует проверки.');
@@ -63,7 +88,7 @@ export function reportSummary(report) {
     notes.push('Часть таблиц или очередей не вошла в отчёт.');
   }
   const otherQueue = net?.nfqueue?.queue208;
-  if (otherQueue?.bound) notes.push('NFQUEUE 208 · прирост счётчика ' + (otherQueue.sequenceDelta ?? '—') +
+  if (otherQueue?.bound) notes.push('NFQUEUE 208 · прирост счётчика за отдельный замер ' + (otherQueue.sequenceDelta ?? '—') +
     ', потери ' + (otherQueue.dropsDelta ?? '—') + '.');
   const queue = net?.nfqueue?.queue200;
   if (queue?.dropsDelta > 0) notes.push('Потери в NFQUEUE 200 за время замера · ' + queue.dropsDelta + '.');
@@ -151,7 +176,11 @@ export async function copyReport(field) {
 export function createCoreReport({ modal, closeModal, requestCoreReport, requestCoreLabels }) {
   let request, stopPair;
   function pair(get) {
-    stopPair = openPair({modal,closeModal,get,run:id => show({pairID:id})});
+    stopPair = openPair({modal,closeModal,get,run:(id,stop) => {
+      // The local participant must survive the transition between modals.
+      stopPair = null;
+      show({pairID:id,stop});
+    }});
   }
   function cancel() {
     stopPair?.();
@@ -177,6 +206,7 @@ export function createCoreReport({ modal, closeModal, requestCoreReport, request
         <button type="button" id="core-retry" hidden>Повторить</button>
         <button type="button" id="core-close">Закрыть</button></div>
       <p class="sub" role="status" id="core-feedback"></p>`);
+    if (session) stopPair = mode.stop;
     const field = $('core-json'), status = $('core-status'), feedback = $('core-feedback');
     const copy = $('core-copy'), save = $('core-save'), retry = $('core-retry');
     $('core-close').onclick = closeModal;

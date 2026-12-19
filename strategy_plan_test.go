@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -48,7 +49,12 @@ func TestScreenPlanOptions(t *testing.T) {
 	}
 	for _, p := range []screenPlan{screenGateway, screenLight, screenVideo, screenSTUN, screenVideo | screenSTUN} {
 		r := &rateRecorder{}
-		sample := sampleNetwork(t.Context(), 20*time.Millisecond, nil, r, p)
+		// The transport is synthetic. Scheduling delays on a busy test host
+		// must not consume one of the six simulated transfer windows.
+		var sample strategySample
+		synctest.Test(t, func(t *testing.T) {
+			sample = sampleNetwork(t.Context(), 20*time.Millisecond, nil, r, p)
+		})
 		sample.Hello = true
 		if p&screenSTUN != 0 && sample.good() {
 			t.Fatal("missing STUN replies counted")

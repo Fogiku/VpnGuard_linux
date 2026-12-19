@@ -24,19 +24,29 @@ export function readiness(report) {
   }
   const paired = report.pairCheck;
   const transports = {tcp:{common:0, verified:0}, udp:{common:0, verified:0}};
+  const stun = paired?.udpRequested ? {
+    lan:rows.some(r => r.ingress === 'lan' && r.stunTarget),
+    wg:rows.some(r => r.ingress === 'wg' && r.stunTarget),
+    common:0, verified:0
+  } : null;
   const comparison = { same: 0, different: 0, unknown: 0 };
   for (const group of groups.values()) {
     if (new Set(group.map(r => r.ingress)).size !== 2) continue;
     const counts = transports[group[0].protocol];
     if (counts) {
       counts.common++;
+      const isSTUN = stun && group.every(r => r.stunTarget && r.protocol === 'udp');
+      if (isSTUN) stun.common++;
       if ((!paired || (paired.lanStarted && paired.wgStarted)) &&
           new Set(group.map(r => r.currentPolicy)).size === 1 &&
           new Set(group.map(r => r.observedInterface)).size === 1 &&
           group.every(r => r.currentPolicy && r.policyInterfaceMatches === true &&
             r.observedInterface && !['shared','other'].includes(r.observedInterface) &&
             (!r.pinnedExit || (r.pinnedExit === r.currentPolicy && r.pinInterfaceMatches === true)) &&
-            r.returnPairs > 0 && !r.otherReturnPairs)) counts.verified++;
+            r.returnPairs > 0 && !r.otherReturnPairs)) {
+        counts.verified++;
+        if (isSTUN) stun.verified++;
+      }
     }
     if (group.some(r => !r.currentPolicy)) comparison.unknown++;
     else if (new Set(group.map(r => r.currentPolicy)).size === 1) comparison.same++;
@@ -52,7 +62,7 @@ export function readiness(report) {
     otherTimers: info.activeTimers?.other ?? null,
     sample: sample?.status || 'notRequested',
     limited: sample?.status === 'sample' ? !!(sample.drops || sample.capped || sample.truncated || sample.unavailable?.length) : null,
-    paths, comparison, transports,
+    paths, comparison, transports, stun,
     pairedStarted: paired ? !!(paired.lanStarted && paired.wgStarted) : null,
     archiveChecked: !!report.lastVerifiedArchive,
     ipv4: {
@@ -97,6 +107,11 @@ export function readinessText(g) {
         lines.push(proto.toUpperCase() + ' · ' + (count.common ?
           'совпали политика, интерфейс и двусторонний путь для ' + count.verified + ' из ' + count.common + ' общих назначений.' :
           'нет общих назначений для оценки.'));
+      }
+      if (g.stun) {
+        const seen = flag => flag ? 'виден' : 'не замечен';
+        lines.push('Путь к цели STUN · LAN ' + seen(g.stun.lan) + ', WG ' + seen(g.stun.wg) +
+          '. Подтверждено общих двусторонних путей · ' + g.stun.verified + ' из ' + g.stun.common + '.');
       }
       lines.push(c.same + c.different + c.unknown ?
         'LAN и WG в одном профиле для одинаковых адреса, протокола и порта · одинаковый выход по политике ' +
