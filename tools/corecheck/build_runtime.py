@@ -8,6 +8,7 @@ from pathlib import Path
 import selectors
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,18 @@ def check_closed_output(binary, cwd):
         raise RuntimeError(f"closed stdout at ready: {result}")
 
 
+def check_inherited_socket(binary, cwd):
+    # Local socketpair only. No listener or gateway is involved.
+    child, peer = socket.socketpair()
+    with child, peer:
+        for mode, kwargs in (("--check", {"pass_fds": (child.fileno(),)}),
+                             ("--run", {"stdin": child})):
+            result = subprocess.run([binary, mode], cwd=cwd, env={}, capture_output=True,
+                                    timeout=TIMEOUT, **kwargs)
+            if result.returncode != 1 or result.stdout or b"inherited socket" not in result.stderr:
+                raise RuntimeError(f"unexpected result with inherited socket: {result}")
+
+
 def run_once(binary, cwd, sig, close_reader=False, soak=None):
     with subprocess.Popen([binary, "--run"], cwd=cwd, env={}, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
@@ -122,6 +135,7 @@ def smoke(binary, cwd, cycles):
     check_state(first, "ready")
     check_state(last, "stopped")
 
+    check_inherited_socket(binary, cwd)
     check_closed_output(binary, cwd)
     run_once(binary, cwd, signal.SIGTERM, close_reader=True)
     signals = (signal.SIGTERM, signal.SIGINT)
@@ -132,7 +146,8 @@ def smoke(binary, cwd, cycles):
         raise RuntimeError("runtime created files in its working directory")
     return {"sigterm": (cycles + 1) // 2, "sigint": cycles // 2,
             "threads_min": min(observed), "threads_max": max(observed),
-            "credentials_checked": True, "closed_pipe": ["ready", "stopped"]}
+            "credentials_checked": True, "inherited_socket_rejected": True,
+            "closed_pipe": ["ready", "stopped"]}
 
 
 def check_graph(deps):

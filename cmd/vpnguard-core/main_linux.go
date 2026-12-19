@@ -41,6 +41,9 @@ func run(check bool) error {
 	if err := checkPrivileges(string(status)); err != nil {
 		return err
 	}
+	if err := checkSockets(); err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

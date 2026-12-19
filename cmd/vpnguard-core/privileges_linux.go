@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Check real, effective, saved and filesystem IDs. CapBnd is a ceiling,
@@ -43,6 +45,34 @@ func checkPrivileges(status string) error {
 	}
 	if len(required) > 0 {
 		return fmt.Errorf("incomplete credentials in process status")
+	}
+	return nil
+}
+
+// Even without any networking imports, the parent can pass a live socket.
+// Check all descriptors, including standard streams, before reporting ready.
+func checkSockets() error {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		fd, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			return err
+		}
+		var stat syscall.Stat_t
+		err = syscall.Fstat(fd, &stat)
+		if err == syscall.EBADF {
+			// ReadDir has already closed its own directory descriptor.
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect descriptor: %w", err)
+		}
+		if stat.Mode&syscall.S_IFMT == syscall.S_IFSOCK {
+			return fmt.Errorf("isolated mode rejects an inherited socket")
+		}
 	}
 	return nil
 }
