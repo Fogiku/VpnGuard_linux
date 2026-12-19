@@ -22,9 +22,17 @@ func TestCoreReportIsolatedKernel(t *testing.T) {
 	oldS, oldDir, oldSim := S, DataDir, Sim
 	S, DataDir, Sim = realSys{}, t.TempDir(), false
 	t.Cleanup(func() { S, DataDir, Sim = oldS, oldDir, oldSim })
+	// Minimal test kernels may have veth but no dummy driver. These probes
+	// only consult the FIB. Both endpoints stay in the disposable namespace.
+	if os.Getenv("VPNGUARD_CORE_REPORT_VETH") == "1" {
+		t.Log("using isolated veth pair")
+		kernelCommand(t, "ip", "link", "add", "sampleA", "type", "veth", "peer", "name", "sampleB")
+	} else {
+		kernelCommand(t, "ip", "link", "add", "sampleA", "type", "dummy")
+		kernelCommand(t, "ip", "link", "add", "sampleB", "type", "dummy")
+	}
 	for _, args := range []string{
-		"link set lo up", "link add sampleA type dummy", "link set sampleA up",
-		"link add sampleB type dummy", "link set sampleB up",
+		"link set lo up", "link set sampleA up", "link set sampleB up",
 		"addr add 192.0.2.1/24 dev sampleA", "addr add 203.0.113.1/24 dev sampleB",
 		"-4 route add default dev sampleA", "-4 route add default dev sampleB table 52807",
 		"-4 rule add priority 1201 fwmark 0x40000000/0x40000000 lookup main",

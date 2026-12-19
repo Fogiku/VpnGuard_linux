@@ -53,13 +53,28 @@ class StorageDesign(unittest.TestCase):
 
     def test_fencing(self):
         db = self.database("executor.sql")
-        db.execute("INSERT INTO authority VALUES ('network','legacy',1,'enabled')")
+        db.execute("INSERT INTO authority VALUES ('network','legacy',1,'blocked')")
+        db.execute("UPDATE authority SET state='enabled'")
         prepare = "INSERT INTO attempts VALUES (?,'apply','network',?,?,'plan','set','prepared')"
         db.execute(prepare, ("one", "legacy", 1))
         with self.assertRaises(sqlite3.IntegrityError):
             db.execute(prepare, ("one", "legacy", 1))
         with self.assertRaises(sqlite3.IntegrityError):
             db.execute("UPDATE authority SET owner='core.policy'")
+        db.execute("UPDATE authority SET state='draining'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute(prepare, ("two", "legacy", 1))
+        transfer = "UPDATE authority SET owner='core.policy',epoch=2,state='blocked'"
+        for status in ("prepared", "unknown"):
+            db.execute("UPDATE attempts SET status=?", (status,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(transfer)
+        # Independent read-back resolved the ambiguous result.
+        db.execute("UPDATE attempts SET status='executed'")
+        for stmt in ("DELETE FROM attempts", "UPDATE attempts SET epoch=2",
+                     "UPDATE attempts SET status='prepared'", "UPDATE attempts SET plan_digest='other'"):
+            with self.subTest(stmt=stmt), self.assertRaises(sqlite3.IntegrityError):
+                db.execute(stmt)
         db.execute("UPDATE authority SET owner='core.policy',epoch=2,state='blocked'")
         with self.assertRaises(sqlite3.IntegrityError):
             db.execute(prepare, ("two", "core.policy", 2))
@@ -67,4 +82,40 @@ class StorageDesign(unittest.TestCase):
         for owner, epoch in (("legacy", 1), ("legacy", 2), ("core.policy", 1)):
             with self.assertRaises(sqlite3.IntegrityError):
                 db.execute(prepare, ("two", owner, epoch))
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute(prepare.replace("INSERT", "INSERT OR REPLACE"), ("one", "core.policy", 2))
         db.execute(prepare, ("two", "core.policy", 2))
+
+    def test_transfer_cannot_skip_quiescence_or_reuse_an_epoch(self):
+        db = self.database("executor.sql")
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO authority VALUES ('network','legacy',1,'enabled')")
+        db.execute("INSERT INTO authority VALUES ('network','legacy',1,'blocked')")
+        db.execute("UPDATE authority SET state='enabled'")
+        for stmt in (
+            "UPDATE authority SET owner='core.policy',epoch=2,state='enabled'",
+            "UPDATE authority SET owner='core.policy',epoch=2,state='blocked'",
+            "UPDATE authority SET domain='other'",
+            "DELETE FROM authority",
+            "INSERT OR REPLACE INTO authority VALUES ('network','other',1,'blocked')",
+        ):
+            with self.subTest(stmt=stmt), self.assertRaises(sqlite3.IntegrityError):
+                db.execute(stmt)
+        db.execute("UPDATE authority SET state='draining'")
+        for stmt in ("UPDATE authority SET state='enabled'",
+                     "UPDATE authority SET owner='core.policy',state='blocked'",
+                     "UPDATE authority SET owner='core.policy',epoch=2,state='enabled'"):
+            with self.subTest(stmt=stmt), self.assertRaises(sqlite3.IntegrityError):
+                db.execute(stmt)
+        db.execute("UPDATE authority SET owner='core.policy',epoch=2,state='blocked'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("UPDATE authority SET owner='other',state='enabled'")
+        db.execute("UPDATE authority SET state='enabled'")
+        db.execute("UPDATE authority SET state='draining'")
+        db.execute("UPDATE authority SET owner='legacy',epoch=3,state='blocked'")
+        db.execute("UPDATE authority SET state='enabled'")
+        prepare = "INSERT INTO attempts VALUES (?,'compensate','network',?,?,'plan','set','prepared')"
+        for owner, epoch in (("legacy", 1), ("core.policy", 2)):
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(prepare, ("rollback", owner, epoch))
+        db.execute(prepare, ("rollback", "legacy", 3))
