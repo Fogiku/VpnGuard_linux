@@ -27,6 +27,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Cache pinned SQLite test dependencies before offline checks
+        env:
+          GOWORK: 'off'
+        run: |
+          go list -buildvcs=false -mod=readonly -deps -test ./internal/core/store > /dev/null
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
       - name: Check package boundaries and isolated lifecycle
         env:
           GOPROXY: 'off'

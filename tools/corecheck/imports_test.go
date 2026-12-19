@@ -31,7 +31,7 @@ var edges = map[string][]string{
 	"internal/core/config":     {"contracts"},
 	"internal/core/operation":  {},
 	"internal/core/reconcile":  {"internal/core/state"},
-	"internal/core/store":      {"contracts", "internal/core/kernel"},
+	"internal/core/store":      {"contracts", "internal/core/kernel", "internal/core/operation"},
 	"internal/core/management": {"contracts", "internal/core/kernel"},
 	"internal/netapi":          {"contracts"},
 	"internal/executor/broker": {"internal/netapi", "contracts"},
@@ -59,8 +59,10 @@ func allowed(dir, target string) bool {
 		if from == "legacy" {
 			return true
 		}
-		// Initially no third-party imports in the new packages. Explicitly
-		// review exceptions when selecting the IPC and storage libraries.
+		// Only the isolated metadata store may import the SQLite driver.
+		if dir == "internal/core/store" && target == "github.com/ncruces/go-sqlite3/driver" {
+			return true
+		}
 		if target == "C" || target == "unsafe" {
 			return false
 		}
@@ -165,6 +167,9 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/routing", "vpnguard/contractsExtra", false},
 		{"internal/core/operation", "vpnguard/internal/core/store", false},
 		{"internal/core/operation", "os", false},
+		{"internal/core/store", "vpnguard/internal/core/operation", true},
+		{"internal/core/store", "github.com/ncruces/go-sqlite3/driver", true},
+		{"internal/core/kernel", "github.com/ncruces/go-sqlite3/driver", false},
 		{"internal/core/reconcile", "vpnguard/internal/core/state", true},
 		{"internal/core/state", "vpnguard/internal/core/reconcile", false},
 		{"internal/core/reconcile", "vpnguard/internal/executor/linux", false},
