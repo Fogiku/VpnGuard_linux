@@ -39,6 +39,7 @@ jobs:
             --soak-seconds 20 --warmup-seconds 3 --sample-seconds 5
           cd "$RUNNER_TEMP/core-runtime"
           sha256sum -c SHA256SUMS
+          sha256sum SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: vpnguard-core-test-linux-${{ matrix.arch }}
@@ -51,6 +52,9 @@ jobs:
           path: ${{ runner.temp }}/core-received/
       - name: Verify the downloaded test artifact against the local build
         run: |
+          pin=$(sha256sum "$RUNNER_TEMP/core-runtime/SHA256SUMS" | cut -d' ' -f1)
+          python3 tools/corecheck/verify_runtime.py "$RUNNER_TEMP/core-received" \
+            --arch "${{ matrix.arch }}" --source "$GITHUB_SHA" --manifest-sha256 "$pin"
           cd "$RUNNER_TEMP/core-received"
           cmp "$RUNNER_TEMP/core-runtime/SHA256SUMS" SHA256SUMS
           sha256sum -c SHA256SUMS
