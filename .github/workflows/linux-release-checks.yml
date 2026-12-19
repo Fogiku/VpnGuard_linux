@@ -122,6 +122,8 @@ jobs:
             echo "Unexpected dependency from the 1.9 agent into Platform Core"
             exit 1
           fi
+      - name: Rebuild the 1.9 agent without Platform Core files
+        run: python3 tools/corecheck/check_agent_build.py
       - name: Check the administrative boundary on the built simulator
         run: |
           go build -o "$RUNNER_TEMP/vpnguard-smoke" .
