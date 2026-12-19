@@ -61,6 +61,7 @@ Linux и хранилище метаданных могут прерваться
 | `sdk` | `contracts` |
 | `modules/<id>`, `adapters/<id>` | `contracts`, `sdk` |
 | `internal/core/kernel`, `internal/core/routing`, `internal/core/state`, `internal/core/config`, `internal/netapi` | `contracts` |
+| `internal/core/reconcile` | `internal/core/state` |
 | `internal/core/store`, `internal/core/management` | `contracts`, `internal/core/kernel` |
 | `internal/executor/broker`, `internal/executor/linux` | `contracts`, `internal/netapi` |
 | `cmd/vpnguard-core` | Компоненты Core, `contracts` и `internal/netapi` |
