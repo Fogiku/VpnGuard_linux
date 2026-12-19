@@ -62,6 +62,8 @@ Linux и хранилище метаданных могут прерваться
 | `modules/<id>`, `adapters/<id>` | `contracts`, `sdk` |
 | `internal/core/kernel`, `internal/core/routing`, `internal/core/state`, `internal/core/config`, `internal/netapi` | `contracts` |
 | `internal/core/reconcile` | `internal/core/state` |
+| `internal/core/recovery` | `internal/core/operation`, `internal/core/kernel`. Доступ к журналу через интерфейс чтения и подтверждения |
+| `internal/core/integration` | Только тестовые файлы. Разрешены `internal/core/kernel`, `internal/core/recovery`, `internal/core/operation`, `internal/core/store` |
 | `internal/core/operation` | Только стандартная библиотека |
 | `internal/core/store` | `contracts`, `internal/core/kernel`, `internal/core/operation`. Только корневому пакету хранилища доступен драйвер `github.com/ncruces/go-sqlite3/driver` |
 | `internal/core/management` | `contracts`, `internal/core/kernel` |
