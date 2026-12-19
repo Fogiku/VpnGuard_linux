@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 import runtime_soak
 
@@ -25,8 +26,36 @@ TIMEOUT = 10
 
 def check_state(line, state):
     expected = {"schema": "vpnguard.core-runtime.v1", "mode": "isolated", "state": state}
-    if json.loads(line) != expected:
-        raise RuntimeError(f"expected {state}, got {line!r}")
+
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise RuntimeError("duplicate lifecycle field")
+        return obj
+
+    if not line.endswith(b"\n") or line.count(b"\n") != 1 or len(line) > 4096:
+        raise RuntimeError(f"expected one complete {state} line")
+    if json.loads(line.decode("utf-8"), object_pairs_hook=unique) != expected:
+        raise RuntimeError(f"expected {state} notification")
+
+
+def read_ready(selector, stdout):
+    # A pipe read need not contain the whole line. Fragmentation must neither
+    # reset the timeout nor let an unterminated record count as readiness.
+    deadline = time.monotonic() + TIMEOUT
+    line = bytearray()
+    while len(line) < 4096:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not selector.select(remaining):
+            raise TimeoutError("no complete readiness notification")
+        data = os.read(stdout.fileno(), 4096 - len(line))
+        if not data:
+            raise RuntimeError("runtime closed stdout before ready")
+        line.extend(data)
+        if b"\n" in line:
+            check_state(line, "ready")
+            return
+    raise RuntimeError("readiness notification too long")
 
 
 def check_credentials(status):
@@ -86,9 +115,7 @@ def run_once(binary, cwd, sig, close_reader=False, soak=None):
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdout, selectors.EVENT_READ)
-                if not selector.select(TIMEOUT):
-                    raise TimeoutError("no readiness notification")
-                check_state(os.read(proc.stdout.fileno(), 4096), "ready")
+                read_ready(selector, proc.stdout)
                 selector.register(proc.stderr, selectors.EVENT_READ)
 
                 def wait(seconds):
@@ -122,7 +149,7 @@ def run_once(binary, cwd, sig, close_reader=False, soak=None):
 def smoke(binary, cwd, cycles):
     def invoke(*args):
         return subprocess.run([binary, *args], cwd=cwd, env={}, capture_output=True,
-                              timeout=TIMEOUT, text=True)
+                              timeout=TIMEOUT)
 
     for args in ([], ["--unknown"], ["--check", "--run"]):
         result = invoke(*args)
@@ -131,7 +158,7 @@ def smoke(binary, cwd, cycles):
     result = invoke("--check")
     if result.returncode or result.stderr:
         raise RuntimeError(result.stderr)
-    first, last = result.stdout.splitlines()
+    first, last = result.stdout.splitlines(keepends=True)
     check_state(first, "ready")
     check_state(last, "stopped")
 

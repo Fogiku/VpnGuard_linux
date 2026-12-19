@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import build_runtime as runtime
 
@@ -35,11 +35,29 @@ class IsolatedRuntime(unittest.TestCase):
 
     def test_lifecycle_record(self):
         line = '{"schema":"vpnguard.core-runtime.v1","mode":"isolated","state":"ready"}'
-        runtime.check_state(line, "ready")
+        runtime.check_state(line.encode() + b"\n", "ready")
         for actual in (line.replace("isolated", "other"), line.replace("ready", "stopped"),
                        line.replace("v1", "v2"), line[:-1] + ',"unexpected":true}'):
             with self.assertRaises(RuntimeError):
-                runtime.check_state(actual, "ready")
+                runtime.check_state(actual.encode() + b"\n", "ready")
+        for actual in (line, line + "\n\n", line + "\n" + line + "\n",
+                       '{"state":"stopped",' + line[1:] + "\n"):
+            with self.subTest(actual=actual), self.assertRaises(RuntimeError):
+                runtime.check_state(actual.encode(), "ready")
+
+    def test_fragmented_readiness_and_eof(self):
+        selector, stream = Mock(), Mock()
+        chunks = [b'{"schema":"vpnguard.core-runtime.v1",', b'"mode":"isolated","state":"ready"}', b"\n"]
+        with patch.object(runtime.os, "read", side_effect=chunks):
+            runtime.read_ready(selector, stream)
+        for incomplete in ([chunks[0], b""], [b"x" * 4096]):
+            with patch.object(runtime.os, "read", side_effect=incomplete), self.assertRaises(RuntimeError):
+                runtime.read_ready(selector, stream)
+
+    def test_fragment_does_not_restart_the_timeout(self):
+        with patch.object(runtime.time, "monotonic", side_effect=[0, 1, runtime.TIMEOUT]), \
+                patch.object(runtime.os, "read", return_value=b"{"), self.assertRaises(TimeoutError):
+            runtime.read_ready(Mock(), Mock())
 
     def test_commit_is_not_claimed_for_unverified_sources(self):
         with tempfile.TemporaryDirectory() as root, patch.object(runtime, "ROOT", Path(root)), \
