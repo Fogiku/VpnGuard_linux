@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 
+import runtime_soak
+
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMAND = "cmd/vpnguard-core"
@@ -65,7 +67,7 @@ def check_closed_output(binary, cwd):
         raise RuntimeError(f"closed stdout at ready: {result}")
 
 
-def run_once(binary, cwd, sig, close_reader=False):
+def run_once(binary, cwd, sig, close_reader=False, soak=None):
     with subprocess.Popen([binary, "--run"], cwd=cwd, env={}, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
@@ -74,9 +76,19 @@ def run_once(binary, cwd, sig, close_reader=False):
                 if not selector.select(TIMEOUT):
                     raise TimeoutError("no readiness notification")
                 check_state(os.read(proc.stdout.fileno(), 4096), "ready")
-                if selector.select(0.1):
-                    raise RuntimeError("runtime did not wait for a signal")
-            threads = check_threads(proc.pid)
+                selector.register(proc.stderr, selectors.EVENT_READ)
+
+                def wait(seconds):
+                    if selector.select(seconds):
+                        raise RuntimeError("runtime exited or produced output before a signal")
+
+                if soak:
+                    result = runtime_soak.measure(
+                        *soak, wait, lambda: runtime_soak.snapshot(proc.pid, check_threads)
+                    )
+                else:
+                    wait(0.1)
+                    result = check_threads(proc.pid)
             if close_reader:
                 proc.stdout.close()
             proc.send_signal(sig)
@@ -88,7 +100,7 @@ def run_once(binary, cwd, sig, close_reader=False):
                 if proc.returncode or error:
                     raise RuntimeError(f"exit {proc.returncode} after {sig.name}: {error!r}")
                 check_state(output, "stopped")
-            return threads
+            return result
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -142,12 +154,12 @@ def source_commit():
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
     if git("status", "--porcelain", "--untracked-files=all", "--", "go.mod", *PACKAGES,
-           "tools/corecheck/build_runtime.py"):
+           "tools/corecheck/build_runtime.py", "tools/corecheck/runtime_soak.py"):
         return None
     return git("rev-parse", "HEAD")
 
 
-def build(out, cycles=2, expected_arch=None):
+def build(out, cycles=2, expected_arch=None, soak=None):
     if sys.platform != "linux" or os.geteuid() == 0:
         raise SystemExit("use a non-root Linux build runner")
     out.mkdir(parents=True, exist_ok=True)
@@ -192,15 +204,22 @@ def build(out, cycles=2, expected_arch=None):
         empty.mkdir()
         checks = smoke(binary, empty, cycles)
         digest = hashlib.sha256(binary.read_bytes()).hexdigest()
-        shutil.copy2(binary, out / BINARY)
         report = {"schema": "vpnguard.core-check.v1", "mode": "isolated",
                   "source": source, "go": go("env", "GOVERSION").strip(),
                   "target": "linux/" + arch, "sha256": digest,
                   "identical_builds": True, "lifecycle": checks}
+        if soak:
+            print(f"Observing one idle Core for {soak[0]} seconds after warmup", flush=True)
+            report["soak"] = run_once(binary, empty, signal.SIGTERM, soak=soak)
+            if any(empty.iterdir()):
+                raise RuntimeError("runtime created files during observation")
         evidence = out / "checks.json"
+        shutil.copy2(binary, out / BINARY)
         evidence.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="ascii")
         sums = f"{digest}  {BINARY}\n{hashlib.sha256(evidence.read_bytes()).hexdigest()}  checks.json\n"
         (out / "SHA256SUMS").write_text(sums, encoding="ascii")
+        if soak and report["soak"]["rss_24h_within_10_percent"] is False:
+            raise RuntimeError("24-hour RSS growth exceeds 10%, see checks.json")
         print(f"PASS check, SIGTERM, SIGINT, sha256={digest}")
 
 
@@ -209,7 +228,27 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path, metavar="EMPTY_DIRECTORY")
     parser.add_argument("--cycles", type=int, default=2, help="alternating SIGTERM / SIGINT runs")
     parser.add_argument("--expect-arch", choices=("amd64", "arm64"))
+    parser.add_argument("--soak-seconds", type=int, help="observe one additional process for up to 24 h")
+    parser.add_argument("--warmup-seconds", type=int, help="warmup before the first reading (default 60)")
+    parser.add_argument("--sample-seconds", type=int, help="sampling interval (default up to 60)")
     args = parser.parse_args()
     if args.cycles < 2:
         parser.error("at least two cycles are required to test both signals")
-    build(args.out.resolve(), args.cycles, args.expect_arch)
+    soak = None
+    if args.soak_seconds is not None:
+        warmup = args.warmup_seconds if args.warmup_seconds is not None else 60
+        interval = args.sample_seconds if args.sample_seconds is not None else min(60, args.soak_seconds)
+        soak = (args.soak_seconds, warmup, interval)
+        try:
+            runtime_soak.validate(*soak)
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif args.warmup_seconds is not None or args.sample_seconds is not None:
+        parser.error("warmup and sample intervals require --soak-seconds")
+
+    def terminate(signum, frame):
+        # Unwind run_once so an interrupted long test cannot leave an idle child.
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, terminate)
+    build(args.out.resolve(), args.cycles, args.expect_arch, soak)

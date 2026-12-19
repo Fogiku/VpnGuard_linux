@@ -34,7 +34,9 @@ jobs:
         run: go test -count=1 -mod=readonly ./tools/corecheck ./cmd/vpnguard-core ./internal/core/...
       - name: Build offline and exercise the unprivileged process
         run: |
-          python3 tools/corecheck/build_runtime.py "$RUNNER_TEMP/core-runtime" --cycles 100 --expect-arch "${{ matrix.arch }}"
+          python3 tools/corecheck/build_runtime.py "$RUNNER_TEMP/core-runtime" \
+            --cycles 100 --expect-arch "${{ matrix.arch }}" \
+            --soak-seconds 20 --warmup-seconds 3 --sample-seconds 5
           cd "$RUNNER_TEMP/core-runtime"
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
