@@ -60,6 +60,12 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
+		if from == "cmd/vpnguard-core" || from == "internal/core/kernel" {
+			// The stage 02 runtime has no process launcher, listeners or plugins.
+			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
+				return false
+			}
+		}
 		if from == "contracts" || from == "internal/core/routing" {
 			switch target {
 			case "os", "os/exec", "syscall", "net", "net/http", "plugin":
@@ -156,6 +162,15 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/kernel", "vpnguard/adapters/legacy", false},
 		{"internal/core/unknown", "fmt", false},
 		{"cmd/vpnguard-core", "vpnguard/internal/core/store", true},
+		{"cmd/vpnguard-core", "vpnguard", false},
+		{"cmd/vpnguard-core", "vpnguard/internal/provider/meduza", false},
+		{"cmd/vpnguard-core", "vpnguard/modules/zapret", false},
+		{"cmd/vpnguard-core", "net/http", false},
+		{"cmd/vpnguard-core", "os/exec", false},
+		{"internal/core/kernel", "net", false},
+		{"internal/core/kernel", "os/exec", false},
+		{"internal/core/kernel", "plugin", false},
+		{"internal/legacy", "vpnguard/cmd/vpnguard-core", false},
 		{"cmd/vpnguard-core", "vpnguard/internal/executor/broker", false},
 		{"internal/executor/broker", "vpnguard/internal/netapi", true},
 		{"contracts", "vpnguard/internal/core/kernel", false},
