@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from build_release import release_changes
-from publish_release import git, promote
+from build_release import installer_checksums, release_changes
+from publish_release import git, promote, verify_installer
 
 
 class PublicationTests(unittest.TestCase):
@@ -13,6 +13,17 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(release_changes(log, "1.9.27"), ["First", "Second"])
         with self.assertRaises(ValueError):
             release_changes(log, "1.9.2")
+
+    def test_installer_manifest_must_match_exactly(self):
+        source = Path(__file__).resolve().parents[1]
+        entries = installer_checksums(source)
+        verify_installer(source, {"installer": entries})
+        for payload in ({}, {"installer": None}, {"installer": {}},
+                        {"installer": {**entries, "other": "0"*64}},
+                        {"installer": {**entries, "core.go": "0"*64}},
+                        {"installer": {k: v for k, v in entries.items() if k != "deploy/install_ubuntu.py"}}):
+            with self.subTest(payload=payload), self.assertRaisesRegex(RuntimeError, "installer manifest"):
+                verify_installer(source, payload)
 
     def test_parallel_commit_rejects_entire_publication(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

@@ -11,6 +11,8 @@ import time
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
+from build_release import installer_checksums
+
 REPO = "Fogiku/VpnGuard_linux"
 URL = f"https://github.com/{REPO}.git"
 API = f"https://api.github.com/repos/{REPO}/actions/workflows/linux-release-checks.yml/runs"
@@ -42,6 +44,13 @@ def promote(source, version, sha, binary_sha, publish):
     git(source, "push", "--atomic", *([] if publish else ["--dry-run"]), "origin", *refs)
 
 
+def verify_installer(source, manifest):
+    # Re-read the pinned source checkout after building. Missing, stale and
+    # extra installer entries must all stop promotion before any ref is sent.
+    if manifest.get("installer") != installer_checksums(source):
+        raise RuntimeError("installer manifest does not match the candidate checkout")
+
+
 def prepare(branch, version, sha, publish):
     wait_checks(branch, sha)
     with tempfile.TemporaryDirectory(prefix="vpnguard-release-", ignore_cleanup_errors=True) as tmp:
@@ -63,6 +72,7 @@ def prepare(branch, version, sha, publish):
         manifest = json.loads((binaries / "manifest.json").read_bytes())
         if manifest["source"] != sha or manifest["version"] != version or not manifest["changes"]:
             raise RuntimeError("manifest does not describe candidate")
+        verify_installer(source, manifest)
         files = ["manifest.json"]
         for arch in ("amd64", "arm64"):
             name = "vpnguard-linux-" + arch
