@@ -14,6 +14,9 @@ import (
 )
 
 func main() {
+	// A disconnected reader must surface as an encoder error (exit 1),
+	// including when it closes stdout between ready and stopped.
+	signal.Ignore(syscall.SIGPIPE)
 	if len(os.Args) != 2 || (os.Args[1] != "--check" && os.Args[1] != "--run") {
 		fmt.Fprintln(os.Stderr, "usage: vpnguard-core --check | --run")
 		os.Exit(2)

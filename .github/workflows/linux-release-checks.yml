@@ -11,7 +11,15 @@ permissions:
 
 jobs:
   core-runtime:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -26,15 +34,27 @@ jobs:
         run: go test -count=1 -mod=readonly ./tools/corecheck ./cmd/vpnguard-core ./internal/core/...
       - name: Build offline and exercise the unprivileged process
         run: |
-          python3 tools/corecheck/build_runtime.py "$RUNNER_TEMP/core-runtime"
+          python3 tools/corecheck/build_runtime.py "$RUNNER_TEMP/core-runtime" --cycles 100 --expect-arch "${{ matrix.arch }}"
           cd "$RUNNER_TEMP/core-runtime"
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: vpnguard-core-test-linux-amd64
+          name: vpnguard-core-test-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/core-runtime/
           if-no-files-found: error
           retention-days: 7
+      - uses: actions/download-artifact@v4
+        with:
+          name: vpnguard-core-test-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/core-received/
+      - name: Verify the downloaded test artifact against the local build
+        run: |
+          cd "$RUNNER_TEMP/core-received"
+          cmp "$RUNNER_TEMP/core-runtime/SHA256SUMS" SHA256SUMS
+          sha256sum -c SHA256SUMS
+          chmod u+x vpnguard-core
+          env -i ./vpnguard-core --check
+          cat checks.json
   core-contracts:
     runs-on: ubuntu-24.04
     steps:
