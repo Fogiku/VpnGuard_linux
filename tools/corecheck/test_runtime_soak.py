@@ -1,5 +1,6 @@
 """Exercise the proposed RSS criterion with a deterministic clock."""
 
+import json
 from pathlib import Path
 import signal
 import tempfile
@@ -74,6 +75,45 @@ class RuntimeSoak(unittest.TestCase):
             binary.chmod(0o700)
             with self.assertRaisesRegex(RuntimeError, "before a signal"):
                 runtime.run_once(binary, root, signal.SIGTERM, soak=(10, 1, 5))
+
+    def test_live_journal_matches_samples_and_never_replaces_a_file(self):
+        clock = Clock()
+        report = {"source": "a" * 40, "target": "linux/amd64", "sha256": "b" * 64}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "progress.jsonl"
+            timing = (11, 1, 5)
+            with soak.journal(path, report, timing) as emit:
+                report["soak"] = soak.measure(*timing, clock.wait, lambda: {"rss_kib": 100},
+                                              clock.time, on_sample=emit)
+                live = [json.loads(line) for line in path.read_text().splitlines()]
+                self.assertEqual(live[0]["source"], report["source"])
+                self.assertEqual(live[1:], [dict(event="sample", **s) for s in report["soak"]["samples"]])
+            saved = path.read_text()
+            self.assertEqual(json.loads(saved.splitlines()[-1]),
+                             {"event": "observation_complete", "samples": 4, "rss_24h_within_10_percent": None})
+            with self.assertRaises(FileExistsError), soak.journal(path, report, timing):
+                self.fail("overwrote the prior run")
+            self.assertEqual(path.read_text(), saved)
+
+    def test_interruption_has_no_success_record_or_exception_details(self):
+        report = {"source": None, "target": "linux/amd64", "sha256": "b" * 64}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "progress.jsonl"
+            with self.assertRaises(KeyboardInterrupt), soak.journal(path, report, (10, 1, 5)) as emit:
+                emit({"elapsed_ms": 0, "rss_kib": 100})
+                raise KeyboardInterrupt("local-path")
+            data = path.read_text()
+            self.assertNotIn("local-path", data)
+            self.assertEqual([json.loads(s)["event"] for s in data.splitlines()],
+                             ["start", "sample", "interrupted"])
+
+    def test_journal_requires_observation_and_separate_location(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runtime.os, "geteuid", return_value=1000):
+            out = Path(tmp) / "out"
+            with self.assertRaisesRegex(SystemExit, "outside"):
+                runtime.build(out, soak=(10, 1, 5), progress=out / "log")
+            with self.assertRaisesRegex(SystemExit, "soak"):
+                runtime.build(out, progress=Path(tmp) / "log")
 
     def test_invalid_timing(self):
         for args in [(0, 1, 1), (86401, 1, 1), (60, 0, 1), (60, 1, 0), (5, 1, 6), (90, 1, 61)]:

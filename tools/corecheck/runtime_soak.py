@@ -1,11 +1,40 @@
 """Measure one idle stage 02 process, without adding telemetry to Core."""
 
+from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import time
 
 
 DAY = 24 * 60 * 60
+
+
+@contextmanager
+def journal(path, report, timing):
+    """Keep live measurements outside the signed-off artifact directory."""
+    if path is None:
+        yield None
+        return
+
+    duration, warmup, interval = timing
+    with path.open("x", encoding="ascii") as output:
+        def record(event, **fields):
+            output.write(json.dumps({"event": event, **fields}) + "\n")
+            output.flush()
+
+        record("start", schema="vpnguard.core-observation.v1", source=report["source"],
+               target=report["target"], sha256=report["sha256"], duration_s=duration,
+               warmup_s=warmup, interval_s=interval)
+        try:
+            yield lambda sample: record("sample", **sample)
+        except BaseException:
+            record("interrupted")
+            raise
+        # run_once has checked the final message and exit code at this point.
+        result = report["soak"]
+        record("observation_complete", samples=len(result["samples"]),
+               rss_24h_within_10_percent=result["rss_24h_within_10_percent"])
 
 
 def rss_kib(rollup):
@@ -40,13 +69,15 @@ def validate(duration, warmup, interval):
         raise ValueError("use 1–86400 seconds, a positive warmup and a sample interval of 1–60 seconds within the run")
 
 
-def measure(duration, warmup, interval, wait, sample, clock=time.monotonic):
+def measure(duration, warmup, interval, wait, sample, clock=time.monotonic, *, on_sample=None):
     """wait(seconds) must abort on unexpected output or premature child exit."""
     validate(duration, warmup, interval)
     wait(warmup)
     baseline = sample()
     start = clock()
     samples = [dict(baseline, elapsed_ms=0)]
+    if on_sample:
+        on_sample(samples[0])
     # Anchor to the first reading, so time spent in /proc does not accumulate.
     offset = 0
     while offset < duration:
@@ -59,6 +90,8 @@ def measure(duration, warmup, interval, wait, sample, clock=time.monotonic):
         if elapsed < offset or elapsed >= offset + interval:
             raise RuntimeError("missed sampling deadline")
         samples.append(dict(reading, elapsed_ms=int(elapsed * 1000)))
+        if on_sample:
+            on_sample(samples[-1])
 
     first, last = baseline["rss_kib"], samples[-1]["rss_kib"]
     # Apply the proposed threshold to the unrounded end-to-start ratio only
