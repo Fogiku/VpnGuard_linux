@@ -29,6 +29,7 @@ var edges = map[string][]string{
 	"internal/core/routing":    {"contracts"},
 	"internal/core/state":      {"contracts"},
 	"internal/core/config":     {"contracts"},
+	"internal/core/reconcile":  {"internal/core/state"},
 	"internal/core/store":      {"contracts", "internal/core/kernel"},
 	"internal/core/management": {"contracts", "internal/core/kernel"},
 	"internal/netapi":          {"contracts"},
@@ -62,13 +63,14 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		if from == "cmd/vpnguard-core" || from == "internal/core/kernel" || from == "internal/core/state" || from == "internal/core/config" {
+		pure := from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
+		if from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
 				return false
 			}
 		}
-		if from == "contracts" || from == "internal/core/routing" || from == "internal/core/state" || from == "internal/core/config" {
+		if from == "contracts" || from == "internal/core/routing" || pure {
 			switch target {
 			case "os", "os/exec", "syscall", "net", "net/http", "plugin":
 				return false
@@ -160,6 +162,12 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/routing", "vpnguard/internal/executor/linux", false},
 		{"internal/core/routing", "os/exec", false},
 		{"internal/core/routing", "vpnguard/contractsExtra", false},
+		{"internal/core/reconcile", "vpnguard/internal/core/state", true},
+		{"internal/core/state", "vpnguard/internal/core/reconcile", false},
+		{"internal/core/reconcile", "vpnguard/internal/executor/linux", false},
+		{"internal/core/reconcile", "vpnguard/internal/core/config", false},
+		{"internal/core/reconcile", "os", false},
+		{"internal/core/reconcile", "net/http", false},
 		{"internal/core/config", "vpnguard/contracts", true},
 		{"internal/core/config", "vpnguard/internal/core/state", false},
 		{"internal/core/config", "vpnguard/internal/core/store", false},
