@@ -2,7 +2,7 @@
 
 19 декабря 2026 года · A01, A04 · исполнители Core и Release · [План](PLAN.md) · [Протокол G1](DESIGN_CHECKS.md)
 
-**[Локальные проверки на базе 1.9.185](../engineering/TEST_REPORT.md) завершены.** Для приёмки нужны ревизия изменений, результат CI по коммиту и решение G1. На момент последней полевой проверки на N100 работал агент 1.9.183. Изменения [PR №26](https://github.com/Fogiku/VpnGuard_linux/pull/26) объединены в `495143e` после [проверки CI](https://github.com/Fogiku/VpnGuard_linux/actions/runs/50461788935). Тестовая команда Core остаётся вне обновлений агента 1.9.
+**[Локальные проверки на базе 1.9.185](../engineering/TEST_REPORT.md) завершены.** [PR №27](https://github.com/Fogiku/VpnGuard_linux/pull/27) прошёл [все 12 проверок](https://github.com/Fogiku/VpnGuard_linux/actions/runs/50495549838). Для приёмки нужны ревизия изменений и решение G1. На момент последней полевой проверки на N100 работал агент 1.9.183. Изменения [PR №26](https://github.com/Fogiku/VpnGuard_linux/pull/26) объединены в `495143e` после [проверки CI](https://github.com/Fogiku/VpnGuard_linux/actions/runs/50461788935). Тестовая команда Core остаётся вне обновлений агента 1.9.
 
 ## ADR-07 · параллельная работа над этапами 01 и 02
 
@@ -21,6 +21,9 @@
 Нужны Go версии из go.mod или совместимой более новой версии и Python 3.11 или новее для всех инструментов проверки. Из корня репозитория под обычной учётной записью с доступным /proc выполните следующие команды.
 
 ```sh
+# Для тестов хранилища этапа 03 заранее загрузить закреплённые версии модулей.
+GOWORK=off go list -buildvcs=false -mod=readonly -deps -test ./internal/core/store > /dev/null
+go mod verify
 out=$(mktemp -d)
 GOWORK=off GOPROXY=off go test -mod=readonly -count=1 ./cmd/vpnguard-core ./internal/core/... ./tools/corecheck
 python3 tools/corecheck/build_runtime.py "$out" --cycles 100

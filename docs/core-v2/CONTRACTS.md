@@ -60,12 +60,17 @@ Linux и хранилище метаданных могут прерваться
 | `contracts` | Нет |
 | `sdk` | `contracts` |
 | `modules/<id>`, `adapters/<id>` | `contracts`, `sdk` |
-| `internal/core/kernel`, `internal/core/routing`, `internal/netapi` | `contracts` |
-| `internal/core/store`, `internal/core/management` | `contracts`, `internal/core/kernel` |
+| `internal/core/kernel`, `internal/core/routing`, `internal/core/state`, `internal/core/config`, `internal/netapi` | `contracts` |
+| `internal/core/reconcile` | `internal/core/state` |
+| `internal/core/recovery` | `internal/core/operation`, `internal/core/kernel`. Доступ к журналу через интерфейс чтения и подтверждения |
+| `internal/core/integration` | Только тестовые файлы. Разрешены `internal/core/kernel`, `internal/core/recovery`, `internal/core/operation`, `internal/core/store` |
+| `internal/core/operation` | Только стандартная библиотека |
+| `internal/core/store` | `contracts`, `internal/core/kernel`, `internal/core/operation`. Только корневому пакету хранилища доступен драйвер `github.com/ncruces/go-sqlite3/driver` |
+| `internal/core/management` | `contracts`, `internal/core/kernel` |
 | `internal/executor/broker`, `internal/executor/linux` | `contracts`, `internal/netapi` |
 | `cmd/vpnguard-core` | Компоненты Core, `contracts` и `internal/netapi` |
 | `cmd/vpnguard-net` | Оба компонента исполнителя и `internal/netapi` |
 
-Остальные текущие пакеты составляют прежний контур. До пересмотра границ нет прямых импортов между ним и новыми ролями. Новые сторонние зависимости требуют явного изменения списка при выборе библиотек. Есть дополнительные ограничения системных импортов в контрактах и маршрутизации.
+До интеграции пакет internal/core/config изолирован от команды запуска, состояния, хранилища и системных вызовов. Остальные текущие пакеты составляют прежний контур. До пересмотра границ нет прямых импортов между ним и новыми ролями. Новые сторонние зависимости требуют явного изменения списка при выборе библиотек. Есть дополнительные ограничения системных импортов в контрактах и маршрутизации.
 
-Проверка разбирает прямые импорты исходных Go-файлов, включая тесты и платформенные файлы. Пропускается содержимое vendor, testdata, node_modules и скрытых каталогов. В изолированной команде и ядре пока запрещены прямые импорты net и его подпакетов, os/exec и plugin. На [этапе 02](STAGE02.md) дополнительно проверяются реальные графы зависимостей команды и агента 1.9. Статические ограничения импортов сами по себе не обеспечивают изоляцию процессов.
+Проверка разбирает прямые импорты исходных Go-файлов, включая тесты и платформенные файлы. Пропускается содержимое vendor, testdata, node_modules и скрытых каталогов. Пакет `internal/core/state` изолирован от ядра, БД и исполнителя до интеграции. В нём, в изолированной команде и ядре пока запрещены прямые импорты net и его подпакетов, os/exec и plugin. На [этапе 02](STAGE02.md) дополнительно проверяются реальные графы зависимостей команды и агента 1.9. Статические ограничения импортов сами по себе не обеспечивают изоляцию процессов.
