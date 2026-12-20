@@ -26,6 +26,8 @@ var edges = map[string][]string{
 	"internal/core/pilot":       {"internal/core/workflow", "internal/core/kernel", "internal/core/config", "internal/core/state", "internal/core/profile", "internal/core/reconcile", "internal/core/operation", "internal/core/recovery", "internal/core/store"},
 	"internal/core/simulator":   {"internal/core/pilot", "internal/core/config", "internal/core/recovery", "internal/core/operation"},
 	"internal/core/integration": {"internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/lifecycle":   {"contracts"},
+	"internal/core/moduletest":  {"contracts", "sdk", "internal/core/lifecycle"},
 	"contracts":                 {},
 	"sdk":                       {"contracts"},
 	"modules":                   {"contracts", "sdk"},
@@ -72,7 +74,7 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		pure := from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
+		pure := from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
 		if from == "internal/core/simulator" || from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
@@ -116,7 +118,7 @@ func check(tree fs.FS) ([]string, error) {
 			return nil
 		}
 		dir := path.Dir(name)
-		if role(dir) == "internal/core/integration" && !strings.HasSuffix(name, "_test.go") {
+		if (role(dir) == "internal/core/integration" || role(dir) == "internal/core/moduletest") && !strings.HasSuffix(name, "_test.go") {
 			violations = append(violations, name+": integration is test-only")
 		}
 		if role(dir) == "unassigned" {
@@ -239,6 +241,21 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/executor/broker", "vpnguard/internal/netapi", true},
 		{"contracts", "vpnguard/internal/core/kernel", false},
 		{"sdk", "vpnguard/internal/netapi", false},
+		{"sdk/v1", "vpnguard/contracts/rpc", true},
+		{"sdk/v1", "vpnguard/internal/core/lifecycle", false},
+		{"modules/probe", "vpnguard/sdk/v1", true},
+		{"modules/probe", "vpnguard/internal/core/lifecycle", false},
+		{"contracts/rpc", "vpnguard/sdk/v1", false},
+		{"internal/core/lifecycle", "vpnguard/contracts/manifest", true},
+		{"internal/core/lifecycle", "vpnguard/contracts/rpc", true},
+		{"internal/core/lifecycle", "vpnguard/internal/core/pilot", false},
+		{"internal/core/lifecycle", "vpnguard/modules/probe", false},
+		{"internal/core/lifecycle", "vpnguard/sdk/v1", false},
+		{"internal/core/lifecycle", "os/exec", false},
+		{"internal/core/lifecycle", "net/http", false},
+		{"internal/core/pilot", "vpnguard/internal/core/lifecycle", false},
+		{"internal/core/moduletest", "vpnguard/sdk/v1", true},
+		{"internal/core/moduletest", "vpnguard/internal/core/store", false},
 		{"modules/test", "vpnguard/sdk", true},
 		{"modules/test", "vpnguard/modules/test/sub", true},
 		{"modules/test", "vpnguard/modules/other", false},
@@ -255,8 +272,10 @@ func TestBoundaryFixtures(t *testing.T) {
 }
 
 func TestIntegrationOnlyContainsTests(t *testing.T) {
-	problems, err := check(fstest.MapFS{"internal/core/integration/main.go": {Data: []byte("package integration")}})
-	if err != nil || len(problems) != 1 || !strings.Contains(problems[0], "test-only") {
-		t.Fatal(problems, err)
+	for _, dir := range []string{"integration", "moduletest"} {
+		problems, err := check(fstest.MapFS{"internal/core/" + dir + "/main.go": {Data: []byte("package " + dir)}})
+		if err != nil || len(problems) != 1 || !strings.Contains(problems[0], "test-only") {
+			t.Fatal(problems, err)
+		}
 	}
 }

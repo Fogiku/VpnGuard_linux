@@ -38,7 +38,7 @@ jobs:
         env:
           GOPROXY: 'off'
           GOWORK: 'off'
-        run: go test -count=1 -mod=readonly ./tools/corecheck ./cmd/vpnguard-core ./internal/core/...
+        run: go test -count=1 -mod=readonly ./tools/corecheck ./cmd/vpnguard-core ./internal/core/... ./contracts/... ./sdk/...
       - name: Build offline and exercise the unprivileged process
         run: |
           python3 tools/corecheck/build_runtime.py "$RUNNER_TEMP/core-runtime" \
@@ -72,6 +72,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Validate Core design contracts and offline inventory
         run: |
           python3 -m venv "$RUNNER_TEMP/corecheck"
