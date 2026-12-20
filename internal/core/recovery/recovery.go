@@ -1,5 +1,5 @@
 // Package recovery gates startup on fresh, independently verified observations.
-// It deliberately has no interface for dispatch, compensation or new admissions.
+// It never dispatches an apply command or admits a new operation.
 package recovery
 
 import (
@@ -17,9 +17,15 @@ const ServiceID = "policy.recovery"
 
 var ErrPending = errors.New("policy recovery incomplete")
 
+// ErrNeedsCancel requests one conditional cancellation and a fresh probe.
+// Only the reader that verified an owned partial effect may request this.
+// The first observation cannot be used to resolve the changed checkpoint.
+var ErrNeedsCancel = errors.New("partial effect requires durable cancellation")
+
 type Journal interface {
 	Pending(context.Context, string) ([]string, error)
 	Get(context.Context, string) (op.Record, error)
+	CancelPending(context.Context, op.Record) (op.Record, error)
 	ResolvePending(context.Context, op.Record, op.Evidence) (op.Record, error)
 }
 
@@ -83,8 +89,19 @@ func Recover(ctx context.Context, j Journal, read Reader) (Summary, error) {
 			if r.ID != id || r.Terminal() {
 				return s, op.ErrConflict
 			}
+			probe := func() (op.Evidence, error) {
+				return read(ctx, Probe{r.ID, r.Request.Scope, r.Plan.Generation, r.Plan.Epoch, slices.Clone(r.Plan.Resources)})
+			}
 			start := time.Now().UTC()
-			fact, readErr := read(ctx, Probe{r.ID, r.Request.Scope, r.Plan.Generation, r.Plan.Epoch, slices.Clone(r.Plan.Resources)})
+			fact, readErr := probe()
+			if readErr == ErrNeedsCancel && r.Claimed && !r.Cancelled {
+				r, err = j.CancelPending(ctx, r)
+				if err != nil {
+					return s, err
+				}
+				start = time.Now().UTC()
+				fact, readErr = probe()
+			}
 			if err := ctx.Err(); err != nil {
 				return s, err
 			}

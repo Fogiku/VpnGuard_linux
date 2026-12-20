@@ -24,6 +24,7 @@ import (
 // Journal is the subset of the durable store used by this owner.
 type Journal interface {
 	LoadHead(context.Context, string, []byte) (store.Head, error)
+	History(context.Context, string, int64, int) (store.HistoryPage, error)
 	Lookup(context.Context, op.Request) (op.Record, bool, error)
 	Admit(context.Context, op.Request, op.Plan) (op.Record, bool, error)
 	Advance(context.Context, string, op.Action, op.Evidence) (op.Record, error)
@@ -48,19 +49,27 @@ func Open(ctx context.Context, db Journal, scope string, baseline config.Setting
 	if err != nil {
 		return nil, err
 	}
-	tail, ok := strings.CutPrefix(string(h.Target), "probe-pool/1/"+scope+"/")
-	s := config.Settings{Schema: 1}
-	if !ok {
-		return nil, store.ErrIntegrity
-	}
-	if _, err = fmt.Sscanf(tail, "%d/%d", &s.Parallel, &s.TimeoutMS); err != nil || !bytes.Equal(h.Target, profile.Normalized(scope, s)) {
-		return nil, store.ErrIntegrity
+	s, err := parseSettings(scope, h.Target)
+	if err != nil {
+		return nil, err
 	}
 	p, err := profile.Resume(scope, config.Revision{Number: uint64(h.Revision), Settings: s}, uint64(max(1, h.Generation)))
 	if err != nil {
 		return nil, err
 	}
 	return &Coordinator{db: db, scope: scope, p: p}, nil
+}
+
+func parseSettings(scope string, data []byte) (config.Settings, error) {
+	tail, ok := strings.CutPrefix(string(data), "probe-pool/1/"+scope+"/")
+	s := config.Settings{Schema: 1}
+	if !ok {
+		return config.Settings{}, store.ErrIntegrity
+	}
+	if _, err := fmt.Sscanf(tail, "%d/%d", &s.Parallel, &s.TimeoutMS); err != nil || !bytes.Equal(data, profile.Normalized(scope, s)) {
+		return config.Settings{}, store.ErrIntegrity
+	}
+	return s, nil
 }
 
 func (c *Coordinator) Snapshot() profile.Snapshot {

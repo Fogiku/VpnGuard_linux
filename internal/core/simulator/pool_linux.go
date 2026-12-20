@@ -21,13 +21,13 @@ import (
 // and latest effect receipt share one atomic file. This is not a Linux WAL.
 type Pool struct{ Directory string }
 type Receipt struct {
-	Scope, Owner    string
-	Epoch           int64
-	Generation      int64
-	ID              string
-	Before, Actual  config.Settings
-	Partial, Sealed bool
-	Writes, Undos   uint64
+	Scope, Owner           string
+	Epoch                  int64
+	Generation             int64
+	ID                     string
+	Before, Target, Actual config.Settings
+	Partial, Sealed        bool
+	Writes, Undos          uint64
 }
 
 func (s Pool) update(ctx context.Context, init bool, fn func(*Receipt) error) (Receipt, error) {
@@ -114,9 +114,13 @@ func (s Pool) Transfer(ctx context.Context, owner string, epoch int64) error {
 	return err
 }
 
+func (r Receipt) effect() pilot.Effect {
+	return pilot.Effect{ID: r.ID, Generation: r.Generation, Before: r.Before, Target: r.Target, Partial: r.Partial, Sealed: r.Sealed}
+}
+
 func (r Receipt) observation() pilot.Observation {
 	now := time.Now().UTC()
-	return pilot.Observation{Scope: r.Scope, Owner: r.Owner, Epoch: r.Epoch, Actual: r.Actual, Recorded: now, Expires: now.Add(10 * time.Second)}
+	return pilot.Observation{Scope: r.Scope, Owner: r.Owner, Epoch: r.Epoch, Actual: r.Actual, Receipt: r.effect(), Recorded: now, Expires: now.Add(10 * time.Second)}
 }
 
 func (s Pool) Inspect(ctx context.Context, scope string) (pilot.Observation, error) {
@@ -149,13 +153,16 @@ func (s Pool) write(ctx context.Context, c pilot.Change, partial bool) error {
 	defer cancel()
 	_, err := s.update(ctx, false, func(r *Receipt) error {
 		p := c.Probe
-		if !r.permits(p) || p.Generation <= r.Generation || r.Actual != c.Before || r.Partial {
+		if !r.permits(p) || p.Generation <= r.Generation || r.Actual != c.Before || r.Partial || r.Generation != 0 && !r.Sealed {
 			return op.ErrConflict
 		}
 		if !time.Now().Before(c.Until) {
 			return op.ErrExpired
 		}
-		r.Before, r.Actual = r.Actual, c.After
+		if partial && (c.After.Parallel == c.Before.Parallel || c.After.TimeoutMS == c.Before.TimeoutMS) {
+			return op.ErrInvalid
+		}
+		r.Before, r.Target, r.Actual = r.Actual, c.After, c.After
 		r.Generation, r.ID, r.Sealed, r.Partial = p.Generation, p.ID, false, partial
 		if partial {
 			r.Actual.TimeoutMS = r.Before.TimeoutMS
@@ -173,8 +180,14 @@ func (s Pool) write(ctx context.Context, c pilot.Change, partial bool) error {
 // cannot apply after Core has observed the previous settings and released it.
 func (s Pool) Seal(ctx context.Context, p recovery.Probe) (pilot.Observation, error) {
 	r, err := s.update(ctx, false, func(r *Receipt) error {
-		if !r.permits(p) || p.Generation < r.Generation || p.Generation == r.Generation && p.ID != r.ID || r.Partial {
+		if !r.permits(p) || p.Generation < r.Generation || p.Generation == r.Generation && p.ID != r.ID {
 			return op.ErrConflict
+		}
+		if p.Generation > r.Generation {
+			if r.Partial || r.Generation != 0 && !r.Sealed {
+				return op.ErrConflict
+			}
+			r.Before, r.Target = r.Actual, config.Settings{}
 		}
 		r.Generation, r.ID, r.Sealed = p.Generation, p.ID, true
 		return nil
@@ -185,12 +198,21 @@ func (s Pool) Seal(ctx context.Context, p recovery.Probe) (pilot.Observation, er
 	return r.observation(), nil
 }
 
-func (s Pool) Undo(ctx context.Context, p recovery.Probe) error {
+// Undo never accepts a probe alone. A stale grant, an intervening transfer
+// or a changed receipt prevents even an otherwise valid inverse write.
+func (s Pool) Undo(ctx context.Context, c pilot.Compensation) error {
+	ctx, cancel := context.WithDeadline(ctx, c.Until)
+	defer cancel()
 	_, err := s.update(ctx, false, func(r *Receipt) error {
-		if !r.permits(p) || r.Generation != p.Generation || r.ID != p.ID || !r.Partial || r.Sealed {
+		p := c.Probe
+		if !r.permits(p) || r.Generation != p.Generation || r.ID != p.ID || !r.Partial || !r.Sealed ||
+			r.effect() != c.Effect || r.Actual != c.Actual {
 			return op.ErrConflict
 		}
-		r.Actual, r.Partial, r.Sealed = r.Before, false, true
+		if !time.Now().Before(c.Until) {
+			return op.ErrExpired
+		}
+		r.Actual, r.Partial = r.Before, false
 		r.Undos++
 		return nil
 	})

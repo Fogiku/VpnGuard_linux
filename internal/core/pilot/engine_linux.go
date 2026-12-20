@@ -26,6 +26,25 @@ type Observation struct {
 	Epoch             int64
 	Actual            config.Settings
 	Recorded, Expires time.Time
+	Receipt           Effect
+}
+
+// Effect identifies the executor's independently persisted write. A sealed
+// grant with zero Target was closed before any write.
+type Effect struct {
+	ID              string
+	Generation      int64
+	Before, Target  config.Settings
+	Sealed, Partial bool
+}
+
+// Compensation authorizes only the inverse of this precise partial effect.
+// The executor must match all fields again under its mutation lock.
+type Compensation struct {
+	Probe  recovery.Probe
+	Effect Effect
+	Actual config.Settings
+	Until  time.Time
 }
 
 // Change is a single-use grant. The executor rechecks ownership, generation,
@@ -41,26 +60,13 @@ type Executor interface {
 	Apply(context.Context, Change) error
 	// Seal must close the grant against late writes before observing.
 	Seal(context.Context, recovery.Probe) (Observation, error)
-	Undo(context.Context, recovery.Probe) error
+	Undo(context.Context, Compensation) error
 }
 
 func (v Observation) valid(scope string, epoch int64, start time.Time) bool {
 	now := time.Now()
 	return v.Scope == scope && v.Owner == Writer && v.Epoch == epoch && epoch > 0 &&
 		!v.Recorded.Before(start) && !v.Recorded.After(now) && now.Before(v.Expires)
-}
-
-func sealed(ctx context.Context, e Executor, p recovery.Probe) (Observation, op.Evidence, error) {
-	start := time.Now()
-	v, err := e.Seal(ctx, p)
-	if err != nil {
-		return v, op.Evidence{}, err
-	}
-	if !v.valid(p.Scope, p.Epoch, start) {
-		return v, op.Evidence{}, state.ErrUnverified
-	}
-	return v, op.Evidence{ID: p.ID, Epoch: p.Epoch, Generation: p.Generation,
-		Digest: op.Digest(profile.Normalized(v.Scope, v.Actual)), Recorded: v.Recorded, Expires: v.Expires, Fenced: true, Verified: true}, nil
 }
 
 // Build a fresh read-only comparison view. It never writes Applied.
@@ -145,15 +151,13 @@ func (o *Owner) execute(ctx context.Context, cmd workflow.Command) Result {
 			return Result{ID: r.ID, Phase: r.Phase, Err: errors.Join(applyErr, err)}
 		}
 		o.progress(cancelled)
-		if repair != nil {
-			applyErr = errors.Join(applyErr, o.exec.Undo(ctx, probe))
-		}
+		r = cancelled
 	}
 	next, err := o.c.Check(ctx, r.ID, func(ctx context.Context, p recovery.Probe) (config.Settings, op.Evidence, error) {
 		if repair != nil && !errors.Is(applyErr, ErrPartial) {
 			o.progress(op.Record{ID: p.ID, Phase: op.Verifying})
 		}
-		v, f, err := sealed(ctx, o.exec, p)
+		v, f, err := o.readBack(ctx, p, r, nil)
 		if err == nil && repair != nil && v.Actual == cmd.Request.Settings {
 			after, e := comparison(d, v)
 			if e != nil || !repair.Verified(after, effect, time.Now()) {

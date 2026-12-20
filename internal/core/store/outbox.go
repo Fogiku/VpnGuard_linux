@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	op "vpnguard/internal/core/operation"
 )
@@ -37,7 +38,7 @@ func positions(ctx context.Context, tx *sql.Tx, scope string) (Batch, error) {
 	if err != nil {
 		return Batch{}, err
 	}
-	if b.Cursor > b.Watermark {
+	if b.Cursor > b.Watermark || b.Watermark > 1<<53-1 {
 		return Batch{}, ErrIntegrity
 	}
 	return b, nil
@@ -58,41 +59,64 @@ func (s *Store) PolicyBatch(ctx context.Context, scope string, limit int) (Batch
 	if err != nil {
 		return Batch{}, err
 	}
-	want := min(int64(limit), b.Watermark-b.Cursor)
-	if want == 0 {
-		return b, nil
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.base_revision,e.event_id,e.payload FROM operations o
- JOIN outbox e ON o.id=e.operation_id AND e.stream='policy' AND length(cast(e.payload AS blob))<=1024
- WHERE o.scope=? AND o.phase='committed' AND o.action='policy.apply' AND o.base_revision>=?
- ORDER BY o.generation LIMIT ?`, scope, b.Cursor, want)
+	_, err = readEvents(ctx, tx, scope, &b, limit)
 	if err != nil {
 		return Batch{}, err
 	}
+	return b, nil
+}
+
+type replayStats struct {
+	bytes          int
+	oldest, newest time.Time
+}
+
+func readEvents(ctx context.Context, tx *sql.Tx, scope string, b *Batch, limit int) (replayStats, error) {
+	var stats replayStats
+	want := min(int64(limit), b.Watermark-b.Cursor)
+	if want == 0 {
+		return stats, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.base_revision,e.event_id,e.payload,r.created_utc FROM operations o
+ JOIN revisions r ON r.scope=o.scope AND r.revision=o.base_revision+1
+ JOIN outbox e ON o.id=e.operation_id AND e.stream='policy' AND length(cast(e.payload AS blob))<=1024
+ WHERE o.scope=? AND o.generation>? AND o.phase='committed' AND o.action='policy.apply' AND o.base_revision>=?
+ ORDER BY o.generation LIMIT ?`, scope, b.Cursor, b.Cursor, want)
+	if err != nil {
+		return replayStats{}, err
+	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, event, payload string
+		var id, event, payload, committed string
 		var base int64
-		if err = rows.Scan(&id, &base, &event, &payload); err != nil {
-			return Batch{}, err
+		if err = rows.Scan(&id, &base, &event, &payload, &committed); err != nil {
+			return replayStats{}, err
 		}
 		var body struct {
 			Type, Scope string
 			Revision    int64
 		}
-		if id != event || base != b.Cursor+int64(len(b.Events)) || json.Unmarshal([]byte(payload), &body) != nil ||
+		at, err := time.Parse(time.RFC3339Nano, committed)
+		if err != nil || at.IsZero() || id == "" || id != event || base != b.Cursor+int64(len(b.Events)) || json.Unmarshal([]byte(payload), &body) != nil ||
 			body.Type != "policy.committed" || body.Scope != scope || body.Revision != base+1 {
-			return Batch{}, ErrIntegrity
+			return replayStats{}, ErrIntegrity
+		}
+		stats.bytes += len(event) + len(payload)
+		if len(b.Events) == 0 || at.Before(stats.oldest) {
+			stats.oldest = at
+		}
+		if len(b.Events) == 0 || at.After(stats.newest) {
+			stats.newest = at
 		}
 		b.Events = append(b.Events, Event{event, scope, base + 1})
 	}
 	if err = rows.Err(); err != nil {
-		return Batch{}, err
+		return replayStats{}, err
 	}
 	if int64(len(b.Events)) != want {
-		return Batch{}, ErrIntegrity
+		return replayStats{}, ErrIntegrity
 	}
-	return b, nil
+	return stats, nil
 }
 
 // Acknowledge atomically removes the next event and advances only its
@@ -133,8 +157,12 @@ func (s *Store) Acknowledge(ctx context.Context, event Event) error {
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return ErrIntegrity
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO streams VALUES (?,?)
- ON CONFLICT(stream) DO UPDATE SET watermark=excluded.watermark`, ackPrefix+event.Scope, event.Revision); err != nil {
+	return commitCursor(ctx, tx, event.Scope, event.Revision)
+}
+
+func commitCursor(ctx context.Context, tx *sql.Tx, scope string, revision int64) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO streams VALUES (?,?)
+ ON CONFLICT(stream) DO UPDATE SET watermark=excluded.watermark`, ackPrefix+scope, revision); err != nil {
 		return err
 	}
 	return tx.Commit()
