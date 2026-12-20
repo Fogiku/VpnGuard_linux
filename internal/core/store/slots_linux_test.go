@@ -189,3 +189,24 @@ func TestFullDuringPublication(t *testing.T) {
 	move(t, s, r.ID, op.Resolve, fact(r, 5, r.Plan.Target), 6, op.Committed)
 	count(t, s, "SELECT count(*) FROM outbox", 1)
 }
+
+func TestSelectionDoesNotFallback(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := create(t, filepath.Join(dir, string(Original)))
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{"", "garbage", "restored.db"} {
+		if marker != "" {
+			if err := os.WriteFile(filepath.Join(dir, "active"), []byte(marker), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := WithActive(t.Context(), dir, func(*Store) error { t.Fatal("unexpected fallback"); return nil }); err == nil {
+			t.Fatal(marker)
+		}
+	}
+}
