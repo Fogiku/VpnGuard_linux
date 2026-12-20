@@ -201,3 +201,17 @@ func TestBatchIsDeterministicAndNeverTruncated(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestConfirmationLag(t *testing.T) {
+	x := setup(t, "lag")
+	x.publish(state.Observed, 1, start)
+	confirmed := start.Add(2 * time.Second)
+	x.publish(state.Applied, 1, confirmed)
+	expect(t, x.input(confirmed), confirmed, Current)
+	// An out-of-order mismatch predating the confirmation requires a new read.
+	x.publish(state.Observed, 2, start.Add(time.Second))
+	expect(t, x.input(confirmed), confirmed, Observe)
+	newer := confirmed.Add(time.Second)
+	x.publish(state.Observed, 2, newer)
+	expect(t, x.input(newer), newer, Drift)
+}

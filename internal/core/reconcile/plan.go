@@ -124,7 +124,12 @@ func inspect(owner string, now time.Time, in Input) (Finding, Repair, error) {
 		f.Status = Foreign
 	case recovery:
 		f.Status = Recovery
-	case !fresh || o.Owner == d.Owner || o.Owner == owner || (applied && o.Recorded.Before(a.Recorded)):
+	case !fresh || o.Owner == d.Owner || o.Owner == owner:
+		f.Status = Observe
+	// Applied is published after its independent observation. A matching
+	// observation remains valid until expiry. An older mismatch cannot
+	// authorize a repair of a more recently confirmed state.
+	case applied && o.Digest != a.Digest && o.Recorded.Before(a.Recorded):
 		f.Status = Observe
 	case f.DriftSeen:
 		f.Status = Drift

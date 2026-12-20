@@ -22,7 +22,7 @@ const module = "vpnguard"
 // Keep the table in sync with docs/core-v2/DESIGN.md.
 var edges = map[string][]string{
 	"internal/core/profile":     {"internal/core/config", "internal/core/state"},
-	"internal/core/integration": {"internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/integration": {"internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
 	"contracts":                 {},
 	"sdk":                       {"contracts"},
 	"modules":                   {"contracts", "sdk"},
