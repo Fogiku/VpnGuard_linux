@@ -47,28 +47,13 @@ func current(ctx context.Context, tx *sql.Tx, r op.Record) error {
 // replay returns the original status. It never grants permission to dispatch.
 func (s *Store) Admit(ctx context.Context, q op.Request, p op.Plan) (op.Record, bool, error) {
 	var zero op.Record
-	if !q.Key.Valid() || len(q.Candidate) > 64<<10 {
-		return zero, false, op.ErrInvalid
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return zero, false, err
 	}
 	defer tx.Rollback()
-	var id string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM operations WHERE actor=? AND scope=? AND action='policy.apply' AND idem_key=?`, q.Actor, q.Scope, q.Token).Scan(&id)
-	if err == nil {
-		r, err := read(ctx, tx, id)
-		if err != nil {
-			return zero, false, err
-		}
-		if r.Request.Intent() != q.Intent() {
-			return zero, false, op.ErrConflict
-		}
-		return r, false, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return zero, false, err
+	if prior, found, err := lookup(ctx, tx, q); err != nil || found {
+		return prior, false, err
 	}
 	r, err := op.New(rand.Text(), q, p, s.now())
 	if err != nil {
@@ -264,7 +249,7 @@ func (s *Store) advance(ctx context.Context, id string, action op.Action, fact o
 func publish(ctx context.Context, tx *sql.Tx, r op.Record) error {
 	q := r.Request
 	revision := q.Base + 1
-	_, err := tx.ExecContext(ctx, "INSERT INTO revisions VALUES (?,?,?,?,'verified',?)", q.Scope, revision, op.Digest(q.Candidate), q.Actor, stamp(r.Updated))
+	_, err := tx.ExecContext(ctx, "INSERT INTO revisions VALUES (?,?,?,?,coalesce(nullif(?,''),'verified'),?)", q.Scope, revision, op.Digest(q.Candidate), q.Actor, q.Reason, stamp(r.Updated))
 	if err != nil {
 		return err
 	}

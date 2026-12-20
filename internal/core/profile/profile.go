@@ -43,11 +43,21 @@ type Profile struct {
 }
 
 func New(scope string, active config.Revision) (*Profile, error) {
+	return Resume(scope, active, 1)
+}
+
+// Resume initializes Desired only. A durable revision cannot prove current
+// observation, runtime readiness or that the executor is still authoritative.
+func Resume(scope string, active config.Revision, generation uint64) (*Profile, error) {
+	if generation == 0 {
+		return nil, config.ErrInvalid
+	}
 	m, err := config.New(scope, active)
 	if err != nil {
 		return nil, err
 	}
 	p := &Profile{config: m, key: state.Key{Type: "probe-pool", ID: "settings", Scope: scope}, clock: time.Now}
+	p.desired.Version.Generation = generation - 1
 	obj, d, err := p.compile(active)
 	if err != nil {
 		return nil, err

@@ -40,6 +40,7 @@ type Request struct {
 	Base      int64
 	Candidate []byte
 	Deadline  time.Time
+	Reason    string `json:"reason,omitempty"` // Optional for pre-workflow checkpoints.
 }
 
 // Plan contains the actual immutable inputs needed after a restart.
@@ -98,7 +99,8 @@ func validTime(t time.Time) bool { return !t.IsZero() && t.Year() > 0 && t.Year(
 
 func New(id string, q Request, p Plan, now time.Time) (Record, error) {
 	q.Deadline = q.Deadline.UTC()
-	if !valid(id) || !q.Key.Valid() || q.Base < 0 || q.Base >= 1<<53-1 || !bounded(q.Candidate) ||
+	if len(q.Reason) > 512 || !utf8.ValidString(q.Reason) || strings.IndexFunc(q.Reason, unicode.IsControl) >= 0 ||
+		!valid(id) || !q.Key.Valid() || q.Base < 0 || q.Base >= 1<<53-1 || !bounded(q.Candidate) ||
 		!validTime(q.Deadline) || !validTime(now.UTC()) || p.Generation <= 0 || p.Epoch <= 0 ||
 		!bounded(p.Previous) || !bounded(p.Target) || slices.Equal(p.Previous, p.Target) || len(p.Resources) == 0 || len(p.Resources) > 32 {
 		return Record{}, ErrInvalid

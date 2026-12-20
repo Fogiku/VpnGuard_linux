@@ -22,7 +22,8 @@ const module = "vpnguard"
 // Keep the table in sync with docs/core-v2/DESIGN.md.
 var edges = map[string][]string{
 	"internal/core/profile":     {"internal/core/config", "internal/core/state"},
-	"internal/core/integration": {"internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/workflow":    {"internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/store", "internal/core/operation", "internal/core/recovery"},
+	"internal/core/integration": {"internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
 	"contracts":                 {},
 	"sdk":                       {"contracts"},
 	"modules":                   {"contracts", "sdk"},
@@ -69,7 +70,7 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		pure := from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
+		pure := from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
 		if from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
@@ -177,6 +178,11 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/profile", "vpnguard/internal/core/state", true},
 		{"internal/core/profile", "vpnguard/internal/core/store", false},
 		{"internal/core/profile", "os", false},
+		{"internal/core/workflow", "vpnguard/internal/core/store", true},
+		{"internal/core/workflow", "net", false},
+		{"internal/core/store", "vpnguard/internal/core/workflow", false},
+		{"internal/core/kernel", "vpnguard/internal/core/workflow", false},
+		{"cmd/vpnguard", "vpnguard/internal/core/workflow", false},
 		{"internal/core/config", "vpnguard/internal/core/profile", false},
 		{"internal/core/state", "vpnguard/internal/core/profile", false},
 		{"internal/core/recovery", "vpnguard/internal/core/kernel/services", true},

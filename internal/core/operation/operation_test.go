@@ -10,7 +10,7 @@ var start = time.Unix(100, 0).UTC()
 
 func at(n int) time.Time { return start.Add(time.Duration(n) * time.Second) }
 func input() (Request, Plan) {
-	return Request{Key{"actor", "scope", "key"}, 0, []byte("candidate"), at(10)}, Plan{1, 2, []byte("old"), []byte("new"), []string{"z", "a"}}
+	return Request{Key: Key{"actor", "scope", "key"}, Candidate: []byte("candidate"), Deadline: at(10)}, Plan{1, 2, []byte("old"), []byte("new"), []string{"z", "a"}}
 }
 func sample(t *testing.T) Record {
 	t.Helper()
