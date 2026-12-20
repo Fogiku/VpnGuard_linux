@@ -40,8 +40,8 @@ func (s *Store) Backup(ctx context.Context, dst string) (Receipt, error) {
 		if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		if version != 2 {
-			return ErrIntegrity
+		if _, err = schemaFor(version); err != nil {
+			return err
 		}
 		return c.Raw(func(raw any) (err error) {
 			src := raw.(driver.Conn).Raw()

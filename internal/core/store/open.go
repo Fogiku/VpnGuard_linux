@@ -103,7 +103,8 @@ func validate(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	if version != 2 || keys != 1 || sync != 2 || mode != "wal" {
+	expectedSchema, err := schemaFor(version)
+	if err != nil || keys != 1 || sync != 2 || mode != "wal" {
 		return ErrIntegrity
 	}
 	// Compare actual DDL, including indexes and triggers, with a pristine schema.
@@ -112,7 +113,7 @@ func validate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	defer ref.Close()
-	if _, err = ref.ExecContext(ctx, schema); err != nil {
+	if _, err = ref.ExecContext(ctx, expectedSchema); err != nil {
 		return err
 	}
 	const ddl = "SELECT group_concat(sql,char(0) ORDER BY type,name) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"

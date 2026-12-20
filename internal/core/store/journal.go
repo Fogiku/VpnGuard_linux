@@ -126,9 +126,11 @@ type queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
+const pendingSQL = `SELECT id FROM operations WHERE phase NOT IN ('committed','compensated')
+ AND id>? ORDER BY id LIMIT 64`
+
 func pending(ctx context.Context, q queryer, after string) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id FROM operations WHERE phase NOT IN ('committed','compensated')
- AND id>? ORDER BY id LIMIT 64`, after)
+	rows, err := q.QueryContext(ctx, pendingSQL, after)
 	if err != nil {
 		return nil, err
 	}
