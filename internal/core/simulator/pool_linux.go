@@ -44,7 +44,13 @@ func (s Pool) update(ctx context.Context, init bool, fn func(*Receipt) error) (R
 	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return r, op.ErrInvalid
 	}
-	if err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	// Inspect and Receipt may overlap after a command reply. A mutation
+	// (including sealing and epoch transfer) always requires sole access.
+	mode := syscall.LOCK_EX
+	if !init && fn == nil {
+		mode = syscall.LOCK_SH
+	}
+	if err = syscall.Flock(int(dir.Fd()), mode|syscall.LOCK_NB); err != nil {
 		return r, err
 	}
 	path := filepath.Join(s.Directory, "pool.json")

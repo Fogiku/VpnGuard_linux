@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,8 +22,9 @@ var schema string
 var ErrIntegrity = errors.New("incompatible or inconsistent core database")
 
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
+	path string
+	db   *sql.DB
+	now  func() time.Time
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -46,6 +48,13 @@ func Open(ctx context.Context, path string) (*Store, error) { return open(ctx, p
 func connect(path, mode string) (*sql.DB, error) {
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
 	q := url.Values{"mode": {mode}, "_txlock": {"immediate"}, "_pragma": {"busy_timeout(500)", "foreign_keys(ON)", "synchronous(FULL)", "trusted_schema(OFF)"}}
+	if mode == "rw" {
+		// database/sql can replace a connection. Apply all connection-local
+		// limits on every open, including after a cancelled transaction.
+		q.Add("_pragma", fmt.Sprintf("max_page_count(%d)", maxDatabasePages))
+		q.Add("_pragma", fmt.Sprintf("wal_autocheckpoint(%d)", autoCheckpointFrames))
+		q.Add("_pragma", fmt.Sprintf("journal_size_limit(%d)", retainedWALBytes))
+	}
 	u.RawQuery = q.Encode()
 	db, err := driver.Open(u.String())
 	if err != nil {
@@ -92,7 +101,7 @@ func open(ctx context.Context, path string, create bool) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, now: time.Now}, nil
+	return &Store{path: path, db: db, now: time.Now}, nil
 }
 
 func validate(ctx context.Context, db *sql.DB) error {
@@ -134,6 +143,9 @@ func validate(ctx context.Context, db *sql.DB) error {
 	if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)
  OR EXISTS(SELECT 1 FROM operations o LEFT JOIN checkpoints c ON o.id=c.operation_id WHERE c.body IS NULL)
  OR NOT EXISTS(SELECT 1 FROM streams WHERE stream='policy')
+ OR EXISTS(SELECT 1 FROM streams a WHERE a.stream GLOB 'subscriber.policy:*' AND NOT EXISTS
+ (SELECT 1 FROM revisions r WHERE r.scope=substr(a.stream,length('subscriber.policy:')+1,
+ instr(substr(a.stream,length('subscriber.policy:')+1),':')-1) AND r.revision=a.watermark))
  OR EXISTS(SELECT 1 FROM streams a WHERE a.stream GLOB 'ack.policy:*' AND NOT EXISTS
  (SELECT 1 FROM revisions r WHERE r.scope=substr(a.stream,length('ack.policy:')+1) AND r.revision=a.watermark))
  OR EXISTS(SELECT 1 FROM operations o

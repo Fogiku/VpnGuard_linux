@@ -15,6 +15,16 @@ import (
 var version = "1.0.0"
 
 func main() {
+	if len(os.Args) > 1 {
+		if len(os.Args) != 2 || os.Args[1] != "--private-pipe-v1" {
+			os.Exit(2)
+		}
+		if err := v1.NewSession("probe").ServePipe(os.Stdin, os.Stdout, version); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	ctx := context.Background()
 	r := rpc.Request{
 		APIVersion: 1, ModuleID: "probe", ProfileID: "local", Generation: 23,

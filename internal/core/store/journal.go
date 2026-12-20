@@ -21,8 +21,19 @@ func (s *Store) InitScope(ctx context.Context, scope string, baseline []byte) er
 	if !(op.Key{Actor: "bootstrap", Scope: scope, Token: "init"}).Valid() || len(baseline) == 0 || len(baseline) > 64<<10 {
 		return op.ErrInvalid
 	}
-	_, err := s.db.ExecContext(ctx, "INSERT INTO revisions VALUES (?,0,?,'bootstrap','initial plan',?)", scope, op.Digest(baseline), stamp(s.now()))
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = s.checkAdmission(ctx, tx); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO revisions VALUES (?,0,?,'bootstrap','initial plan',?)", scope, op.Digest(baseline), stamp(s.now()))
+	if err != nil {
+		return err
+	}
+	return s.commitAdmission(ctx, tx)
 }
 
 func current(ctx context.Context, tx *sql.Tx, r op.Record) error {
@@ -71,6 +82,9 @@ func (s *Store) Admit(ctx context.Context, q op.Request, p op.Plan) (op.Record, 
 	if busy {
 		return zero, false, op.ErrConflict
 	}
+	if err = s.checkAdmission(ctx, tx); err != nil {
+		return zero, false, err
+	}
 	body, err := json.Marshal(r)
 	if err != nil {
 		return zero, false, err
@@ -95,7 +109,7 @@ func (s *Store) Admit(ctx context.Context, q op.Request, p op.Plan) (op.Record, 
 	if err = audit(ctx, tx, r); err != nil {
 		return zero, false, err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.commitAdmission(ctx, tx); err != nil {
 		return zero, false, err
 	}
 	return r, true, nil
@@ -217,6 +231,11 @@ func (s *Store) advance(ctx context.Context, id string, action op.Action, fact o
 	if r.Terminal() || action == op.Cancel && r.Cancelled {
 		return next, nil
 	}
+	if action == op.Claim {
+		if err = s.checkAdmission(ctx, tx); err != nil {
+			return zero, err
+		}
+	}
 	body, err := json.Marshal(next)
 	if err != nil {
 		return zero, err
@@ -240,7 +259,12 @@ func (s *Store) advance(ctx context.Context, id string, action op.Action, fact o
 	if err = audit(ctx, tx, next); err != nil {
 		return zero, err
 	}
-	if err = tx.Commit(); err != nil {
+	if action == op.Claim {
+		err = s.commitAdmission(ctx, tx)
+	} else {
+		err = tx.Commit()
+	}
+	if err != nil {
 		return zero, err
 	}
 	return next, nil

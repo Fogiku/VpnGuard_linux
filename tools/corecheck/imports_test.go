@@ -21,31 +21,35 @@ const module = "vpnguard"
 // Paths below describe roles. A role may depend on its own subpackages.
 // Keep the table in sync with docs/core-v2/DESIGN.md.
 var edges = map[string][]string{
-	"internal/core/profile":     {"internal/core/config", "internal/core/state"},
-	"internal/core/workflow":    {"internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/store", "internal/core/operation", "internal/core/recovery"},
-	"internal/core/pilot":       {"internal/core/workflow", "internal/core/kernel", "internal/core/config", "internal/core/state", "internal/core/profile", "internal/core/reconcile", "internal/core/operation", "internal/core/recovery", "internal/core/store"},
-	"internal/core/simulator":   {"internal/core/pilot", "internal/core/config", "internal/core/recovery", "internal/core/operation"},
-	"internal/core/integration": {"internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
-	"internal/core/lifecycle":   {"contracts"},
-	"internal/core/moduletest":  {"contracts", "sdk", "internal/core/lifecycle"},
-	"contracts":                 {},
-	"sdk":                       {"contracts"},
-	"modules":                   {"contracts", "sdk"},
-	"adapters":                  {"contracts", "sdk"},
-	"internal/core/kernel":      {"contracts"},
-	"internal/core/routing":     {"contracts"},
-	"internal/core/state":       {"contracts"},
-	"internal/core/config":      {"contracts"},
-	"internal/core/operation":   {},
-	"internal/core/recovery":    {"internal/core/operation", "internal/core/kernel"},
-	"internal/core/reconcile":   {"internal/core/state"},
-	"internal/core/store":       {"contracts", "internal/core/kernel", "internal/core/operation"},
-	"internal/core/management":  {"contracts", "internal/core/kernel"},
-	"internal/netapi":           {"contracts"},
-	"internal/executor/broker":  {"internal/netapi", "contracts"},
-	"internal/executor/linux":   {"internal/netapi", "contracts"},
-	"cmd/vpnguard-core":         {"contracts", "internal/core/kernel", "internal/core/routing", "internal/core/store", "internal/core/management", "internal/netapi"},
-	"cmd/vpnguard-net":          {"internal/netapi", "internal/executor/broker", "internal/executor/linux"},
+	"internal/core/profile":       {"internal/core/config", "internal/core/state"},
+	"internal/core/workflow":      {"internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/store", "internal/core/operation", "internal/core/recovery"},
+	"internal/core/pilot":         {"internal/core/workflow", "internal/core/kernel", "internal/core/config", "internal/core/state", "internal/core/profile", "internal/core/reconcile", "internal/core/operation", "internal/core/recovery", "internal/core/store"},
+	"internal/core/simulator":     {"internal/core/pilot", "internal/core/config", "internal/core/recovery", "internal/core/operation"},
+	"internal/core/integration":   {"internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/lifecycle":     {"contracts"},
+	"internal/core/multirecovery": {"internal/core/recovery", "internal/core/operation"},
+	"internal/core/moduleloader":  {"contracts"},
+	"internal/core/moduleipc":     {"contracts", "internal/core/moduleloader"},
+	"internal/core/moduletest":    {"contracts", "sdk", "internal/core/lifecycle", "internal/core/moduleipc", "internal/core/moduleloader", "internal/core/modulehost"},
+	"internal/core/modulehost":    {"contracts", "internal/core/lifecycle", "internal/core/moduleipc", "internal/core/moduleloader"},
+	"contracts":                   {},
+	"sdk":                         {"contracts"},
+	"modules":                     {"contracts", "sdk"},
+	"adapters":                    {"contracts", "sdk"},
+	"internal/core/kernel":        {"contracts"},
+	"internal/core/routing":       {"contracts"},
+	"internal/core/state":         {"contracts"},
+	"internal/core/config":        {"contracts"},
+	"internal/core/operation":     {},
+	"internal/core/recovery":      {"internal/core/operation", "internal/core/kernel"},
+	"internal/core/reconcile":     {"internal/core/state"},
+	"internal/core/store":         {"contracts", "internal/core/kernel", "internal/core/operation"},
+	"internal/core/management":    {"contracts", "internal/core/kernel"},
+	"internal/netapi":             {"contracts"},
+	"internal/executor/broker":    {"internal/netapi", "contracts"},
+	"internal/executor/linux":     {"internal/netapi", "contracts"},
+	"cmd/vpnguard-core":           {"contracts", "internal/core/kernel", "internal/core/routing", "internal/core/store", "internal/core/management", "internal/netapi"},
+	"cmd/vpnguard-net":            {"internal/netapi", "internal/executor/broker", "internal/executor/linux"},
 }
 
 func role(dir string) string {
@@ -74,7 +78,15 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		pure := from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
+		if dir == "internal/core/moduleloader" && target == "golang.org/x/sys/unix" {
+			return true
+		}
+		if from == "internal/core/moduleloader" || from == "internal/core/moduleipc" {
+			if target == "net" || strings.HasPrefix(target, "net/") || target == "plugin" || (target == "os/exec" && from != "internal/core/moduleipc") {
+				return false
+			}
+		}
+		pure := from == "internal/core/modulehost" || from == "internal/core/multirecovery" || from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
 		if from == "internal/core/simulator" || from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
@@ -139,6 +151,13 @@ func check(tree fs.FS) ([]string, error) {
 			if err != nil {
 				return err
 			}
+			// Only the sealed Linux descriptor adapter can construct a launch
+			// command. Keep executable path selection out of the registry.
+			// Its private fixture also builds the independent probe.
+			if target == "os/exec" && (name == "internal/core/moduleloader/installed_linux.go" ||
+				name == "internal/core/moduleloader/store_linux_test.go") {
+				continue
+			}
 			if !allowed(dir, target) {
 				violations = append(violations, fmt.Sprintf("%s: forbidden import %q", set.Position(imp.Pos()), target))
 			}
@@ -168,6 +187,12 @@ func TestBoundaryFixtures(t *testing.T) {
 		dir, dep string
 		ok       bool
 	}{
+		{"internal/core/multirecovery", "os", false},
+		{"internal/core/moduleipc", "net/http", false},
+		{"internal/core/moduleipc", "os/exec", true},
+		{"internal/core/moduleloader", "os/exec", false},
+		{"internal/core/moduleloader", "golang.org/x/sys/unix", true},
+		{"internal/core/moduleipc", "golang.org/x/sys/unix", false},
 		{"internal/core/routing", "vpnguard/contracts/policy", true},
 		{"internal/core/routing", "net/netip", true},
 		{"internal/core/routing", "vpnguard/internal/provider/meduza", false},

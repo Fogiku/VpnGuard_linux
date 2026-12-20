@@ -18,12 +18,22 @@ func TestFullDatabaseReopens(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "core.db")
 	s := create(t, path)
 	event := emit(t, s, "other", 1)
-	var pages, limit int
+	var pages, limit, pageSize int
 	if err := s.db.QueryRow("PRAGMA page_count").Scan(&pages); err != nil {
 		t.Fatal(err)
 	}
+	// Leave room for admission, then exhaust the remaining pages inside
+	// the transaction to exercise SQLite's own rollback on SQLITE_FULL.
+	if err := s.db.QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
+		t.Fatal(err)
+	}
+	pages += recoveryPages + 1
 	if err := s.db.QueryRow("PRAGMA max_page_count=" + fmt.Sprint(pages)).Scan(&limit); err != nil || pages != limit {
 		t.Fatal(limit, err)
+	}
+	if _, err := s.db.Exec(fmt.Sprintf(`CREATE TEMP TRIGGER allocate_on_admit BEFORE INSERT ON main.checkpoints
+ BEGIN INSERT INTO revisions VALUES ('stress',0,'x','a',hex(zeroblob(%d)),'x'); END;`, (recoveryPages+2)*pageSize)); err != nil {
+		t.Fatal(err)
 	}
 	q, p := inputs()
 	q.Candidate = bytes.Repeat([]byte("x"), 64<<10)

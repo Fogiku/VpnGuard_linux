@@ -1,6 +1,6 @@
 // Package lifecycle models a single profile's module registry in memory.
 // Its control methods are for the trusted host only. The caller supplies
-// test doubles for verified artifacts, never executable code from a package.
+// a handler for a verified artifact. Only the isolated host owns processes.
 package lifecycle
 
 import (

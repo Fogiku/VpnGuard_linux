@@ -32,6 +32,7 @@ type job struct {
 	ctx      context.Context
 	deadline time.Time
 	cmd      workflow.Command
+	recheck  func() error
 	reply    chan Result
 }
 
@@ -105,8 +106,14 @@ func (o *Owner) Preview(req config.Request) (config.Plan, error) {
 	return o.c.Preview(req)
 }
 
-// Submit is nonblocking. Queue residence consumes the same budget as execution.
+// Submit is the trusted internal entry point. Session adapters must use
+// AuthorizedFleet so that the actor and permissions are checked again on dequeue.
 func (o *Owner) Submit(ctx context.Context, cmd workflow.Command) (<-chan Result, error) {
+	return o.submit(ctx, cmd, nil)
+}
+
+// Submission is nonblocking. Queue residence consumes the same budget as execution.
+func (o *Owner) submit(ctx context.Context, cmd workflow.Command, recheck func() error) (<-chan Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -118,7 +125,7 @@ func (o *Owner) Submit(ctx context.Context, cmd workflow.Command) (<-chan Result
 	if !o.statusLocked().Ready {
 		return nil, ErrNotReady
 	}
-	j := job{ctx: ctx, deadline: time.Now().Add(o.opts.Timeout), cmd: cmd, reply: make(chan Result, 1)}
+	j := job{ctx: ctx, deadline: time.Now().Add(o.opts.Timeout), cmd: cmd, recheck: recheck, reply: make(chan Result, 1)}
 	select {
 	case o.queue <- j:
 		return j.reply, nil
@@ -239,7 +246,11 @@ func (o *Owner) loop(ctx context.Context) error {
 			if result.Err == nil {
 				result.Err = work.Err()
 			}
-			if result.Err == nil {
+			if result.Err == nil && j.recheck != nil {
+				result.Err = j.recheck()
+			}
+			admitted := result.Err == nil
+			if admitted {
 				result = o.execute(work, j.cmd)
 			}
 			detach()
@@ -248,6 +259,13 @@ func (o *Owner) loop(ctx context.Context) error {
 				o.mu.Lock()
 				o.id, o.phase = result.ID, result.Phase
 				o.mu.Unlock()
+			}
+			// A revoked session cannot receive operation details. Preserve
+			// the owner's actual status for recovery and authorized readers.
+			if admitted && j.recheck != nil {
+				if err := j.recheck(); err != nil {
+					result = Result{Err: err}
+				}
 			}
 			j.reply <- result
 		}
