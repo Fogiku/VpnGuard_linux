@@ -69,7 +69,9 @@ Linux и хранилище метаданных могут прерваться
 | `internal/core/recovery` | `internal/core/operation`, `internal/core/kernel`. Доступ к журналу через интерфейс чтения и подтверждения |
 | `internal/core/profile` | `internal/core/config`, `internal/core/state`. Без БД, сети и исполнителя |
 | `internal/core/workflow` | `internal/core/config`, `internal/core/profile`, `internal/core/state`, `internal/core/store`, `internal/core/operation`, `internal/core/recovery`. Нет прямого доступа к сети и процессам |
-| `internal/core/integration` | Только тестовые файлы. Разрешены `internal/core/workflow`, `internal/core/kernel`, `internal/core/recovery`, `internal/core/operation`, `internal/core/store`, `internal/core/profile`, `internal/core/config`, `internal/core/state`, `internal/core/reconcile` |
+| `internal/core/pilot` | `internal/core/kernel`, `internal/core/workflow`, `internal/core/config`, `internal/core/state`, `internal/core/profile`, `internal/core/reconcile`, `internal/core/operation`, `internal/core/recovery`, `internal/core/store`. Исполнитель передаётся через интерфейс |
+| `internal/core/simulator` | `internal/core/pilot`, `internal/core/config`, `internal/core/recovery`, `internal/core/operation`. Сохраняет отдельную квитанцию без доступа к БД Core и сети |
+| `internal/core/integration` | Только тестовые файлы. Разрешены `internal/core/pilot`, `internal/core/simulator`, `internal/core/workflow`, `internal/core/kernel`, `internal/core/recovery`, `internal/core/operation`, `internal/core/store`, `internal/core/profile`, `internal/core/config`, `internal/core/state`, `internal/core/reconcile` |
 | `internal/core/operation` | Только стандартная библиотека |
 | `internal/core/store` | `contracts`, `internal/core/kernel`, `internal/core/operation`. Только корневому пакету хранилища доступен драйвер `github.com/ncruces/go-sqlite3/driver` |
 | `internal/core/management` | `contracts`, `internal/core/kernel` |
