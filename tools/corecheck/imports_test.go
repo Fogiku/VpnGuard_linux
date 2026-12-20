@@ -23,7 +23,9 @@ const module = "vpnguard"
 var edges = map[string][]string{
 	"internal/core/profile":     {"internal/core/config", "internal/core/state"},
 	"internal/core/workflow":    {"internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/store", "internal/core/operation", "internal/core/recovery"},
-	"internal/core/integration": {"internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/pilot":       {"internal/core/workflow", "internal/core/kernel", "internal/core/config", "internal/core/state", "internal/core/profile", "internal/core/reconcile", "internal/core/operation", "internal/core/recovery", "internal/core/store"},
+	"internal/core/simulator":   {"internal/core/pilot", "internal/core/config", "internal/core/recovery", "internal/core/operation"},
+	"internal/core/integration": {"internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
 	"contracts":                 {},
 	"sdk":                       {"contracts"},
 	"modules":                   {"contracts", "sdk"},
@@ -70,8 +72,8 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		pure := from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
-		if from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
+		pure := from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
+		if from == "internal/core/simulator" || from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
 				return false
@@ -180,6 +182,13 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/profile", "os", false},
 		{"internal/core/workflow", "vpnguard/internal/core/store", true},
 		{"internal/core/workflow", "net", false},
+		{"internal/core/pilot", "vpnguard/internal/core/simulator", false},
+		{"internal/core/pilot", "os", false},
+		{"internal/core/kernel", "vpnguard/internal/core/pilot", false},
+		{"internal/core/simulator", "vpnguard/internal/core/store", false},
+		{"internal/core/simulator", "net", false},
+		{"cmd/vpnguard-core", "vpnguard/internal/core/pilot", false},
+		{"cmd/vpnguard", "vpnguard/internal/core/simulator", false},
 		{"internal/core/store", "vpnguard/internal/core/workflow", false},
 		{"internal/core/kernel", "vpnguard/internal/core/workflow", false},
 		{"cmd/vpnguard", "vpnguard/internal/core/workflow", false},
