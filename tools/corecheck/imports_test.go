@@ -21,6 +21,7 @@ const module = "vpnguard"
 // Paths below describe roles. A role may depend on its own subpackages.
 // Keep the table in sync with docs/core-v2/DESIGN.md.
 var edges = map[string][]string{
+	"internal/core/profile":     {"internal/core/config", "internal/core/state"},
 	"internal/core/integration": {"internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
 	"contracts":                 {},
 	"sdk":                       {"contracts"},
@@ -68,7 +69,7 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		pure := from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
+		pure := from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
 		if from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
@@ -172,6 +173,12 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/routing", "vpnguard/contractsExtra", false},
 		{"internal/core/operation", "vpnguard/internal/core/store", false},
 		{"internal/core/operation", "os", false},
+		{"internal/core/profile", "vpnguard/internal/core/config", true},
+		{"internal/core/profile", "vpnguard/internal/core/state", true},
+		{"internal/core/profile", "vpnguard/internal/core/store", false},
+		{"internal/core/profile", "os", false},
+		{"internal/core/config", "vpnguard/internal/core/profile", false},
+		{"internal/core/state", "vpnguard/internal/core/profile", false},
 		{"internal/core/recovery", "vpnguard/internal/core/kernel/services", true},
 		{"internal/core/recovery", "vpnguard/internal/core/store", false},
 		{"internal/core/recovery", "vpnguard/internal/executor/linux", false},
