@@ -134,6 +134,12 @@ func validate(ctx context.Context, db *sql.DB) error {
 	if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)
  OR EXISTS(SELECT 1 FROM operations o LEFT JOIN checkpoints c ON o.id=c.operation_id WHERE c.body IS NULL)
  OR NOT EXISTS(SELECT 1 FROM streams WHERE stream='policy')
+ OR EXISTS(SELECT 1 FROM streams a WHERE a.stream GLOB 'ack.policy:*' AND NOT EXISTS
+ (SELECT 1 FROM revisions r WHERE r.scope=substr(a.stream,length('ack.policy:')+1) AND r.revision=a.watermark))
+ OR EXISTS(SELECT 1 FROM operations o
+ LEFT JOIN streams a ON a.stream='ack.policy:'||o.scope
+ LEFT JOIN outbox e ON e.event_id=o.id AND e.operation_id=o.id AND e.stream='policy'
+ WHERE o.phase='committed' AND (o.base_revision>=coalesce(a.watermark,0)) != (e.event_id IS NOT NULL))
  OR EXISTS(SELECT 1 FROM operations o WHERE o.phase IS NOT
  (SELECT a.result FROM audit a WHERE a.operation_id=o.id ORDER BY a.sequence DESC LIMIT 1))
  OR EXISTS(SELECT 1 FROM reservations r JOIN operations o ON r.operation_id=o.id
