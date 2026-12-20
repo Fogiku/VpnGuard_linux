@@ -2,7 +2,7 @@
 
 [Архитектура](DESIGN.md) · [План](PLAN.md) · [JSON Schema](contracts/policy.schema.json) · [Пример одной операции](contracts/example.json)
 
-Это проект первой вертикальной части API. Здесь проверяется семантика формы сообщений для предварительного расчёта и применения **ранее подготовленной** политики. Пилот этапа 03 использует SQLite на искусственных данных. Обработчики сервера, загрузка кандидата по сети, IPC и запись в Linux пока отсутствуют. Пример содержит условные идентификаторы и контрольные суммы.
+Это проект первой вертикальной части API. Здесь проверяется семантика формы сообщений для предварительного расчёта и применения **ранее подготовленной** политики. Пилот этапа 03 использует SQLite на искусственных данных. Нет сервера управления, загрузки кандидата по сети и записи сетевых правил в Linux. [Локальный IPC](STAGE04.md) доступен только для тестового модуля. Пример содержит условные идентификаторы и контрольные суммы.
 
 [Границы API v1](FOUNDATION.md) дополняют пример [схемой модуля, наблюдения, команды и квитанции исполнителя](contracts/platform.schema.json), [примерами](contracts/platform.example.json) и двумя отдельными схемами хранения. Идентификаторы операции и хеш плана в примерах связаны.
 
@@ -37,7 +37,7 @@ Linux и хранилище метаданных могут прерваться
 
 Для `policy.committed` поток определяется производителем, типом события и профилем. В пределах потока последовательность монотонна и не обнуляется при смене поколения. `causationId` ссылается на команду, `correlationId` объединяет всю операцию. Доставка из outbox допускает повтор, подписчик устраняет дубликаты по `eventId`. Между профилями общего порядка не обещается.
 
-Внутренняя реализация K06 обслуживает одного доверенного диспетчера на профиль. Его курсор хранится в `streams` под именем `ack.policy:<scope>`, номером служит ревизия профиля. Общий счётчик `policy` сохраняется при удалении строк. Получатель проверяет доступ и сохраняет событие до возврата ID. Подтверждение следующего номера удаляет строку и сдвигает курсор одной транзакцией. Повторное подтверждение того же события безопасно. Пропуск, чужой ID или повреждённая порция прерывают доставку. Вызов получателя выполняется вне транзакции. [CatchUpPolicy](../../internal/core/store/outbox_replay.go) выдаёт непрерывную последовательность либо снимок при несовпадении позиций или превышении лимита событий, байтов или возраста. Приложение подтверждает снимок через AcknowledgeSnapshot после его устойчивого сохранения. Подтверждение удаляет только записи этого профиля до подтверждённой позиции включительно. Более новые события сохраняются. Срок хранения на диске и независимые подписчики остаются открытыми.
+Внутренняя реализация K06 обслуживает одного доверенного диспетчера на профиль. Его курсор хранится в `streams` под именем `ack.policy:<scope>`, номером служит ревизия профиля. Общий счётчик `policy` сохраняется при удалении строк. Получатель проверяет доступ и сохраняет событие до возврата ID. Подтверждение следующего номера удаляет строку и сдвигает курсор одной транзакцией. Повторное подтверждение того же события безопасно. Пропуск, чужой ID или повреждённая порция прерывают доставку. Вызов получателя выполняется вне транзакции. [CatchUpPolicy](../../internal/core/store/outbox_replay.go) выдаёт непрерывную последовательность либо снимок при несовпадении позиций или превышении лимита событий, байтов или возраста. Приложение подтверждает снимок через AcknowledgeSnapshot после его устойчивого сохранения. Подтверждение удаляет только записи этого профиля до подтверждённой позиции включительно. Более новые события сохраняются. Для [независимых подписчиков](../../internal/core/store/subscription.go) M05–M06 используются отдельные позиции `subscriber.policy:<profile>:<consumer>` в streams. Имена ограничены идентификаторами v1 без двоеточий. В пилоте единственная команда на операцию, поэтому её устойчивый ID используется также для причинности и корреляции. Срок хранения полной истории требует отдельного решения.
 
 При пропуске номера запросить снимок с позицией потока, применить снимок и повторить более новые события в пределах срока хранения. После переполнения очереди сообщить о пропуске. Ограничивать число, объём и возраст сообщений. Медленный подписчик не блокирует обработку пакетов. Повтор событий не исполняет команды. Перед выдачей события или снимка заново проверить право чтения профиля.
 
@@ -66,14 +66,18 @@ Linux и хранилище метаданных могут прерваться
 | `modules/<id>`, `adapters/<id>` | `contracts`, `sdk` |
 | `internal/core/kernel`, `internal/core/routing`, `internal/core/state`, `internal/core/config`, `internal/netapi` | `contracts` |
 | `internal/core/lifecycle` | Только `contracts`. Жизненный цикл проверяется независимо от хранилища и пилотного процесса |
-| `internal/core/moduletest` | Только тестовые файлы. Разрешены `contracts`, `sdk`, `internal/core/lifecycle` |
+| `internal/core/moduletest` | Только тестовые файлы. Разрешены `contracts`, `sdk`, `internal/core/lifecycle`, `internal/core/moduleloader`, `internal/core/modulehost`, `internal/core/moduleipc` |
+| `internal/core/moduleloader` | `contracts` и Linux API из `golang.org/x/sys/unix`. Только адаптер запечатанного дескриптора и тест реестра могут импортировать os/exec |
+| `internal/core/moduleipc` | `contracts`, `internal/core/moduleloader`. Создание процесса с каналами без сетевых импортов |
+| `internal/core/modulehost` | `contracts`, `internal/core/lifecycle`, `internal/core/moduleloader`, `internal/core/moduleipc` |
+| `internal/core/multirecovery` | `internal/core/operation`, `internal/core/recovery` |
 | `internal/core/reconcile` | `internal/core/state` |
 | `internal/core/recovery` | `internal/core/operation`, `internal/core/kernel`. Доступ к журналу через интерфейс чтения и подтверждения |
 | `internal/core/profile` | `internal/core/config`, `internal/core/state`. Без БД, сети и исполнителя |
 | `internal/core/workflow` | `internal/core/config`, `internal/core/profile`, `internal/core/state`, `internal/core/store`, `internal/core/operation`, `internal/core/recovery`. Нет прямого доступа к сети и процессам |
 | `internal/core/pilot` | `internal/core/kernel`, `internal/core/workflow`, `internal/core/config`, `internal/core/state`, `internal/core/profile`, `internal/core/reconcile`, `internal/core/operation`, `internal/core/recovery`, `internal/core/store`. Исполнитель передаётся через интерфейс |
 | `internal/core/simulator` | `internal/core/pilot`, `internal/core/config`, `internal/core/recovery`, `internal/core/operation`. Сохраняет отдельную квитанцию без доступа к БД Core и сети |
-| `internal/core/integration` | Только тестовые файлы. Разрешены `internal/core/pilot`, `internal/core/simulator`, `internal/core/workflow`, `internal/core/kernel`, `internal/core/recovery`, `internal/core/operation`, `internal/core/store`, `internal/core/profile`, `internal/core/config`, `internal/core/state`, `internal/core/reconcile` |
+| `internal/core/integration` | Только тестовые файлы. Разрешены `internal/core/multirecovery`, `internal/core/pilot`, `internal/core/simulator`, `internal/core/workflow`, `internal/core/kernel`, `internal/core/recovery`, `internal/core/operation`, `internal/core/store`, `internal/core/profile`, `internal/core/config`, `internal/core/state`, `internal/core/reconcile` |
 | `internal/core/operation` | Только стандартная библиотека |
 | `internal/core/store` | `contracts`, `internal/core/kernel`, `internal/core/operation`. Только корневому пакету хранилища доступен драйвер `github.com/ncruces/go-sqlite3/driver` |
 | `internal/core/management` | `contracts`, `internal/core/kernel` |
