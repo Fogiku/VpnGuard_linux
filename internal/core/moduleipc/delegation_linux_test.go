@@ -1,0 +1,70 @@
+package moduleipc
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"vpnguard/contracts/rpc"
+)
+
+// The CI harness runs as an unprivileged user in its own systemd service.
+// Only create a disposable sibling of the harness in that delegated subtree.
+// Never change the limits of the test process or any existing group.
+func TestDelegatedProbe(t *testing.T) {
+	unit := os.Getenv("VPNGUARD_CGROUP_UNIT")
+	if unit == "" {
+		t.Skip("requires a dedicated delegated systemd service")
+	}
+	if os.Geteuid() == 0 || !strings.HasPrefix(unit, "vpnguard-ci-") || !strings.HasSuffix(unit, ".service") || filepath.Base(unit) != unit {
+		t.Fatal("invalid delegation")
+	}
+	membership, err := os.ReadFile("/proc/self/cgroup")
+	must(t, err)
+	want := "/system.slice/" + unit + "/harness"
+	if strings.TrimSpace(string(membership)) != "0::"+want {
+		t.Fatalf("expected dedicated test service %s, got %q", want, membership)
+	}
+	parent := filepath.Join("/sys/fs/cgroup/system.slice", unit)
+	must(t, os.WriteFile(filepath.Join(parent, "cgroup.subtree_control"), []byte("+cpu +memory +pids"), 0600))
+	group := filepath.Join(parent, "probe")
+	must(t, os.Mkdir(group, 0700))
+	t.Cleanup(func() { must(t, os.Remove(group)) })
+	write := func(name, value string) { must(t, os.WriteFile(filepath.Join(group, name), []byte(value), 0600)) }
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(group, name))
+		must(t, err)
+		return strings.TrimSpace(string(data))
+	}
+	write("cpu.max", "10000 100000")
+	write("memory.max", "67108864")
+	write("pids.max", "32")
+	f, err := os.Open(group)
+	must(t, err)
+	t.Cleanup(func() { f.Close() })
+	p, err := NewWithIsolation(probe(t).installed, 10*time.Second, Isolation{Cgroup: f, RequireCgroup: true})
+	must(t, err)
+	t.Cleanup(func() { p.Close() })
+	ctx, r := t.Context(), request()
+	_, err = p.Start(ctx, r)
+	must(t, err)
+	pid := strconv.Itoa(p.child.cmd.Process.Pid)
+	if read("cgroup.procs") != pid || read("cpu.max") != "10000 100000" || read("memory.max") != "67108864" || read("pids.max") != "32" {
+		t.Fatal("unexpected placement or ceilings")
+	}
+	_, err = p.Health(ctx, r)
+	must(t, err)
+	must(t, p.Stop(ctx, r))
+	if read("cgroup.procs") != "" {
+		t.Fatal("probe still running")
+	}
+	// The borrowed descriptor must be revalidated for every subsequent launch.
+	write("cpu.max", "max 100000")
+	r.Generation++
+	if _, err = p.Start(ctx, r); err != rpc.Unavailable || p.child != nil || read("cgroup.procs") != "" {
+		t.Fatalf("weakened limits accepted: %v", err)
+	}
+}
