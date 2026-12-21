@@ -22,9 +22,10 @@ var schema string
 var ErrIntegrity = errors.New("incompatible or inconsistent core database")
 
 type Store struct {
-	path string
-	db   *sql.DB
-	now  func() time.Time
+	path      string
+	db        *sql.DB
+	now       func() time.Time
+	available func(string) (int64, error)
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -101,7 +102,7 @@ func open(ctx context.Context, path string, create bool) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{path: path, db: db, now: time.Now}, nil
+	return &Store{path: path, db: db, now: time.Now, available: availableBytes}, nil
 }
 
 func validate(ctx context.Context, db *sql.DB) error {
@@ -160,6 +161,9 @@ func validate(ctx context.Context, db *sql.DB) error {
 	}
 	if integrity != "ok" || broken != 0 {
 		return ErrIntegrity
+	}
+	if err = validateStreams(ctx, db); err != nil {
+		return err
 	}
 	return checkJournal(ctx, db)
 }

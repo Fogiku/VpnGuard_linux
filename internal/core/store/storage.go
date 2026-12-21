@@ -12,6 +12,9 @@ import (
 // cap. The WAL admission threshold leaves room for an in-flight transition,
 // recovery and outbox acknowledgements, all of which may grow the journal.
 const (
+	// Low-water mark for new work. Leave capacity for recovery records
+	// and a WAL checkpoint even when the database page cap is far away.
+	minFreeBytes         = stopWALBytes + recoveryPages*4096
 	maxDatabasePages     = 65536
 	recoveryPages        = 512
 	autoCheckpointFrames = 256
@@ -22,16 +25,19 @@ const (
 var ErrStoragePressure = errors.New("insufficient core storage budget")
 
 // StorageStatus reports SQLite pages and the physical WAL length, including
-// reusable frames. It does not estimate free space on the host filesystem.
+// reusable frames. AvailableBytes is a sample, not a reservation. It is
+// negative on hosts without Linux filesystem accounting.
 type StorageStatus struct {
 	PageBytes, Pages, ReusablePages, MaxPages int64
 	RecoveryPages, WALBytes, WALThreshold     int64
+	AvailableBytes, ReserveBytes              int64
 }
 
 // AdmissionBlocked applies to new scopes, new operations and dispatch claims.
 // Read-only retries and completing a claimed operation remain possible.
 func (u StorageStatus) AdmissionBlocked() bool {
-	return u.MaxPages-u.Pages+u.ReusablePages <= u.RecoveryPages || u.WALBytes >= u.WALThreshold
+	return u.MaxPages-u.Pages+u.ReusablePages <= u.RecoveryPages || u.WALBytes >= u.WALThreshold ||
+		u.AvailableBytes >= 0 && u.AvailableBytes <= u.ReserveBytes
 }
 
 // Storage reads the current pressure indicators. Other connections may change
@@ -55,6 +61,11 @@ func (s *Store) storage(ctx context.Context, tx *sql.Tx) (StorageStatus, error) 
 	// SQLite cannot lower max_page_count below the size of an existing
 	// database. Opening an oversized file must not lift the pilot budget.
 	u.MaxPages = min(u.MaxPages, maxDatabasePages)
+	u.ReserveBytes = max(minFreeBytes, u.RecoveryPages*u.PageBytes+u.WALThreshold)
+	u.AvailableBytes, err = s.available(s.path)
+	if err != nil {
+		return StorageStatus{}, err
+	}
 	info, err := os.Lstat(s.path + "-wal")
 	if errors.Is(err, os.ErrNotExist) {
 		return u, nil
@@ -75,7 +86,7 @@ func (s *Store) checkAdmission(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	if u.AdmissionBlocked() {
-		return fmt.Errorf("%w: %d/%d pages in use, %d WAL bytes", ErrStoragePressure, u.Pages-u.ReusablePages, u.MaxPages, u.WALBytes)
+		return fmt.Errorf("%w: %d/%d pages in use, %d WAL bytes, %d bytes available (reserve %d)", ErrStoragePressure, u.Pages-u.ReusablePages, u.MaxPages, u.WALBytes, u.AvailableBytes, u.ReserveBytes)
 	}
 	return nil
 }
@@ -112,4 +123,17 @@ func (s *Store) Checkpoint(ctx context.Context, truncate bool) (CheckpointResult
 		return CheckpointResult{}, err
 	}
 	return result, nil
+}
+
+// A copy must not consume the destination's recovery margin. Recheck
+// before publication as free space can change during the copy.
+func checkCopySpace(available func(string) (int64, error), path string, size int64) error {
+	free, err := available(path)
+	if err != nil {
+		return err
+	}
+	if size < 0 || free >= 0 && free-size <= minFreeBytes {
+		return ErrStoragePressure
+	}
+	return nil
 }

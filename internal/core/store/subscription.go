@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"vpnguard/contracts/events"
@@ -22,7 +23,39 @@ type Subscription struct {
 	Allowed           func(ctx context.Context, consumer, profile string, snapshot bool) bool
 }
 
-func (q Subscription) key() string { return "subscriber.policy:" + q.Profile + ":" + q.Consumer }
+const subscriptionPrefix = "subscriber.policy:"
+
+func (q Subscription) key() string { return subscriptionPrefix + q.Profile + ":" + q.Consumer }
+
+// Validate names separately from the revision joins. A damaged mailbox key
+// must not silently become a new consumer starting from zero after restore.
+func validateStreams(ctx context.Context, db *sql.DB) error {
+	// Two v1 IDs of at most 64 bytes, or one internal scope of at most 128.
+	const longest = len(subscriptionPrefix) + 64 + 1 + 64
+	rows, err := db.QueryContext(ctx, `SELECT substr(cast(stream AS blob),1,?) FROM streams WHERE stream!='policy'`, longest+1)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if scope, ok := strings.CutPrefix(name, ackPrefix); ok {
+			if !(op.Key{Actor: "dispatcher", Scope: scope, Token: "ack"}).Valid() {
+				return ErrIntegrity
+			}
+			continue
+		}
+		key, ok := strings.CutPrefix(name, subscriptionPrefix)
+		profile, consumer, _ := strings.Cut(key, ":")
+		if !ok || !events.ValidID(profile) || !events.ValidID(consumer) {
+			return ErrIntegrity
+		}
+	}
+	return rows.Err()
+}
 
 // Delivery has either an event or a replacement snapshot with a gap reason.
 // A snapshot is one bounded configuration, separate from the event budget.

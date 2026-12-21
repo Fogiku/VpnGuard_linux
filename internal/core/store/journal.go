@@ -288,12 +288,16 @@ func publish(ctx context.Context, tx *sql.Tx, r op.Record) error {
 	if err != nil {
 		return err
 	}
-	payload, err := json.Marshal(map[string]any{"type": "policy.committed", "scope": q.Scope, "revision": revision})
+	payload, err := policyPayload(q.Scope, revision)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, "INSERT INTO outbox VALUES (?,'policy',?,?,?)", r.ID, seq, r.ID, string(payload))
 	return err
+}
+
+func policyPayload(scope string, revision int64) ([]byte, error) {
+	return json.Marshal(map[string]any{"type": "policy.committed", "scope": scope, "revision": revision})
 }
 
 func audit(ctx context.Context, tx *sql.Tx, r op.Record) error {

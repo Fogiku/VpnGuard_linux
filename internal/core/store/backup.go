@@ -43,6 +43,13 @@ func (s *Store) Backup(ctx context.Context, dst string) (Receipt, error) {
 		if _, err = schemaFor(version); err != nil {
 			return err
 		}
+		var size int64
+		if err = tx.QueryRowContext(ctx, "SELECT page_size*page_count FROM pragma_page_size,pragma_page_count").Scan(&size); err != nil {
+			return err
+		}
+		if err = checkCopySpace(s.available, path, size); err != nil {
+			return err
+		}
 		return c.Raw(func(raw any) (err error) {
 			src := raw.(driver.Conn).Raw()
 			b, err := src.BackupInit("main", path)
@@ -80,6 +87,9 @@ func RestoreCopy(ctx context.Context, src, dst string, expected Receipt) error {
 		return ErrIntegrity
 	}
 	_, err = stage(ctx, dst, func(path string) error {
+		if err := checkCopySpace(availableBytes, path, expected.Bytes); err != nil {
+			return err
+		}
 		in, err := os.Open(src)
 		if err != nil {
 			return err
@@ -145,6 +155,9 @@ func stage(ctx context.Context, dst string, fill func(string) error, expected *R
 	if err = fill(path); err != nil {
 		return zero, err
 	}
+	if err = checkCopySpace(availableBytes, path, 0); err != nil {
+		return zero, err
+	}
 	if err = noSidecars(path); err != nil {
 		return zero, err
 	}
@@ -200,7 +213,8 @@ func validateCopy(ctx context.Context, db *sql.DB) error {
  OR EXISTS(SELECT 1 FROM revisions r WHERE r.revision>0 AND NOT EXISTS
  (SELECT 1 FROM applied a WHERE a.scope=r.scope AND a.revision>=r.revision))
  OR EXISTS(SELECT 1 FROM outbox e JOIN streams s ON e.stream=s.stream JOIN operations o ON e.operation_id=o.id
- WHERE e.sequence>s.watermark OR o.phase!='committed')
+ WHERE e.sequence>s.watermark OR o.phase!='committed' OR e.stream!='policy' OR e.event_id!=o.id
+ OR length(cast(e.payload AS blob))>1024)
  OR (SELECT watermark FROM streams WHERE stream='policy') != (SELECT count(*) FROM operations WHERE phase='committed')`).Scan(&broken)
 	if err != nil {
 		return err
@@ -208,20 +222,53 @@ func validateCopy(ctx context.Context, db *sql.DB) error {
 	if broken {
 		return ErrIntegrity
 	}
-	rows, err := db.QueryContext(ctx, `SELECT c.body,o.checkpoint_digest FROM operations o
- JOIN checkpoints c ON c.operation_id=o.id WHERE o.phase IN ('committed','compensated')`)
+	// A subscriber can still need a commit after its outbox row is gone.
+	// Verify the replay source as well as each remaining dispatcher payload.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT o.scope,o.id,o.phase,e.payload FROM operations o
+ LEFT JOIN outbox e ON e.event_id=o.id
+ WHERE o.phase IN ('committed','compensated') ORDER BY o.scope,o.generation`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	var previous string
+	var revision int64
 	for rows.Next() {
-		var body []byte
-		var digest string
-		if err := rows.Scan(&body, &digest); err != nil {
+		var scope, id string
+		var phase operation.Phase
+		var payload sql.NullString
+		if err := rows.Scan(&scope, &id, &phase, &payload); err != nil {
 			return err
 		}
-		if operation.Digest(body) != digest {
+		if phase == operation.Compensated {
+			if _, err := read(ctx, tx, id); errors.Is(err, sql.ErrNoRows) {
+				return ErrIntegrity
+			} else if err != nil {
+				return err
+			}
+			continue
+		}
+		entry, err := historyEntry(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if scope != previous {
+			previous, revision = scope, 0
+		}
+		revision++
+		if entry.Revision != revision {
 			return ErrIntegrity
+		}
+		if payload.Valid {
+			expected, err := policyPayload(scope, revision)
+			if err != nil || payload.String != string(expected) {
+				return ErrIntegrity
+			}
 		}
 	}
 	return rows.Err()

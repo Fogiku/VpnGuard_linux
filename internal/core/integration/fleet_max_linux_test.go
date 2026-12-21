@@ -30,6 +30,13 @@ func TestPilotFleetMax(t *testing.T) {
 	if err != nil || duration <= 0 || duration > time.Hour {
 		t.Fatalf("invalid VPNGUARD_FLEET_MAX %q (expected duration in (0,1h])", raw)
 	}
+	interval := 5 * time.Second
+	if value := os.Getenv("VPNGUARD_FLEET_INTERVAL"); value != "" {
+		interval, err = time.ParseDuration(value)
+		if err != nil || interval < time.Second || interval > 5*time.Second || duration/interval > 720 {
+			t.Fatal("expected 1s–5s between bursts and at most 720 planned rounds")
+		}
+	}
 	ctx := t.Context()
 	type scopeLoad struct {
 		opts    pilot.Options
@@ -159,8 +166,8 @@ func TestPilotFleetMax(t *testing.T) {
 			}
 			*peak = max(*peak, info.Size())
 		}
-		// One revision per profile per five seconds caps journal growth.
-		wait := min(time.Until(begin.Add(5*time.Second)), time.Until(start.Add(duration)))
+		// Cap journal growth. Never issue catch-up bursts after a slow write.
+		wait := min(time.Until(begin.Add(interval)), time.Until(start.Add(duration)))
 		if wait > 0 {
 			select {
 			case <-time.After(wait):
@@ -184,6 +191,8 @@ func TestPilotFleetMax(t *testing.T) {
 
 	// Reopen after shutdown, independently check the durable head, the
 	// executor receipt and the ordered outbox against the returned IDs.
+	snapshot := filepath.Join(t.TempDir(), "backup.db")
+	var receipt store.Receipt
 	if err := store.WithActive(ctx, base.Directory, func(db *store.Store) error {
 		pending, err := db.Pending(ctx, "")
 		if err != nil || len(pending) != 0 {
@@ -199,18 +208,52 @@ func TestPilotFleetMax(t *testing.T) {
 			if err != nil || h.Generation != r.Generation || h.Revision != int64(rounds) || !bytes.Equal(h.Target, profile.Normalized(scope, r.Actual)) {
 				t.Fatal("head mismatch", scope, h, err)
 			}
-			b, err := db.PolicyBatch(ctx, scope, store.MaxBatch)
-			if err != nil || b.Cursor != 0 || b.Watermark != h.Revision || len(b.Events) != min(rounds, store.MaxBatch) {
-				t.Fatal("outbox mismatch", scope, b, err)
-			}
-			for j, event := range b.Events {
-				if event.Scope != scope || event.Revision != int64(j+1) || event.ID != s.ids[j] {
-					t.Fatal("event mismatch", scope, j, event)
-				}
-			}
 		}
-		return nil
+		started := time.Now()
+		receipt, err = db.Backup(ctx, snapshot)
+		t.Logf("backup=%v bytes=%d", time.Since(started), receipt.Bytes)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Drain only the restored database. A single batch cannot prove that
+	// events after revision 64 are ordered, intact or even present.
+	restored := filepath.Join(t.TempDir(), "restored.db")
+	started := time.Now()
+	if err := store.RestoreCopy(ctx, snapshot, restored, receipt); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("restore=%v", time.Since(started))
+	db, err := store.Open(ctx, restored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	verified := 0
+	for _, s := range scopes {
+		scope := s.opts.Scope
+		for cursor := 0; ; {
+			b, err := db.PolicyBatch(ctx, scope, store.MaxBatch)
+			if err != nil || b.Cursor != int64(cursor) || b.Watermark != int64(rounds) || len(b.Events) != min(rounds-cursor, store.MaxBatch) {
+				t.Fatal("outbox mismatch", scope, cursor, b, err)
+			}
+			if cursor == rounds {
+				break
+			}
+			for _, event := range b.Events {
+				if event.Scope != scope || event.Revision != int64(cursor+1) || event.ID != s.ids[cursor] {
+					t.Fatal("event mismatch", scope, cursor, event)
+				}
+				if err := db.Acknowledge(ctx, event); err != nil {
+					t.Fatal(err)
+				}
+				cursor++
+				verified++
+			}
+		}
+	}
+	if verified != committed {
+		t.Fatal("verified events", verified, committed)
+	}
+	t.Logf("verified events on restored copy=%d", verified)
 }
