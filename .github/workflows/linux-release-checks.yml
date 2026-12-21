@@ -55,6 +55,18 @@ jobs:
             echo "::error::$(tail -c 800 "$RUNNER_TEMP/cgroup-test.log" | tr '\n' ' ')"
             exit 1
           }
+      - name: Recover an interrupted WAL on a private 16 MiB tmpfs
+        if: "!cancelled() && matrix.arch == 'amd64'"
+        timeout-minutes: 3
+        env:
+          VPNGUARD_STORAGE_ENOSPC: '1'
+        run: |
+          set -o pipefail
+          bash tools/corecheck/check_storage_enospc.sh 2>&1 | tee "$RUNNER_TEMP/storage-rehearsal.log" || {
+            failures=$(tail -c 1200 "$RUNNER_TEMP/storage-rehearsal.log" | tr '\r\n' '  ')
+            echo "::error::${failures//%/%25}"
+            exit 1
+          }
       - name: Build offline and exercise the unprivileged process
         run: |
           python3 tools/corecheck/build_runtime.py "$RUNNER_TEMP/core-runtime" \
