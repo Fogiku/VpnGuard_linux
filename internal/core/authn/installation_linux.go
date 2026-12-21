@@ -3,11 +3,11 @@ package authn
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net"
 	"os"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -18,85 +18,135 @@ const installationName = "install.v1"
 // Installation is the trusted local installer's complete set of active grants.
 // Publish json.Marshal(Installation{Version: 1, Revision: target, Accounts: ...})
 // by atomic rename as install.v1 (0600) in a private directory (0700) outside
-// registry backups. The host protects this source against rollback, serializes
-// publication and activation, and reserves each Linux login for one principal.
+// registry backups. The host protects the independent approval directory,
+// serializes publication and activation, and reserves each login exclusively.
 // Name is the local login, UID and primary GID are pinned. [] revokes all.
 type Installation assignments
 
-// ProvisionInstalled is an explicit first install. Startup must use
-// OpenInstalled, even if the registry is missing or damaged.
-func ProvisionInstalled(path, source string) (*Registry, error) {
-	doc, err := readInstallation(source)
+// ProvisionInstalled explicitly creates the first registry after independent
+// approval. Never use it to start or repair an existing installation.
+func ProvisionInstalled(path, source, anchor string) (*Registry, error) {
+	r, err := lockRegistry(path)
 	if err != nil {
 		return nil, err
 	}
-	if doc.Revision != 1 {
-		return nil, ErrRevision
-	}
-	return Provision(path, doc.Accounts)
-}
-
-// UpdateInstalled applies exactly the next revision. To finish an interrupted
-// update offline, use OpenRegistry and this method before serving any clients.
-func (r *Registry) UpdateInstalled(source string) error {
-	doc, err := readInstallation(source)
-	if err != nil {
-		return err
-	}
-	return r.Update(doc.Revision-1, doc.Accounts)
-}
-
-// OpenInstalled checks the active assignments against the trusted source
-// before exposing a handle. Revoked identities remain reserved in the registry.
-func OpenInstalled(path, source string) (*Registry, error) {
-	r, err := OpenRegistry(path)
-	if err != nil {
-		return nil, err
-	}
-	if err = r.checkInstallation(source); err != nil {
+	r.anchor = anchor
+	if err = r.UpdateInstalled(source); err != nil {
 		r.Close()
 		return nil, err
 	}
 	return r, nil
 }
 
-func (r *Registry) checkInstallation(source string) error {
-	doc, err := readInstallation(source)
+// OpenInstalled checks all three inputs before handing out a usable handle.
+func OpenInstalled(path, source, anchor string) (*Registry, error) {
+	r, err := OpenRegistry(path)
+	if err != nil {
+		return nil, err
+	}
+	r.anchor = anchor
+	if err = r.checkInstallation(source, false); err != nil {
+		r.Close()
+		return nil, err
+	}
+	return r, nil
+}
+
+// ActivateInstalled completes an interrupted approval offline. Only the exact
+// approved predecessor can advance. A missing registry always needs review.
+func ActivateInstalled(path, source, anchor string) error {
+	r, err := OpenRegistry(path)
 	if err != nil {
 		return err
 	}
-	p := r.auth.current.Load()
-	if doc.Revision != p.revision {
-		return ErrRevision
+	defer r.Close()
+	r.anchor = anchor
+	return r.checkInstallation(source, true)
+}
+
+// UpdateInstalled applies the independently approved successor. Quiesce
+// clients before publication and approval. Any failed activation fences this
+// owner and its outstanding sessions until a verified reopen.
+func (r *Registry) UpdateInstalled(source string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.dir == nil {
+		return os.ErrClosed
 	}
-	active, err := validateAccounts(doc.Accounts)
-	if err != nil {
-		return err
-	}
-	for uid, a := range p.byUID {
-		if len(a.Profiles) != 0 {
-			if !reflect.DeepEqual(active[uid], a) {
-				return ErrPolicy
-			}
-			delete(active, uid)
-		}
-	}
-	if len(active) != 0 {
+	if r.anchor == "" {
 		return ErrPolicy
+	}
+	if err := r.checkInstallation(source, true); err != nil {
+		r.closeLocked()
+		return err
 	}
 	return nil
 }
 
-func readInstallation(source string) (Installation, error) {
+// Called under r.mu or before publishing the registry handle.
+func (r *Registry) checkInstallation(source string, activate bool) error {
+	anchor, err := lockPrivateDir(r.anchor)
+	if err != nil {
+		return err
+	}
+	defer anchor.Close()
+	info, err := anchor.Stat()
+	if err != nil {
+		return err
+	}
+	if r.anchorInfo != nil && !os.SameFile(info, r.anchorInfo) {
+		return ErrPolicy
+	}
+	r.anchorInfo = info
 	dir, err := privateDir(source)
 	if err != nil {
-		return Installation{}, err
+		return err
 	}
 	defer dir.Close()
+	if err := distinctDirs(r.dir, dir, anchor); err != nil {
+		return err
+	}
 	data, err := readPrivateFile(int(dir.Fd()), installationName)
 	if err != nil {
-		return Installation{}, err
+		return err
 	}
+	doc, err := decodeInstallation(data)
+	if err != nil {
+		return err
+	}
+	approved, err := readApproval(anchor)
+	if err != nil {
+		return err
+	}
+	if doc.Revision != approved.Revision {
+		return ErrRevision
+	}
+	if sha256.Sum256(data) != approved.Source {
+		return ErrPolicy
+	}
+	p := r.auth.current.Load()
+	if !activate {
+		if p.revision != doc.Revision {
+			return ErrRevision
+		}
+		return verifyRegistry(p, approved.Registry)
+	}
+	if r.Revision() != doc.Revision-1 {
+		return ErrRevision
+	}
+	if p != nil {
+		if err = verifyRegistry(p, approved.Previous); err != nil {
+			return err
+		}
+	}
+	// A publisher may have crashed after rename but before directory sync.
+	if err := anchor.Sync(); err != nil {
+		return err
+	}
+	return r.updateLocked(doc.Revision-1, doc.Accounts, &approved)
+}
+
+func decodeInstallation(data []byte) (Installation, error) {
 	var doc Installation
 	if json.Unmarshal(data, &doc) != nil || doc.Version != 1 || doc.Revision == 0 ||
 		doc.Accounts == nil || len(doc.Accounts) > maxIdentities {

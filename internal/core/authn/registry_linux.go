@@ -30,9 +30,11 @@ var ErrRevision = errors.New("account policy revision conflict")
 // policy directory. Never pass it to a client. Give user-facing transports
 // only BindUser. Policy updates are independent of configuration restores.
 type Registry struct {
-	mu   sync.Mutex
-	dir  *os.File
-	auth Authority
+	mu         sync.Mutex
+	dir        *os.File
+	auth       Authority
+	anchor     string      // set only on installed handles
+	anchorInfo os.FileInfo // reject a swapped approval directory while running
 }
 
 type assignments struct {
@@ -58,7 +60,7 @@ func privateDir(path string) (*os.File, error) {
 	return dir, nil
 }
 
-func lockRegistry(path string) (*Registry, error) {
+func lockPrivateDir(path string) (*os.File, error) {
 	dir, err := privateDir(path)
 	if err != nil {
 		return nil, err
@@ -66,6 +68,14 @@ func lockRegistry(path string) (*Registry, error) {
 	err = unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 	if err != nil {
 		dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+func lockRegistry(path string) (*Registry, error) {
+	dir, err := lockPrivateDir(path)
+	if err != nil {
 		return nil, err
 	}
 	return &Registry{dir: dir}, nil
@@ -85,6 +95,8 @@ func Provision(path string, accounts []Account) (*Registry, error) {
 	return r, nil
 }
 
+// OpenRegistry is the low-level, unanchored storage API. Installed hosts
+// must use OpenInstalled even during recovery before accepting requests.
 func OpenRegistry(path string) (*Registry, error) {
 	r, err := lockRegistry(path)
 	if err != nil {
@@ -132,37 +144,70 @@ func (r *Registry) closeLocked() error {
 func (r *Registry) Update(expected uint64, accounts []Account) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.anchor != "" {
+		return ErrPolicy
+	}
+	return r.updateLocked(expected, accounts, nil)
+}
+
+func (r *Registry) updateLocked(expected uint64, accounts []Account, approved *approval) error {
 	if r.dir == nil {
 		return os.ErrClosed
 	}
 	if expected != r.Revision() || expected == ^uint64(0) {
 		return ErrRevision
 	}
-	if len(accounts) > maxIdentities {
-		return ErrPolicy
-	}
-	next, err := validateAccounts(accounts)
-	if err != nil {
-		return err
-	}
-	if old := r.auth.current.Load(); old != nil {
+	old := r.auth.current.Load()
+	if old != nil {
 		// Never repair lost, damaged or rolled-back state by overwriting it
 		// with a new grant. Stop serving until the host resolves the mismatch.
 		stored, err := readRegistry(int(r.dir.Fd()))
 		if err != nil || !reflect.DeepEqual(old, stored) {
 			return errors.Join(ErrPolicy, err, r.closeLocked())
 		}
+	}
+	p, data, err := nextRegistry(old, expected, accounts)
+	if err != nil {
+		return err
+	}
+	if approved != nil && sha256.Sum256(data) != approved.Registry {
+		return ErrPolicy
+	}
+	if err = replacePrivateFile(r.dir, registryName, data, expected == 0); err != nil {
+		return err
+	}
+	// Invalidate outstanding sessions before syncing the directory. If
+	// durability is uncertain no old or new session may act until reopen.
+	r.auth.current.Store(&policy{})
+	if err = r.dir.Sync(); err != nil {
+		r.dir.Close()
+		r.dir = nil
+		return err
+	}
+	r.auth.current.Store(p)
+	return nil
+}
+
+func nextRegistry(old *policy, expected uint64, accounts []Account) (*policy, []byte, error) {
+	if len(accounts) > maxIdentities {
+		return nil, nil, ErrPolicy
+	}
+	next, err := validateAccounts(accounts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if old != nil {
 		names := make(map[string]uint32, len(next))
 		for uid, a := range next {
 			names[a.actor()] = uid
 		}
 		for uid, prev := range old.byUID {
 			if replacement, ok := names[prev.actor()]; ok && replacement != uid {
-				return ErrPolicy
+				return nil, nil, ErrPolicy
 			}
 			if a, ok := next[uid]; ok {
 				if a.actor() != prev.actor() || a.GID != prev.GID {
-					return ErrPolicy
+					return nil, nil, ErrPolicy
 				}
 			} else {
 				prev.Profiles = map[string]Role{}
@@ -172,11 +217,13 @@ func (r *Registry) Update(expected uint64, accounts []Account) error {
 	}
 	p := &policy{revision: expected + 1, byUID: next}
 	data, err := encodeRegistry(p)
-	if err != nil {
-		return err
-	}
-	dir := int(r.dir.Fd())
-	tmp := ".accounts-" + rand.Text()
+	return p, data, err
+}
+
+// The caller must sync the directory after a successful rename.
+func replacePrivateFile(directory *os.File, name string, data []byte, first bool) error {
+	dir := int(directory.Fd())
+	tmp := "." + name + "-" + rand.Text()
 	fd, err := unix.Openat(dir, tmp, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
 	if err != nil {
 		return err
@@ -190,22 +237,10 @@ func (r *Registry) Update(expected uint64, accounts []Account) error {
 		return err
 	}
 	flags := uint(0)
-	if expected == 0 {
+	if first {
 		flags = unix.RENAME_NOREPLACE
 	}
-	if err = unix.Renameat2(dir, tmp, dir, registryName, flags); err != nil {
-		return err
-	}
-	// Invalidate outstanding sessions before syncing the directory. If
-	// durability is uncertain no old or new session may act until reopen.
-	r.auth.current.Store(&policy{})
-	if err = r.dir.Sync(); err != nil {
-		r.dir.Close()
-		r.dir = nil
-		return err
-	}
-	r.auth.current.Store(p)
-	return nil
+	return unix.Renameat2(dir, tmp, dir, name, flags)
 }
 
 func encodeRegistry(p *policy) ([]byte, error) {

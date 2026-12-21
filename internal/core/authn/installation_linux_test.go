@@ -1,6 +1,7 @@
 package authn
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,46 +48,54 @@ func TestInstalledRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, source := registryDir(t), registryDir(t)
+	dir, source, anchor := registryDir(t), registryDir(t), registryDir(t)
 	a := Account{Name: login.Username, UID: uint32(uid), GID: uint32(gid), Kind: Service,
 		Profiles: map[string]Role{"home": {Rights: pilot.ViewProfile}}}
 	doc := Installation{Version: 1, Revision: 1, Accounts: []Account{a}}
 	publishInstallation(t, source, doc)
-	if r, err := OpenInstalled(dir, source); r != nil || !errors.Is(err, os.ErrNotExist) {
+	if r, err := OpenInstalled(dir, source, anchor); r != nil || !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(r, err)
 	}
-	r, err := ProvisionInstalled(dir, source)
+	if err := ApproveInstallation(dir, anchor, doc); err != nil {
+		t.Fatal(err)
+	}
+	r, err := ProvisionInstalled(dir, source, anchor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = r.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := ProvisionInstalled(dir, source); r != nil || !errors.Is(err, os.ErrExist) {
+	if r, err := ProvisionInstalled(dir, source, anchor); r != nil || !errors.Is(err, os.ErrExist) {
 		t.Fatal(r, err)
 	}
-	r, err = OpenInstalled(dir, source)
+	r, err = OpenInstalled(dir, source, anchor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if err = r.UpdateInstalled(source); !errors.Is(err, ErrRevision) {
+	if err = r.Update(1, nil); !errors.Is(err, ErrPolicy) {
+		t.Fatal("unapproved update", err)
+	}
+	if err = ApproveInstallation(dir, anchor, doc); !errors.Is(err, ErrRevision) {
 		t.Fatal(err)
 	}
 	doc.Revision = 3
-	publishInstallation(t, source, doc)
-	if err = r.UpdateInstalled(source); !errors.Is(err, ErrRevision) {
+	if err = ApproveInstallation(dir, anchor, doc); !errors.Is(err, ErrRevision) {
 		t.Fatal(err)
 	}
 	doc.Revision = 2
 	doc.Accounts[0].GID++
 	publishInstallation(t, source, doc)
-	if err = r.UpdateInstalled(source); !errors.Is(err, ErrPolicy) || r.Revision() != 1 {
+	if err = ApproveInstallation(dir, anchor, doc); !errors.Is(err, ErrPolicy) || r.Revision() != 1 {
 		t.Fatal(err)
 	}
 	doc.Accounts[0] = a
 	a.Profiles["home"] = Role{Rights: pilot.ReadHistory}
 	publishInstallation(t, source, doc)
+	if err = ApproveInstallation(dir, anchor, doc); err != nil {
+		t.Fatal(err)
+	}
 	if err = r.UpdateInstalled(source); err != nil {
 		t.Fatal(err)
 	}
@@ -96,35 +105,54 @@ func TestInstalledRegistry(t *testing.T) {
 	// The same revision alone is insufficient to start.
 	a.Profiles["home"] = Role{Rights: pilot.ApplyPolicy}
 	publishInstallation(t, source, doc)
-	if r, err := OpenInstalled(dir, source); r != nil || !errors.Is(err, ErrPolicy) {
+	if r, err := OpenInstalled(dir, source, anchor); r != nil || !errors.Is(err, ErrPolicy) {
 		t.Fatal(r, err)
 	}
 	doc.Revision = 3
 	doc.Accounts = []Account{}
 	publishInstallation(t, source, doc)
-	if r, err := OpenInstalled(dir, source); r != nil || !errors.Is(err, ErrRevision) {
+	if r, err := OpenInstalled(dir, source, anchor); r != nil || !errors.Is(err, ErrRevision) {
 		t.Fatal(r, err)
 	}
 	// Finish an offline update. Inactive reservations stay in accounts.v1.
-	offline, err := OpenRegistry(dir)
-	if err != nil {
+	if err = ApproveInstallation(dir, anchor, doc); err != nil {
 		t.Fatal(err)
 	}
-	defer offline.Close()
-	if err = offline.UpdateInstalled(source); err != nil {
+	if err = ActivateInstalled(dir, source, anchor); err != nil {
 		t.Fatal(err)
 	}
-	if err = offline.Close(); err != nil {
-		t.Fatal(err)
-	}
-	fresh, err := OpenInstalled(dir, source)
+	fresh, err := OpenInstalled(dir, source, anchor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer fresh.Close()
 	a.Kind = User
-	publishInstallation(t, source, Installation{Version: 1, Revision: 4, Accounts: []Account{a}})
-	if err = fresh.UpdateInstalled(source); !errors.Is(err, ErrPolicy) || fresh.Revision() != 3 {
+	if err = ApproveInstallation(dir, anchor, Installation{Version: 1, Revision: 4, Accounts: []Account{a}}); !errors.Is(err, ErrPolicy) || fresh.Revision() != 3 {
+		t.Fatal(err)
+	}
+}
+
+// An ordinary test process cannot bind a peer as a second UID. Seed the
+// predecessor with the test process's own UID and an independent receipt,
+// then exercise a real approved revocation without changing credentials.
+func approveTestRevocation(t *testing.T, r *Registry, source string) {
+	t.Helper()
+	r.anchor = registryDir(t)
+	data, err := encodeRegistry(r.auth.current.Load())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := approval{Revision: r.Revision(), Registry: sha256.Sum256(data)}
+	receipt, err := json.Marshal(prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(r.anchor, approvalName), receipt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc := Installation{Version: 1, Revision: r.Revision() + 1, Accounts: []Account{}}
+	publishInstallation(t, source, doc)
+	if err = ApproveInstallation(r.dir.Name(), r.anchor, doc); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -163,13 +191,13 @@ func TestInstalledUserTransport(t *testing.T) {
 				t.Fatal(err)
 			}
 			source := registryDir(t)
-			if err := r.UpdateInstalled(source); !errors.Is(err, os.ErrNotExist) {
+			if err := r.UpdateInstalled(source); !errors.Is(err, ErrPolicy) {
 				t.Fatal(err)
 			}
 			if access, ok := s.Access("home"); !ok || access.Actor != "user_probe" {
 				t.Fatal(access)
 			}
-			publishInstallation(t, source, Installation{Version: 1, Revision: 2, Accounts: []Account{}})
+			approveTestRevocation(t, r, source)
 			if err := r.UpdateInstalled(source); err != nil {
 				t.Fatal(err)
 			}
@@ -190,7 +218,7 @@ func TestInstalledUserTransport(t *testing.T) {
 func TestInstallationRejectsInvalidSource(t *testing.T) {
 	for _, bad := range []string{"duplicate", "unknown", "omitted", "null", "version", "zero", "mode", "directory", "hardlink", "symlink", "fifo", "size"} {
 		t.Run(bad, func(t *testing.T) {
-			dir, source := registryDir(t), registryDir(t)
+			dir, source, anchor := registryDir(t), registryDir(t), registryDir(t)
 			path := filepath.Join(source, installationName)
 			doc := Installation{Version: 1, Revision: 1, Accounts: []Account{}}
 			switch bad {
@@ -202,6 +230,10 @@ func TestInstallationRejectsInvalidSource(t *testing.T) {
 				doc.Revision = 0
 			}
 			publishInstallation(t, source, doc)
+			good := Installation{Version: 1, Revision: 1, Accounts: []Account{}}
+			if err := ApproveInstallation(dir, anchor, good); err != nil {
+				t.Fatal(err)
+			}
 			var err error
 			switch bad {
 			case "duplicate", "unknown", "omitted":
@@ -232,7 +264,7 @@ func TestInstallationRejectsInvalidSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r, err := ProvisionInstalled(dir, source); err == nil || r != nil {
+			if r, err := ProvisionInstalled(dir, source, anchor); err == nil || r != nil {
 				t.Fatal("accepted invalid installation")
 			}
 			if _, err := os.Stat(filepath.Join(dir, registryName)); !errors.Is(err, os.ErrNotExist) {
@@ -290,6 +322,7 @@ func TestInstalledUpdateRequiresIntactRegistry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			approveTestRevocation(t, r, source)
 			switch change {
 			case "missing":
 				err = os.Remove(path)
@@ -301,7 +334,6 @@ func TestInstalledUpdateRequiresIntactRegistry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			publishInstallation(t, source, Installation{Version: 1, Revision: 3, Accounts: []Account{}})
 			if err = r.UpdateInstalled(source); !errors.Is(err, ErrPolicy) {
 				t.Fatal(err)
 			}
