@@ -72,7 +72,7 @@ func (a *Authority) Bind(conn *net.UnixConn, ttl time.Duration) (*Session, error
 		return nil, ErrDenied
 	}
 	account, ok := p.byUID[cred.Uid]
-	if !ok || account.GID != cred.Gid || a.current.Load() != p {
+	if !ok || len(account.Profiles) == 0 || account.GID != cred.Gid || a.current.Load() != p {
 		return nil, ErrDenied
 	}
 	return &Session{authority: a, revision: p.revision, account: account, conn: conn, expires: time.Now().Add(ttl)}, nil

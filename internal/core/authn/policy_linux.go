@@ -93,30 +93,9 @@ func (a Account) validateRole(role Role) bool {
 // Replace atomically revokes every existing session, including on regrant.
 // Invalid input leaves the last policy intact. An empty list denies all.
 func (a *Authority) Replace(accounts []Account) error {
-	index := make(map[uint32]Account, len(accounts))
-	actors := make(map[string]bool, len(accounts))
-	for _, account := range accounts {
-		_, duplicate := index[account.UID]
-		if duplicate || actors[account.actor()] || !rpc.ValidID(account.Name) || !rpc.ValidID(account.actor()) ||
-			(account.Kind != User && account.Kind != Service && account.Kind != Module) ||
-			account.UID == ^uint32(0) || account.GID == ^uint32(0) || len(account.Profiles) > pilot.MaxProfiles {
-			return ErrPolicy
-		}
-		actors[account.actor()] = true
-		profiles := make(map[string]Role, len(account.Profiles))
-		for profile, role := range account.Profiles {
-			if !rpc.ValidID(profile) || !account.validateRole(role) {
-				return ErrPolicy
-			}
-			grants := make(map[string][]rpc.Method, len(role.RPC))
-			for module, methods := range role.RPC {
-				grants[module] = slices.Clone(methods)
-			}
-			role.RPC = grants
-			profiles[profile] = role
-		}
-		account.Profiles = profiles
-		index[account.UID] = account
+	index, err := validateAccounts(accounts)
+	if err != nil {
+		return err
 	}
 	for {
 		previous := a.current.Load()
@@ -131,4 +110,33 @@ func (a *Authority) Replace(accounts []Account) error {
 			return nil
 		}
 	}
+}
+
+func validateAccounts(accounts []Account) (map[uint32]Account, error) {
+	index := make(map[uint32]Account, len(accounts))
+	actors := make(map[string]bool, len(accounts))
+	for _, account := range accounts {
+		_, duplicate := index[account.UID]
+		if duplicate || actors[account.actor()] || !rpc.ValidID(account.Name) || !rpc.ValidID(account.actor()) ||
+			(account.Kind != User && account.Kind != Service && account.Kind != Module) ||
+			account.UID == ^uint32(0) || account.GID == ^uint32(0) || len(account.Profiles) > pilot.MaxProfiles {
+			return nil, ErrPolicy
+		}
+		actors[account.actor()] = true
+		profiles := make(map[string]Role, len(account.Profiles))
+		for profile, role := range account.Profiles {
+			if !rpc.ValidID(profile) || !account.validateRole(role) {
+				return nil, ErrPolicy
+			}
+			grants := make(map[string][]rpc.Method, len(role.RPC))
+			for module, methods := range role.RPC {
+				grants[module] = slices.Clone(methods)
+			}
+			role.RPC = grants
+			profiles[profile] = role
+		}
+		account.Profiles = profiles
+		index[account.UID] = account
+	}
+	return index, nil
 }
