@@ -21,6 +21,7 @@ const (
 	RuleMatch    Reason = "rule"
 	DefaultMatch Reason = "default"
 	PendingClass Reason = "pending_class"
+	PendingDNS   Reason = "pending_dns"
 	ReserveUsed  Reason = "reserve"
 	NoExit       Reason = "exit_unavailable"
 )
@@ -41,6 +42,12 @@ func (r Rule) matches(f Flow) bool {
 // Preview selects a target using a caller-supplied snapshot of available
 // exits. Missing health is treated as down. All errors return a block.
 func (p Plan) Preview(current Fence, f Flow, up map[string]bool) (Decision, error) {
+	return p.PreviewAt(current, f, up, 0)
+}
+
+// PreviewAt uses a trusted clock. Without a clock Preview treats any
+// relevant domain predicate as pending.
+func (p Plan) PreviewAt(current Fence, f Flow, up map[string]bool, now int64) (Decision, error) {
 	deny := Decision{Action: Block}
 	if !current.valid() || current != p.policy.Fence {
 		return deny, ErrStale
@@ -59,13 +66,21 @@ func (p Plan) Preview(current Fence, f Flow, up map[string]bool) (Decision, erro
 		if !r.matches(f) {
 			continue
 		}
-		// A lower-priority wildcard must not let an unclassified packet
-		// through when its class could still select a restricted rule.
+		if r.Class != "" && f.Class != "" && r.Class != f.Class {
+			continue
+		}
+		if r.Domain != "" {
+			matches, known := p.dns.match(f, r.Domain, now)
+			if !known {
+				return Decision{RuleID: r.ID, Source: r.Source, Action: Block, Reason: PendingDNS}, nil
+			}
+			if !matches {
+				continue
+			}
+		}
+		// An unknown class must not bypass a higher priority restriction.
 		if r.Class != "" && f.Class == "" {
 			return Decision{RuleID: r.ID, Source: r.Source, Action: Block, Reason: PendingClass}, nil
-		}
-		if r.Class != "" && r.Class != f.Class {
-			continue
 		}
 		d.RuleID, d.Source, d.Reason = r.ID, r.Source, RuleMatch
 		target = r.Target

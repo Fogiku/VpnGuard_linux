@@ -52,6 +52,7 @@ type Target struct {
 // Protocol is tcp or udp. Empty Client, Ingress and Class are wildcards.
 type Rule struct {
 	ID, Source             string
+	Domain                 string `json:",omitempty"`
 	Priority               uint32
 	Client, Ingress, Class string
 	Direction, Protocol    string
@@ -65,6 +66,7 @@ type Candidate struct {
 	Members []Member
 	Rules   []Rule
 	Default Target
+	Answers []Answer `json:",omitempty"`
 }
 
 // Plan retains no references to caller-owned mutable data.
@@ -72,6 +74,7 @@ type Plan struct {
 	policy Candidate
 	digest [32]byte
 	exits  []string
+	dns    dnsIndex
 }
 
 func (p Plan) Digest() [32]byte     { return p.digest }
@@ -120,6 +123,7 @@ func intersects(a, b string) bool { return a == "" || b == "" || a == b }
 func overlap(a, b Rule) bool {
 	return a.Direction == b.Direction && a.Protocol == b.Protocol &&
 		intersects(a.Client, b.Client) && intersects(a.Ingress, b.Ingress) && intersects(a.Class, b.Class) &&
+		(a.Domain == "" || b.Domain == "" || below(a.Domain, b.Domain) || below(b.Domain, a.Domain)) &&
 		a.Src.Overlaps(b.Src) && a.Dst.Overlaps(b.Dst) &&
 		(a.FirstPort == 0 || b.FirstPort == 0 || a.FirstPort <= b.LastPort && b.FirstPort <= a.LastPort)
 }
@@ -144,6 +148,10 @@ func Compile(c Candidate) (Plan, error) {
 			return Plan{}, ErrConflict
 		}
 	}
+	dns, err := indexAnswers(&c)
+	if err != nil {
+		return Plan{}, err
+	}
 	c.Rules = append([]Rule{}, c.Rules...)
 	seen := make(map[string]bool, len(c.Rules))
 	exits := make(map[string]bool)
@@ -158,6 +166,15 @@ func Compile(c Candidate) (Plan, error) {
 	add(c.Default)
 	for i := range c.Rules {
 		r := &c.Rules[i]
+		if r.Domain != "" {
+			if r.Direction != "out" {
+				return Plan{}, ErrInvalid
+			}
+			r.Domain, err = domainName(r.Domain)
+			if err != nil {
+				return Plan{}, err
+			}
+		}
 		if !r.valid() {
 			return Plan{}, ErrInvalid
 		}
@@ -186,7 +203,7 @@ func Compile(c Candidate) (Plan, error) {
 	if err != nil {
 		return Plan{}, ErrInvalid
 	}
-	p := Plan{policy: c, digest: sha256.Sum256(append([]byte("routing.preview/v1\x00"), data...))}
+	p := Plan{policy: c, dns: dns, digest: sha256.Sum256(append([]byte("routing.preview/v1\x00"), data...))}
 	for exit := range exits {
 		p.exits = append(p.exits, exit)
 	}

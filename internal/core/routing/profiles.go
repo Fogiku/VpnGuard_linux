@@ -37,9 +37,13 @@ func CompileProfiles(candidates []Candidate) (Profiles, error) {
 // Preview resolves the owner first. Never try another profile on failure.
 // Exit health must be the current snapshot for the supplied scope.
 func (s Profiles) Preview(current Fence, f Flow, up map[string]bool) (Decision, error) {
+	return s.PreviewAt(current, f, up, 0)
+}
+
+func (s Profiles) PreviewAt(current Fence, f Flow, up map[string]bool, now int64) (Decision, error) {
 	p, ok := s.owners[f.Member]
 	if !ok || p != s.plans[current.Scope] {
 		return Decision{Action: Block}, ErrScope
 	}
-	return p.Preview(current, f, up)
+	return p.PreviewAt(current, f, up, now)
 }
