@@ -18,6 +18,7 @@ import (
 // the host control plane, outside authorization and delivery callbacks.
 type TrustSupervisor struct {
 	mu        sync.Mutex
+	source    *signedSource
 	revision  uint64
 	keys      map[string]manifest.Key
 	instances map[*Managed]struct{}
@@ -27,6 +28,8 @@ type TrustSupervisor struct {
 	closeErr  error
 }
 
+// NewTrustSupervisor uses volatile snapshots. For a persistent source and
+// an independently provisioned checkpoint use OpenSignedTrust.
 func NewTrustSupervisor(revision uint64, trust map[string]manifest.Key) (*TrustSupervisor, error) {
 	if revision == 0 {
 		return nil, rpc.Validation
@@ -56,6 +59,14 @@ func (s *TrustSupervisor) Resume(ctx context.Context, dir, profile string, polic
 }
 
 func (s *TrustSupervisor) ResumeWithIsolation(ctx context.Context, dir, profile string, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call, isolation moduleipc.Isolation) (*Managed, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.source != nil {
+		if err := s.Reload(); err != nil {
+			return nil, err
+		}
+	}
 	s.mu.Lock()
 	if s.closed || s.revision == 0 {
 		s.mu.Unlock()
@@ -97,6 +108,10 @@ func (s *TrustSupervisor) UpdateTrust(revision uint64, trust map[string]manifest
 	if s.closed || s.revision == 0 {
 		s.mu.Unlock()
 		return rpc.Unavailable
+	}
+	if s.source != nil {
+		s.mu.Unlock()
+		return rpc.Denied
 	}
 	if revision == 0 || revision != s.revision+1 {
 		s.mu.Unlock()
