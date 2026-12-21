@@ -166,3 +166,42 @@ func TestInvalidAndAmbiguous(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileOwnership(t *testing.T) {
+	a, b := profile("home", "vpn1"), profile("work", "zapret")
+	b.Members = []Member{{"pc3", "lan"}, {"pc4", "wg"}}
+	up := map[string]bool{"vpn1": true, "zapret": true}
+	set, err := CompileProfiles([]Candidate{a, b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range []Candidate{a, b} {
+		for _, m := range c.Members {
+			f := voiceFlow(m)
+			want := []string{"vpn1", "zapret"}[i]
+			d, err := set.Preview(c.Fence, f, up)
+			if err != nil || d.Action != Route || d.Exit != want {
+				t.Fatal(m, d, err)
+			}
+			foreign := []Fence{b.Fence, a.Fence}[i]
+			if d, err := set.Preview(foreign, f, up); err != ErrScope || d.Action != Block {
+				t.Fatal("crossed profiles", m, d, err)
+			}
+		}
+	}
+	if _, err := CompileProfiles([]Candidate{a, a}); err != ErrConflict {
+		t.Fatal("duplicate profile", err)
+	}
+	b.Members[0] = a.Members[0]
+	bad, err := CompileProfiles([]Candidate{a, b})
+	if err != ErrConflict {
+		t.Fatal("accepted competing bindings", err)
+	}
+	f := voiceFlow(a.Members[0])
+	if d, err := bad.Preview(a.Fence, f, up); err != ErrScope || d.Action != Block {
+		t.Fatal("partial publication", d, err)
+	}
+	if d, err := set.Preview(a.Fence, f, up); err != nil || d.Exit != "vpn1" {
+		t.Fatal("prior snapshot changed", d, err)
+	}
+}
