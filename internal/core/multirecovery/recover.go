@@ -29,18 +29,20 @@ type Receipt struct {
 	Before, Target, Actual uint16
 }
 
-// Snapshot covers the whole group under a common executor lock. Actual
-// values must come from the resources, independently of the journal.
+// Snapshot covers a consistent group of fenced resources. Actual values
+// come from the resources, independently of the journal. Independent
+// executors also bind the observation to a recovery ownership term.
 type Snapshot struct {
 	Receipts          []Receipt
 	Recorded, Expires time.Time
+	RecoveryTerm      uint64
 }
 
 type Executor interface {
 	// Seal fences even the unsent suffix against delayed requests.
 	Seal(context.Context, recovery.Probe) (Snapshot, error)
 	// Undo must recheck the complete snapshot, ownership and expiration
-	// under the same lock before reverting exactly one named resource.
+	// before reverting exactly one named resource under its writer fence.
 	Undo(context.Context, Snapshot, string) error
 }
 

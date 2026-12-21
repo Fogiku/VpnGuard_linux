@@ -139,7 +139,7 @@ func (rd Reader) inspect(ctx context.Context, id string) (Review, op.Record, op.
 		// be committed. A fresh explicit cancellation is still possible.
 		d.Action = RequestCancel
 	}
-	data, err := json.Marshal([]any{r, v.Receipts})
+	data, err := json.Marshal([]any{r, v.Receipts, v.RecoveryTerm})
 	if err != nil {
 		return empty, r, zero, err
 	}
