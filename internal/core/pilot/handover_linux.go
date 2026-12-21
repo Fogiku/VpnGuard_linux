@@ -3,6 +3,9 @@ package pilot
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -26,11 +29,94 @@ type TransferExecutor interface {
 	TransferEpoch(context.Context, Transfer) error
 }
 
-// Handover requires the previous fleet to have released the directory.
-// An unfinished operation in this scope must first recover in its own epoch.
-// On an ambiguous executor error, inspect the epoch before any further action.
-// There is no automatic rollback to an older epoch.
-func Handover(ctx context.Context, opts Options, next int64, e TransferExecutor) error {
+var ErrHandoverPending = errors.New("profile has an unconfirmed epoch transfer")
+
+func handoverBarrier(ctx context.Context, db *store.Store, scope string) error {
+	_, pending, err := db.HandoverCheckpoint(ctx, scope)
+	if err != nil {
+		return err
+	}
+	if pending {
+		return ErrHandoverPending
+	}
+	return nil
+}
+
+// The digest excludes the changing read timestamp and current epoch. It
+// binds both allowed epochs and the exact stable state before the attempt.
+func handoverDigest(opts Options, next int64, version state.Version, v Observation) ([32]byte, error) {
+	b, err := json.Marshal([]any{"handover/v1", opts.Scope, opts.Epoch, next, version, v.Owner, v.Actual, v.Receipt})
+	return sha256.Sum256(b), err
+}
+
+// HandoverStatus describes a point-in-time read, never a grant to write.
+type HandoverStatus struct {
+	Pending           bool
+	Epoch             int64
+	Version           state.Version
+	Recorded, Expires time.Time
+}
+
+// DiagnoseHandover is read only. The caller supplies the original options and
+// intended next epoch. After a lost final response Pending can already be false.
+func DiagnoseHandover(ctx context.Context, opts Options, next int64, e Executor) (HandoverStatus, error) {
+	var status HandoverStatus
+	err := withHandover(ctx, opts, next, e, func(ctx context.Context, db *store.Store) error {
+		verified, err := diagnose(ctx, db, opts, next, e)
+		status = verified.status
+		return err
+	})
+	if err != nil {
+		return HandoverStatus{}, err
+	}
+	return status, nil
+}
+
+type handoverEvidence struct {
+	status HandoverStatus
+	before Observation
+	marker [32]byte
+}
+
+// Diagnose under one directory lock. Two independent fresh reads must agree
+// on the epoch and receipt, including when a previous reply was lost.
+func diagnose(ctx context.Context, db *store.Store, opts Options, next int64, e Executor) (handoverEvidence, error) {
+	marker, pending, err := db.HandoverCheckpoint(ctx, opts.Scope)
+	if err != nil {
+		return handoverEvidence{}, err
+	}
+	start := time.Now()
+	first, err := e.Inspect(ctx, opts.Scope)
+	if err != nil {
+		return handoverEvidence{}, err
+	}
+	if (first.Epoch != opts.Epoch && first.Epoch != next) || !first.valid(opts.Scope, first.Epoch, start) {
+		return handoverEvidence{}, state.ErrUnverified
+	}
+	current := opts
+	current.Epoch = first.Epoch
+	c, v, err := openVerified(ctx, db, current, e)
+	if err != nil {
+		return handoverEvidence{}, err
+	}
+	d, ok := c.Snapshot().Target.Get(state.Desired)
+	if !ok || first.Receipt != v.Receipt || first.Actual != v.Actual || !time.Now().Before(v.Expires) {
+		return handoverEvidence{}, state.ErrUnverified
+	}
+	if pending {
+		digest, err := handoverDigest(opts, next, d.Version, v)
+		if err != nil {
+			return handoverEvidence{}, err
+		}
+		if digest != marker {
+			return handoverEvidence{}, state.ErrUnverified
+		}
+	}
+	status := HandoverStatus{Pending: pending, Epoch: v.Epoch, Version: d.Version, Recorded: v.Recorded, Expires: v.Expires}
+	return handoverEvidence{status: status, before: v, marker: marker}, ctx.Err()
+}
+
+func withHandover(ctx context.Context, opts Options, next int64, e Executor, fn func(context.Context, *store.Store) error) error {
 	if next <= opts.Epoch {
 		return op.ErrInvalid
 	}
@@ -39,24 +125,74 @@ func Handover(ctx context.Context, opts Options, next int64, e TransferExecutor)
 	}
 	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
-	return store.WithActive(ctx, opts.Directory, func(db *store.Store) error {
-		_, before, err := openVerified(ctx, db, opts, e)
+	return store.WithActive(ctx, opts.Directory, func(db *store.Store) error { return fn(ctx, db) })
+}
+
+// Handover requires the previous fleet to have released the directory.
+// An unfinished operation in this scope must first recover in its own epoch.
+func Handover(ctx context.Context, opts Options, next int64, e TransferExecutor) error {
+	return withHandover(ctx, opts, next, e, func(ctx context.Context, db *store.Store) error {
+		if err := handoverBarrier(ctx, db, opts.Scope); err != nil {
+			return err
+		}
+		c, before, err := openVerified(ctx, db, opts, e)
 		if err != nil {
 			return err
 		}
-		if err = e.TransferEpoch(ctx, Transfer{Before: before, NextEpoch: next}); err != nil {
+		d, ok := c.Snapshot().Target.Get(state.Desired)
+		if !ok {
+			return state.ErrStale
+		}
+		digest, err := handoverDigest(opts, next, d.Version, before)
+		if err != nil {
 			return err
 		}
-		opts.Epoch = next
-		after, err := inspect(ctx, opts, e, before.Actual)
-		if err == nil && after.Receipt != before.Receipt {
-			err = state.ErrUnverified
+		if err = db.BeginHandover(ctx, opts.Scope, digest); err != nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("epoch changed to %d but verification failed: %w", next, err)
-		}
-		return nil
+		return finishTransfer(ctx, db, opts, next, e, before, digest)
 	})
+}
+
+// ResumeHandover never trusts a prior diagnosis. If the executor has already
+// advanced, it confirms the existing transfer without sending it again.
+func ResumeHandover(ctx context.Context, opts Options, next int64, e TransferExecutor) error {
+	return withHandover(ctx, opts, next, e, func(ctx context.Context, db *store.Store) error {
+		verified, err := diagnose(ctx, db, opts, next, e)
+		if err != nil {
+			return err
+		}
+		if !verified.status.Pending {
+			return op.ErrConflict
+		}
+		if err = db.RecheckHandover(ctx, opts.Scope, verified.marker); err != nil {
+			return err
+		}
+		return finishTransfer(ctx, db, opts, next, e, verified.before, verified.marker)
+	})
+}
+
+func finishTransfer(ctx context.Context, db *store.Store, opts Options, next int64, e TransferExecutor, before Observation, digest [32]byte) error {
+	if err := ctx.Err(); err != nil {
+		return errors.Join(ErrHandoverPending, err)
+	}
+	if before.Epoch == opts.Epoch {
+		if !time.Now().Before(before.Expires) {
+			return errors.Join(ErrHandoverPending, state.ErrStale)
+		}
+		if err := e.TransferEpoch(ctx, Transfer{Before: before, NextEpoch: next}); err != nil {
+			return errors.Join(ErrHandoverPending, err)
+		}
+	}
+	opts.Epoch = next
+	after, err := inspect(ctx, opts, e, before.Actual)
+	if err == nil && after.Receipt != before.Receipt {
+		err = state.ErrUnverified
+	}
+	if err != nil {
+		return fmt.Errorf("verify transfer to epoch %d: %w", next, errors.Join(ErrHandoverPending, err))
+	}
+	return db.FinishHandover(ctx, opts.Scope, digest)
 }
 
 // A matching value alone cannot identify the latest stable operation. A

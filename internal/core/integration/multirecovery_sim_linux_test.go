@@ -138,6 +138,17 @@ func (s *limitSimulator) Seal(ctx context.Context, p recovery.Probe) (multi.Snap
 		v.Recorded = time.Now()
 		v.Expires = v.Recorded.Add(time.Minute)
 		switch s.fault {
+		case "owner":
+			v.Receipts[2].Owner = "foreign"
+		case "unsealed":
+			v.Receipts[1].Sealed = false
+		case "swapped":
+			v.Receipts[1], v.Receipts[2] = v.Receipts[2], v.Receipts[1]
+		case "wrong-target":
+			v.Receipts[1].Target++
+		case "shorter":
+			e := &v.Receipts[1]
+			e.Step, e.Actual, e.Target = multi.Untouched, e.Before, 0
 		case "stale":
 			v.Recorded = v.Recorded.Add(-time.Hour)
 		case "missing":

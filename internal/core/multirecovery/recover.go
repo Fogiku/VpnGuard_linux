@@ -91,8 +91,7 @@ func (rd Reader) Read(ctx context.Context, p recovery.Probe) (op.Evidence, error
 		// Each successful inverse must shorten the prefix by exactly one.
 		// A lost reply is harmless only if this fresh read proves progress.
 		if n == 0 || n == len(before) && !r.Cancelled {
-			return op.Evidence{ID: p.ID, Generation: p.Generation, Epoch: p.Epoch,
-				Digest: op.Digest(encode(p.Scope, actual)), Recorded: view.Recorded, Expires: view.Expires, Fenced: true, Verified: true}, nil
+			return evidence(r, view, actual), nil
 		}
 		if !r.Cancelled {
 			return op.Evidence{}, recovery.ErrNeedsCancel
@@ -112,41 +111,72 @@ func (rd Reader) Read(ctx context.Context, p recovery.Probe) (op.Evidence, error
 	}
 }
 
+func evidence(r op.Record, v Snapshot, actual []Limit) op.Evidence {
+	return op.Evidence{ID: r.ID, Generation: r.Plan.Generation, Epoch: r.Plan.Epoch,
+		Digest: op.Digest(encode(r.Request.Scope, actual)), Recorded: v.Recorded, Expires: v.Expires, Fenced: true, Verified: true}
+}
+
 // verify rejects gaps, mismatched ownership, unclaimed effects and third
-// states before a single inverse can run. Never synthesize a digest from a
-// checkpoint or accept a previously undone resource without durable Cancel.
+// states before a single inverse can run. Diagnostics name the resource
+// from the trusted plan, never the unverified executor response.
 func verify(v Snapshot, start time.Time, r op.Record, before, target []Limit) ([]Limit, int, error) {
 	now := time.Now()
 	if v.Recorded.Before(start) || !v.Recorded.After(r.Updated) || v.Recorded.After(now) ||
-		!now.Before(v.Expires) || len(v.Receipts) != len(before) {
-		return nil, 0, op.ErrConflict
+		!now.Before(v.Expires) {
+		return nil, 0, &Issue{Reason: Stale}
+	}
+	if len(v.Receipts) != len(before) {
+		return nil, 0, &Issue{Reason: Incomplete}
 	}
 	actual := make([]Limit, len(before))
 	n := 0
 	for i, e := range v.Receipts {
-		if !e.Sealed || e.Owner != Writer || e.ID != r.ID || e.Scope != r.Request.Scope ||
-			e.Epoch != r.Plan.Epoch || e.Generation != r.Plan.Generation || e.Name != before[i].Name ||
-			e.Before != before[i].Parallel || i > 0 && v.Receipts[i-1].Step > e.Step {
-			return nil, 0, op.ErrConflict
+		if reason := checkReceipt(e, r, before[i], target[i]); reason != "" {
+			return nil, 0, &Issue{Resource: before[i].Name, Reason: reason}
 		}
-		switch e.Step {
-		case Applied:
-			if !r.Claimed || e.Target != target[i].Parallel || e.Actual != e.Target {
-				return nil, 0, op.ErrConflict
-			}
+		if i > 0 && v.Receipts[i-1].Step > e.Step {
+			return nil, 0, &Issue{Resource: before[i].Name, Reason: OutOfOrder}
+		}
+		if e.Step == Applied {
 			n++
-		case Undone:
-			if !r.Claimed || !r.Cancelled || e.Target != target[i].Parallel || e.Actual != e.Before {
-				return nil, 0, op.ErrConflict
-			}
-		case Untouched:
-			if e.Target != 0 || e.Actual != e.Before {
-				return nil, 0, op.ErrConflict
-			}
-		default:
-			return nil, 0, op.ErrConflict
 		}
 		actual[i] = Limit{e.Name, e.Actual}
 	}
 	return actual, n, nil
+}
+
+func checkReceipt(e Receipt, r op.Record, before, target Limit) Reason {
+	switch {
+	case e.Name != before.Name || e.Scope != r.Request.Scope || e.ID != r.ID || e.Generation != r.Plan.Generation:
+		return WrongOperation
+	case e.Owner != Writer || e.Epoch != r.Plan.Epoch:
+		return WrongOwner
+	case !e.Sealed:
+		return Unfenced
+	case e.Before != before.Parallel:
+		return WrongPreimage
+	}
+	switch e.Step {
+	case Applied, Undone:
+		if !r.Claimed || e.Step == Undone && !r.Cancelled {
+			return MissingAuthority
+		}
+		if e.Target != target.Parallel {
+			return WrongTarget
+		}
+	case Untouched:
+		if e.Target != 0 {
+			return WrongTarget
+		}
+	default:
+		return InvalidStep
+	}
+	want := e.Before
+	if e.Step == Applied {
+		want = e.Target
+	}
+	if e.Actual != want {
+		return Diverged
+	}
+	return ""
 }

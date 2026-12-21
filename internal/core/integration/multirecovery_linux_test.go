@@ -119,6 +119,9 @@ func TestMultiRecoveryCrash(t *testing.T) {
 			g.start(t, db, 3)
 			t.Fatal("missed apply fault")
 		}
+		if g.fault == "review-cancelled" {
+			resumeReviewAndCrash(t, g, db)
+		}
 		t.Fatal(g.recover(t, db))
 	}
 	for count, cut := range []string{"apply-none", "apply-a", "apply-b", "apply-c"} {

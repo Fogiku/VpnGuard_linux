@@ -41,6 +41,12 @@ func RunFleet(ctx context.Context, owners ...*Owner) error {
 		return err
 	}
 	return store.WithActive(ctx, opts.Directory, func(db *store.Store) error {
+		// Check before recovery can contact an executor or change a checkpoint.
+		for _, o := range owners {
+			if err := handoverBarrier(ctx, db, o.opts.Scope); err != nil {
+				return fmt.Errorf("%s: %w", o.opts.Scope, err)
+			}
+		}
 		life, stop := context.WithCancel(ctx)
 		defer stop()
 		gate := recovery.Service(db, func(ctx context.Context, p recovery.Probe) (op.Evidence, error) {
