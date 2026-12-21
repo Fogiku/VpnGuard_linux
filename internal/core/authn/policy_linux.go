@@ -59,7 +59,10 @@ func New(accounts []Account) (*Authority, error) {
 func (a Account) actor() string { return string(a.Kind) + "_" + a.Name }
 
 func (a Account) validateRole(role Role) bool {
-	const known = pilot.ViewProfile | pilot.ReadHistory | pilot.ApplyPolicy
+	const known = pilot.ViewProfile | pilot.ReadHistory | pilot.ApplyPolicy | pilot.ReviewRecovery
+	if a.Kind != User && role.Rights&pilot.ReviewRecovery != 0 {
+		return false
+	}
 	if role.Rights&^known != 0 || role.Snapshots && (!role.Events || role.Rights&pilot.ViewProfile == 0) {
 		return false
 	}

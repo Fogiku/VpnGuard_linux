@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -26,8 +27,8 @@ const (
 var ErrRevision = errors.New("account policy revision conflict")
 
 // Registry is the trusted host's exclusive handle to a private, dedicated
-// policy directory. Never pass it to a client. Only Bind is needed by the
-// transport. Policy updates are independent of configuration restores.
+// policy directory. Never pass it to a client. Give user-facing transports
+// only BindUser. Policy updates are independent of configuration restores.
 type Registry struct {
 	mu   sync.Mutex
 	dir  *os.File
@@ -40,7 +41,7 @@ type assignments struct {
 	Accounts []Account
 }
 
-func lockRegistry(path string) (*Registry, error) {
+func privateDir(path string) (*os.File, error) {
 	fd, err := unix.Open(path, unix.O_DIRECTORY|unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -50,9 +51,19 @@ func lockRegistry(path string) (*Registry, error) {
 	if err = unix.Fstat(fd, &st); err == nil && (st.Uid != uint32(os.Geteuid()) || st.Mode != unix.S_IFDIR|0700) {
 		err = ErrPolicy
 	}
-	if err == nil {
-		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+	if err != nil {
+		dir.Close()
+		return nil, err
 	}
+	return dir, nil
+}
+
+func lockRegistry(path string) (*Registry, error) {
+	dir, err := privateDir(path)
+	if err != nil {
+		return nil, err
+	}
+	err = unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 	if err != nil {
 		dir.Close()
 		return nil, err
@@ -102,6 +113,10 @@ func (r *Registry) Revision() uint64 {
 func (r *Registry) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.closeLocked()
+}
+
+func (r *Registry) closeLocked() error {
 	if r.dir == nil {
 		return nil
 	}
@@ -131,6 +146,12 @@ func (r *Registry) Update(expected uint64, accounts []Account) error {
 		return err
 	}
 	if old := r.auth.current.Load(); old != nil {
+		// Never repair lost, damaged or rolled-back state by overwriting it
+		// with a new grant. Stop serving until the host resolves the mismatch.
+		stored, err := readRegistry(int(r.dir.Fd()))
+		if err != nil || !reflect.DeepEqual(old, stored) {
+			return errors.Join(ErrPolicy, err, r.closeLocked())
+		}
 		names := make(map[string]uint32, len(next))
 		for uid, a := range next {
 			names[a.actor()] = uid
@@ -204,12 +225,12 @@ func encodeRegistry(p *policy) ([]byte, error) {
 	return append(sum[:], data...), nil
 }
 
-func readRegistry(dir int) (*policy, error) {
-	fd, err := unix.Openat(dir, registryName, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+func readPrivateFile(dir int, name string) ([]byte, error) {
+	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
-	f := os.NewFile(uintptr(fd), registryName)
+	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
 	var st unix.Stat_t
 	if err = unix.Fstat(fd, &st); err != nil {
@@ -222,8 +243,19 @@ func readRegistry(dir int) (*policy, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(data) > maxRegistryBytes {
+		return nil, ErrPolicy
+	}
+	return data, nil
+}
+
+func readRegistry(dir int) (*policy, error) {
+	data, err := readPrivateFile(dir, registryName)
+	if err != nil {
+		return nil, err
+	}
 	var doc assignments
-	if len(data) <= sha256.Size || len(data) > maxRegistryBytes || json.Unmarshal(data[sha256.Size:], &doc) != nil ||
+	if len(data) <= sha256.Size || json.Unmarshal(data[sha256.Size:], &doc) != nil ||
 		doc.Version != 1 || len(doc.Accounts) > maxIdentities {
 		return nil, ErrPolicy
 	}

@@ -18,6 +18,7 @@ const (
 	ViewProfile Rights = 1 << iota
 	ReadHistory
 	ApplyPolicy
+	ReviewRecovery
 )
 
 // Access comes from the authenticated session. Revision must change when
@@ -30,7 +31,7 @@ type Access struct {
 }
 
 func (g Access) allows(scope string, need Rights, now time.Time) bool {
-	const known = ViewProfile | ReadHistory | ApplyPolicy
+	const known = ViewProfile | ReadHistory | ApplyPolicy | ReviewRecovery
 	return g.Scope == scope && g.Revision != 0 && g.Rights&^known == 0 &&
 		g.Rights&need == need && now.Before(g.Expires) &&
 		(op.Key{Actor: g.Actor, Scope: scope, Token: "access"}).Valid()
