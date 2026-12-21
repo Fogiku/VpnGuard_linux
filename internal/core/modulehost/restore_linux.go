@@ -52,6 +52,19 @@ func Restore(ctx context.Context, dir string, trust map[string]manifest.Key, wan
 // RestoreWithIsolation binds launch requirements supplied by the trusted host.
 // An unavailable required controller must fail before spawning the module.
 func RestoreWithIsolation(ctx context.Context, dir string, trust map[string]manifest.Key, want Desired, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call, isolation moduleipc.Isolation) (*Instance, error) {
+	instance, err := prepare(ctx, dir, trust, want, policy, allow, call, isolation)
+	if err != nil {
+		return nil, err
+	}
+	if err = instance.activate(ctx, want, call); err != nil {
+		return nil, errors.Join(err, instance.Close())
+	}
+	return instance, nil
+}
+
+// prepare pins the signed image without running it. A supervisor must
+// register this exact image before the first call into the child.
+func prepare(ctx context.Context, dir string, trust map[string]manifest.Key, want Desired, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call, isolation moduleipc.Isolation) (*Instance, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -94,22 +107,23 @@ func RestoreWithIsolation(ctx context.Context, dir string, trust map[string]mani
 	if err = manager.Configure(call.ModuleID, want.Generation); err != nil {
 		return nil, err
 	}
-	if want.Enabled {
-		if err = manager.Enable(call.ModuleID); err != nil {
-			return nil, err
-		}
-		if err = manager.Start(ctx, call); err != nil {
-			return nil, err
-		}
-		if err = manager.Check(ctx, call); err != nil {
-			return nil, err
-		}
-	}
-	if err = ctx.Err(); err != nil {
-		return nil, err
-	}
 	success = true
 	return instance, nil
+}
+
+func (i *Instance) activate(ctx context.Context, want Desired, call lifecycle.Call) error {
+	if want.Enabled {
+		if err := i.manager.Enable(call.ModuleID); err != nil {
+			return err
+		}
+		if err := i.manager.Start(ctx, call); err != nil {
+			return err
+		}
+		if err := i.manager.Check(ctx, call); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func (i *Instance) Status() lifecycle.Status {

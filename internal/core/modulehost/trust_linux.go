@@ -8,26 +8,43 @@ import (
 	"vpnguard/contracts/rpc"
 )
 
-// RevalidateTrust is called by the trusted supervisor on each change of
-// the key policy. The supervisor must also supply the current trust map
-// on every future Resume. Revocation is terminal for this handle, even
+// RevalidateTrust checks a single handle. For automatic delivery across
+// launches use TrustSupervisor.UpdateTrust. Revocation is terminal even
 // if a subsequent update re-enables the same signing key.
 func (m *Managed) RevalidateTrust(trust map[string]manifest.Key) error {
 	if m.lifetime.Err() != nil {
 		return rpc.Unavailable
 	}
-	if err := m.instance.installed.CheckTrust(trust); err != nil {
-		// Fence admissions before waiting on an in-flight call. Never ask
-		// untrusted code for a shutdown handshake or let it delay cleanup
-		// while a source is still unwinding a canceled delivery.
-		m.end(err)
-		killErr := m.instance.process.Close()
-		return errors.Join(err, killErr, m.Close())
+	if err := m.fenceTrust(trust); err != nil {
+		return errors.Join(err, reapRevoked([]*Managed{m}))
 	}
 	if m.lifetime.Err() != nil {
 		return rpc.Unavailable
 	}
 	return nil
+}
+
+// Fence admissions before waiting on an in-flight call. Never ask
+// untrusted code for a shutdown handshake.
+func (m *Managed) fenceTrust(trust map[string]manifest.Key) error {
+	err := m.instance.installed.CheckTrust(trust)
+	if err != nil {
+		m.end(err)
+	}
+	return err
+}
+
+// Terminate all untrusted processes before waiting for a canceled
+// delivery to release its slot.
+func reapRevoked(revoked []*Managed) error {
+	var err error
+	for _, m := range revoked {
+		err = errors.Join(err, m.instance.process.Close())
+	}
+	for _, m := range revoked {
+		err = errors.Join(err, m.Close())
+	}
+	return err
 }
 
 func (m *Managed) revoked() bool {

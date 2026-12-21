@@ -20,6 +20,7 @@ type Managed struct {
 	end             context.CancelCauseFunc
 	mu              sync.Mutex
 	instance        *Instance
+	supervisor      *TrustSupervisor
 	intent          *intentLock
 	reserved        State
 	closed, stopped bool
@@ -27,8 +28,8 @@ type Managed struct {
 	closeErr        error
 }
 
-// Resume uses the pilot's default launch policy. The signed package,
-// permission checks and process creation remain the responsibility of Restore.
+// Resume uses a one-time signing policy and the pilot's default isolation.
+// Use TrustSupervisor.Resume for automatic delivery of subsequent changes.
 func Resume(ctx context.Context, dir string, trust map[string]manifest.Key, profile string, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call) (*Managed, error) {
 	return ResumeWithIsolation(ctx, dir, trust, profile, policy, allow, call, moduleipc.Isolation{})
 }
@@ -37,6 +38,10 @@ func Resume(ctx context.Context, dir string, trust map[string]manifest.Key, prof
 // authorization and the live cgroup handle on each boot. A stored requirement
 // cannot be relaxed by omitting the handle after a crash.
 func ResumeWithIsolation(ctx context.Context, dir string, trust map[string]manifest.Key, profile string, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call, isolation moduleipc.Isolation) (*Managed, error) {
+	return resume(ctx, dir, trust, profile, policy, allow, call, isolation, nil)
+}
+
+func resume(ctx context.Context, dir string, trust map[string]manifest.Key, profile string, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call, isolation moduleipc.Isolation, supervisor *TrustSupervisor) (*Managed, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -92,12 +97,19 @@ func ResumeWithIsolation(ctx context.Context, dir string, trust map[string]manif
 	guard := func(method rpc.Method, profile, id string) bool {
 		return lifetime.Err() == nil && allow(method, profile, id) && lifetime.Err() == nil
 	}
-	i, err := RestoreWithIsolation(ctx, dir, trust, s.Desired, policy, guard, call, isolation)
+	i, err := prepare(ctx, dir, trust, s.Desired, policy, guard, call, isolation)
+	m := &Managed{lifetime: lifetime, end: end, instance: i, intent: l, reserved: s, supervisor: supervisor}
+	if err == nil && supervisor != nil {
+		if err = supervisor.register(m); err != nil {
+			err = errors.Join(err, i.Close())
+		}
+	}
 	if err != nil {
 		end(err)
 		if s.Running {
-			if errors.Is(err, manifest.ErrUntrusted) {
-				// No process was launched. Restore the exact previous budget.
+			if i != nil || errors.Is(err, manifest.ErrUntrusted) {
+				// Trust or supervisor admission failed before launch.
+				// Restore the exact previous budget.
 				err = errors.Join(err, l.write(beforeAttempt))
 			} else {
 				err = errors.Join(err, l.finish(s, true, time.Now().UTC()))
@@ -106,7 +118,23 @@ func ResumeWithIsolation(ctx context.Context, dir string, trust map[string]manif
 		return nil, err
 	}
 	owned = true
-	return &Managed{lifetime: lifetime, end: end, instance: i, intent: l, reserved: s}, nil
+	// From registration onward an update can cancel activation and reap
+	// the process, just as it can cancel any other managed call.
+	ctx, release, err := m.begin(ctx)
+	if err == nil {
+		err = i.activate(ctx, s.Desired, call)
+		if err != nil && !m.revoked() {
+			m.failed.Store(true)
+		}
+		release()
+	}
+	if m.revoked() {
+		err = manifest.ErrUntrusted
+	}
+	if err != nil {
+		return nil, errors.Join(err, m.Close())
+	}
+	return m, nil
 }
 
 func (l *intentLock) reserve(s *State, p lifecycle.Policy, requireCgroup bool, now time.Time) error {
@@ -211,5 +239,9 @@ func (m *Managed) Close() error {
 		err = errors.Join(err, m.intent.finish(m.reserved, m.failed.Load() || (!m.stopped && !m.revoked()) || err != nil, time.Now().UTC()))
 	}
 	m.closeErr = errors.Join(err, m.intent.Close())
+	if m.supervisor != nil {
+		m.supervisor.unregister(m)
+		m.supervisor = nil
+	}
 	return m.closeErr
 }
