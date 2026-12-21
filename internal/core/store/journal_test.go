@@ -18,7 +18,7 @@ func inputs() (op.Request, op.Plan) {
 		op.Plan{Generation: 1, Epoch: 3, Previous: []byte("old"), Target: []byte("new"), Resources: []string{"shared", "private"}}
 }
 
-func create(t *testing.T, path string) *Store {
+func create(t testing.TB, path string) *Store {
 	t.Helper()
 	s, err := Create(t.Context(), path)
 	if err != nil {
@@ -60,7 +60,7 @@ func fact(r op.Record, n int, observed []byte) op.Evidence {
 		Recorded: at(n), Expires: at(n + 10), Fenced: true, Verified: true}
 }
 
-func move(t *testing.T, s *Store, id string, a op.Action, f op.Evidence, n int, want op.Phase) op.Record {
+func move(t testing.TB, s *Store, id string, a op.Action, f op.Evidence, n int, want op.Phase) op.Record {
 	t.Helper()
 	s.now = func() time.Time { return at(n) }
 	r, err := s.Advance(t.Context(), id, a, f)
@@ -69,7 +69,7 @@ func move(t *testing.T, s *Store, id string, a op.Action, f op.Evidence, n int, 
 	}
 	return r
 }
-func count(t *testing.T, s *Store, query string, want int) {
+func count(t testing.TB, s *Store, query string, want int) {
 	t.Helper()
 	var n int
 	if err := s.db.QueryRow(query).Scan(&n); err != nil || n != want {
@@ -111,6 +111,32 @@ func TestAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	count(t, s, "SELECT count(*) FROM reservations", 3)
+}
+
+func TestAdmissionAfterCompensation(t *testing.T) {
+	s := create(t, filepath.Join(t.TempDir(), "core.db"))
+	q, p := inputs()
+	p.Generation = 5
+	r, ok, err := s.Admit(t.Context(), q, p)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	q.Token, p.Generation = "next", 7
+	if _, _, err := s.Admit(t.Context(), q, p); err != op.ErrConflict {
+		t.Fatal("higher generation while pending", err)
+	}
+	move(t, s, r.ID, op.Cancel, op.Evidence{}, 2, op.Compensated)
+	// No revision was published, but the generation cannot be reused.
+	for _, generation := range []int64{4, 5} {
+		p.Generation = generation
+		if _, _, err := s.Admit(t.Context(), q, p); err != op.ErrConflict {
+			t.Fatal("stale generation", p.Generation, err)
+		}
+	}
+	p.Generation = 7
+	if _, ok, err := s.Admit(t.Context(), q, p); err != nil || !ok {
+		t.Fatal("next generation", ok, err)
+	}
 }
 
 func TestTwoWriters(t *testing.T) {

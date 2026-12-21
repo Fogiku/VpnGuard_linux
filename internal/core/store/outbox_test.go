@@ -11,7 +11,7 @@ import (
 	op "vpnguard/internal/core/operation"
 )
 
-func emit(t *testing.T, s *Store, scope string, n int) Event {
+func emit(t testing.TB, s *Store, scope string, n int) Event {
 	t.Helper()
 	q, p := inputs()
 	q.Scope, q.Token, q.Base = scope, fmt.Sprint(n), int64(n-1)
@@ -139,4 +139,18 @@ func TestOutboxRestartRejectsLostEvent(t *testing.T) {
 	if _, err := Open(t.Context(), path); !errors.Is(err, ErrIntegrity) {
 		t.Fatal(err)
 	}
+}
+
+func TestOutboxRejectsInconsistentPayload(t *testing.T) {
+	s := create(t, filepath.Join(t.TempDir(), "live"))
+	emit(t, s, "home", 1)
+	// A permissive JSON decoder silently takes the second revision. A
+	// dispatcher must reject any payload that would fail backup validation.
+	if _, err := s.db.Exec(`UPDATE outbox SET payload='{"revision":2,"revision":1,"scope":"home","type":"policy.committed"}'`); err != nil {
+		t.Fatal(err)
+	}
+	if batch, err := s.PolicyBatch(t.Context(), "home", MaxBatch); !errors.Is(err, ErrIntegrity) || len(batch.Events) != 0 {
+		t.Fatal(batch, err)
+	}
+	count(t, s, "SELECT count(*) FROM outbox", 1)
 }

@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -77,9 +76,11 @@ func readEvents(ctx context.Context, tx *sql.Tx, scope string, b *Batch, limit i
 	if want == 0 {
 		return stats, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.base_revision,e.event_id,e.payload,r.created_utc FROM operations o
+	// Use the event primary key for each operation. Joining by operation_id
+	// alone scans the entire policy backlog for each row in the batch.
+	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.base_revision,e.payload,r.created_utc FROM operations o
  JOIN revisions r ON r.scope=o.scope AND r.revision=o.base_revision+1
- JOIN outbox e ON o.id=e.operation_id AND e.stream='policy' AND length(cast(e.payload AS blob))<=1024
+ JOIN outbox e ON e.event_id=o.id AND e.operation_id=o.id AND e.stream='policy' AND length(cast(e.payload AS blob))<=1024
  WHERE o.scope=? AND o.generation>? AND o.phase='committed' AND o.action='policy.apply' AND o.base_revision>=?
  ORDER BY o.generation LIMIT ?`, scope, b.Cursor, b.Cursor, want)
 	if err != nil {
@@ -87,28 +88,27 @@ func readEvents(ctx context.Context, tx *sql.Tx, scope string, b *Batch, limit i
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, event, payload, committed string
+		var id, payload, committed string
 		var base int64
-		if err = rows.Scan(&id, &base, &event, &payload, &committed); err != nil {
+		if err = rows.Scan(&id, &base, &payload, &committed); err != nil {
 			return replayStats{}, err
 		}
-		var body struct {
-			Type, Scope string
-			Revision    int64
-		}
 		at, err := time.Parse(time.RFC3339Nano, committed)
-		if err != nil || at.IsZero() || id == "" || id != event || base != b.Cursor+int64(len(b.Events)) || json.Unmarshal([]byte(payload), &body) != nil ||
-			body.Type != "policy.committed" || body.Scope != scope || body.Revision != base+1 {
+		if err != nil || at.IsZero() || id == "" || base != b.Cursor+int64(len(b.Events)) {
 			return replayStats{}, ErrIntegrity
 		}
-		stats.bytes += len(event) + len(payload)
+		expected, err := policyPayload(scope, base+1)
+		if err != nil || payload != string(expected) {
+			return replayStats{}, ErrIntegrity
+		}
+		stats.bytes += len(id) + len(payload)
 		if len(b.Events) == 0 || at.Before(stats.oldest) {
 			stats.oldest = at
 		}
 		if len(b.Events) == 0 || at.After(stats.newest) {
 			stats.newest = at
 		}
-		b.Events = append(b.Events, Event{event, scope, base + 1})
+		b.Events = append(b.Events, Event{id, scope, base + 1})
 	}
 	if err = rows.Err(); err != nil {
 		return replayStats{}, err

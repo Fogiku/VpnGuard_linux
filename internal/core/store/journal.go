@@ -73,9 +73,13 @@ func (s *Store) Admit(ctx context.Context, q op.Request, p op.Plan) (op.Record, 
 	if err = current(ctx, tx, r); err != nil {
 		return zero, false, err
 	}
+	// Keep the generation and single_transition index lookups separate.
+	// Combining the predicates with OR scans the scope's entire history.
 	var busy bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE scope=?
- AND (generation>=? OR phase NOT IN ('committed','compensated')))`, q.Scope, p.Generation).Scan(&busy)
+	err = tx.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM operations WHERE scope=? AND generation>=?)
+ OR EXISTS(SELECT 1 FROM operations WHERE scope=? AND phase NOT IN ('committed','compensated'))`,
+		q.Scope, p.Generation, q.Scope).Scan(&busy)
 	if err != nil {
 		return zero, false, err
 	}
