@@ -1,7 +1,10 @@
 package moduleipc
 
 import (
+	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -144,8 +147,10 @@ func TestStrictNamespaces(t *testing.T) {
 	}
 	// Some CI machines disallow CLONE_NEWUSER. Check explicitly, without
 	// treating a failure in the IPC handler as proof of kernel enforcement.
+	var diagnostic bytes.Buffer
+	cmd.Stderr = &diagnostic
 	if err := cmd.Start(); err != nil {
-		if os.IsPermission(err) {
+		if os.IsPermission(err) || errors.Is(err, unix.EROFS) {
 			t.Logf("kernel refused isolated launch: %v", err)
 			if _, err := p.Start(t.Context(), request()); err == nil || p.child != nil {
 				t.Fatal("unsafe fallback to shared namespaces")
@@ -154,7 +159,12 @@ func TestStrictNamespaces(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	_ = cmd.Wait() // stdin is closed, no protocol dispatched
+	// An EOF before any request must come from the signed probe. Starting
+	// the launcher alone does not establish that it could exec the image.
+	var status *exec.ExitError
+	if err := cmd.Wait(); !errors.As(err, &status) || status.ExitCode() != 1 || strings.TrimSpace(diagnostic.String()) != string(rpc.Unavailable) {
+		t.Fatalf("namespace preflight: %v, stderr %.300q", err, diagnostic.String())
+	}
 	_, err = p.Start(t.Context(), request())
 	must(t, err)
 	pid := strconv.Itoa(p.child.cmd.Process.Pid)

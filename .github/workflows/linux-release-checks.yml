@@ -47,7 +47,7 @@ jobs:
             exit 1
           }
       - name: Check signed probe placement in a disposable delegated cgroup
-        if: matrix.arch == 'amd64'
+        if: "!cancelled() && matrix.arch == 'amd64'"
         timeout-minutes: 5
         run: |
           set -o pipefail
