@@ -27,7 +27,11 @@ type Isolation struct {
 	// RequireNamespaces asks Linux to isolate process IDs, IPC and networking.
 	// Refuse the launch if the host disallows unprivileged user namespaces.
 	RequireNamespaces bool
-	Cgroup            *os.File
+	// RequireFilesystem denies host file opens and mutations using Landlock.
+	// Pin the launcher service's dedicated non-root host UID and primary GID.
+	RequireFilesystem            bool
+	FilesystemUID, FilesystemGID uint32
+	Cgroup                       *os.File
 }
 
 // NewWithIsolation adds external CPU, memory and task controls to the local
@@ -45,6 +49,9 @@ func NewWithIsolation(installed *moduleloader.Installed, timeout time.Duration, 
 }
 
 func (i Isolation) valid(limits manifest.Limits) bool {
+	if i.CheckFilesystem() != nil {
+		return false
+	}
 	if i.Cgroup == nil {
 		return !i.RequireCgroup
 	}
@@ -121,6 +128,7 @@ func (p *Process) command() (*exec.Cmd, error) {
 	cmd.Env = []string{}
 	cmd.ExtraFiles = image.ExtraFiles
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	uid, gid := p.isolation.FilesystemUID, p.isolation.FilesystemGID
 	if p.isolation.RequireNamespaces {
 		if os.Geteuid() == 0 || os.Getegid() == 0 {
 			return nil, rpc.Denied
@@ -132,7 +140,11 @@ func (p *Process) command() (*exec.Cmd, error) {
 		attr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 65534, HostID: os.Geteuid(), Size: 1}}
 		attr.GidMappings = []syscall.SysProcIDMap{{ContainerID: 65534, HostID: os.Getegid(), Size: 1}}
 		attr.GidMappingsEnableSetgroups = false
+		if p.isolation.RequireFilesystem {
+			uid, gid = 65534, 65534 // only these mappings exist in the child
+		}
 	}
+	cmd.Args = append(cmd.Args, strconv.FormatUint(uint64(uid), 10), strconv.FormatUint(uint64(gid), 10))
 	if g := p.isolation.Cgroup; g != nil {
 		cmd.SysProcAttr.UseCgroupFD = true
 		cmd.SysProcAttr.CgroupFD = int(g.Fd())
@@ -147,7 +159,7 @@ func init() {
 		return
 	}
 	runtime.LockOSThread()
-	if len(os.Args) == 4 && len(os.Environ()) == 0 && os.Getuid() != 0 && os.Geteuid() == os.Getuid() && os.Getgid() == os.Getegid() {
+	if len(os.Args) == 6 && len(os.Environ()) == 0 && os.Getuid() != 0 && os.Geteuid() == os.Getuid() && os.Getgid() == os.Getegid() {
 		execProbe(os.Args[1:])
 	}
 	os.Exit(126)
@@ -176,6 +188,16 @@ func execProbe(args []string) {
 	if unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != nil || unix.Capset(&header, &caps[0]) != nil ||
 		unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC) != nil {
 		return
+	}
+	uid, uidErr := strconv.ParseUint(args[3], 10, 32)
+	gid, gidErr := strconv.ParseUint(args[4], 10, 32)
+	if uidErr != nil || gidErr != nil {
+		return
+	}
+	if uid != 0 || gid != 0 {
+		if !matchesAccount(uint32(uid), uint32(gid)) || !restrictFilesystem() {
+			return
+		}
 	}
 	var maxFD syscall.Rlimit
 	if syscall.Getrlimit(syscall.RLIMIT_NOFILE, &maxFD) != nil {

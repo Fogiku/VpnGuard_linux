@@ -276,3 +276,44 @@ func TestResumeRejectsIsolationDowngrade(t *testing.T) {
 		}
 	}
 }
+
+func TestFilesystemAccountSurvivesUpgrade(t *testing.T) {
+	dir, d, p, call := testIntent(t)
+	state := State{Desired: d, Policy: p, FilesystemUID: 12001, FilesystemGID: 12002}
+	lock, err := lockIntent(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = errors.Join(lock.write(state), lock.Close()); err != nil {
+		t.Fatal(err)
+	}
+	d.Enabled = false
+	d.Generation++
+	if err = CommitDesired(dir, 1, d); err != nil {
+		t.Fatal(err)
+	}
+	d.Enabled = true
+	d.Generation++
+	d.ManifestSHA256[0]++
+	if err = CommitDesired(dir, 2, d); err != nil {
+		t.Fatal(err)
+	}
+	state.Desired, state.Policy = d, lifecycle.Policy{}
+	for _, isolation := range []moduleipc.Isolation{
+		{},
+		{RequireFilesystem: true},
+		{RequireFilesystem: true, FilesystemUID: state.FilesystemUID + 1, FilesystemGID: state.FilesystemGID},
+		{RequireFilesystem: true, FilesystemUID: state.FilesystemUID, FilesystemGID: state.FilesystemGID + 1},
+	} {
+		if m, err := ResumeWithIsolation(t.Context(), dir, nil, d.Profile, p, permitProbe, call, isolation); m != nil || !errors.Is(err, rpc.Denied) {
+			t.Fatal("weakened filesystem policy", err)
+		}
+		if got := mustState(t, dir); got != state {
+			t.Fatal("denied startup changed the account or restart budget", got)
+		}
+	}
+	state.FilesystemUID = 0
+	if _, err := encodeState(state); !errors.Is(err, ErrInvalidState) {
+		t.Fatal("accepted incomplete account pin", err)
+	}
+}

@@ -32,13 +32,18 @@ func probe(t *testing.T, permissions ...string) *Process {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building probe: %v %s", err, out)
 	}
+	return signedProbe(t, binary, "1.0.0", permissions...)
+}
+
+func signedProbe(t *testing.T, binary, version string, permissions ...string) *Process {
+	t.Helper()
 	artifact, err := os.ReadFile(binary)
 	must(t, err)
 	dir := t.TempDir()
 	must(t, os.Chmod(dir, 0700))
 	public, key, err := ed25519.GenerateKey(nil)
 	must(t, err)
-	m := manifest.NewV1("probe", "1.0.0", "test", artifact, manifest.Limits{
+	m := manifest.NewV1("probe", version, "test", artifact, manifest.Limits{
 		MemoryMiB: 64, CPUMillis: 100, FDs: 32, QueueBytes: 4096,
 	})
 	m.Permissions = append(m.Permissions, permissions...)

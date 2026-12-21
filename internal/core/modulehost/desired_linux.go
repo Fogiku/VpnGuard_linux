@@ -35,6 +35,9 @@ type State struct {
 	Exhausted, Running bool
 	RequireCgroup      bool
 	RequireNamespaces  bool
+	// Omit the unpinned pair to preserve canonical pre-Landlock records.
+	FilesystemUID uint32 `json:",omitempty"`
+	FilesystemGID uint32 `json:",omitempty"`
 }
 
 func validDesired(d Desired) bool {
@@ -42,11 +45,11 @@ func validDesired(d Desired) bool {
 }
 
 func (s State) valid() bool {
-	if !validDesired(s.Desired) {
+	if !validDesired(s.Desired) || (s.FilesystemUID == 0) != (s.FilesystemGID == 0) {
 		return false
 	}
 	if !s.Desired.Enabled || s.Policy == (lifecycle.Policy{}) {
-		return s == (State{Desired: s.Desired})
+		return s == (State{Desired: s.Desired, FilesystemUID: s.FilesystemUID, FilesystemGID: s.FilesystemGID})
 	}
 	p := s.Policy
 	max := uint16(p.MaxRestarts) + 1
@@ -213,7 +216,8 @@ func CommitDesired(dir string, previous uint64, want Desired) error {
 		return rpc.Conflict
 	}
 	if !want.Enabled {
-		s = State{}
+		// An update or rollback resets retries, never the pinned account.
+		s = State{FilesystemUID: s.FilesystemUID, FilesystemGID: s.FilesystemGID}
 	}
 	s.Desired = want
 	return l.write(s)

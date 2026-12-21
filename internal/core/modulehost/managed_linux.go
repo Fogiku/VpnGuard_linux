@@ -77,6 +77,10 @@ func resume(ctx context.Context, dir string, trust map[string]manifest.Key, prof
 		if !allow(rpc.Start, profile, call.ModuleID) || !allow(rpc.Health, profile, call.ModuleID) {
 			return nil, rpc.Denied
 		}
+		if isolation.CheckFilesystem() != nil || s.FilesystemUID != 0 &&
+			(s.FilesystemUID != isolation.FilesystemUID || s.FilesystemGID != isolation.FilesystemGID) {
+			return nil, rpc.Denied
+		}
 		if s.RequireNamespaces && !isolation.RequireNamespaces {
 			return nil, rpc.Denied
 		}
@@ -88,6 +92,7 @@ func resume(ctx context.Context, dir string, trust map[string]manifest.Key, prof
 		}
 		if !s.Running {
 			s.RequireNamespaces = isolation.RequireNamespaces
+			s.FilesystemUID, s.FilesystemGID = isolation.FilesystemUID, isolation.FilesystemGID
 		}
 		if err := l.reserve(&s, policy, isolation.Cgroup != nil, time.Now().UTC()); err != nil {
 			return nil, err
