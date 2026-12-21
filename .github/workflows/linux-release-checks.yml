@@ -39,6 +39,15 @@ jobs:
           GOPROXY: 'off'
           GOWORK: 'off'
         run: go test -count=1 -mod=readonly ./tools/corecheck ./cmd/vpnguard-core ./internal/core/... ./contracts/... ./sdk/...
+      - name: Check signed probe placement in a disposable delegated cgroup
+        if: matrix.arch == 'amd64'
+        timeout-minutes: 5
+        run: |
+          set -o pipefail
+          bash tools/corecheck/check_probe_cgroup.sh 2>&1 | tee "$RUNNER_TEMP/cgroup-test.log" || {
+            echo "::error::$(tail -c 800 "$RUNNER_TEMP/cgroup-test.log" | tr '\n' ' ')"
+            exit 1
+          }
       - name: Build offline and exercise the unprivileged process
         run: |
           python3 tools/corecheck/build_runtime.py "$RUNNER_TEMP/core-runtime" \
