@@ -210,6 +210,10 @@ func (s *Store) ResolvePending(ctx context.Context, expected op.Record, fact op.
 }
 
 func (s *Store) advance(ctx context.Context, id string, action op.Action, fact op.Evidence, expected *op.Record) (op.Record, error) {
+	return s.transition(ctx, id, action, fact, expected, nil)
+}
+
+func (s *Store) transition(ctx context.Context, id string, action op.Action, fact op.Evidence, expected *op.Record, operator *ReviewedJournal) (op.Record, error) {
 	var zero op.Record
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -260,8 +264,18 @@ func (s *Store) advance(ctx context.Context, id string, action op.Action, fact o
 			return zero, err
 		}
 	}
+	if operator != nil {
+		if err = operator.audit(ctx, tx, next); err != nil {
+			return zero, err
+		}
+	}
 	if err = audit(ctx, tx, next); err != nil {
 		return zero, err
+	}
+	if operator != nil {
+		if err = operator.Recheck(); err != nil {
+			return zero, err
+		}
 	}
 	if action == op.Claim {
 		err = s.commitAdmission(ctx, tx)
@@ -305,14 +319,16 @@ func policyPayload(scope string, revision int64) ([]byte, error) {
 }
 
 func audit(ctx context.Context, tx *sql.Tx, r op.Record) error {
+	return appendAudit(ctx, tx, r.ID, string(r.Phase), stamp(r.Updated))
+}
+
+func appendAudit(ctx context.Context, tx *sql.Tx, id, result, at string) error {
 	var previous string
 	err := tx.QueryRowContext(ctx, "SELECT coalesce((SELECT digest FROM audit ORDER BY sequence DESC LIMIT 1),'genesis')").Scan(&previous)
 	if err != nil {
 		return err
 	}
-	at := stamp(r.Updated)
-
-	_, err = tx.ExecContext(ctx, "INSERT INTO audit VALUES (NULL,?,?,?,?,?)", r.ID, r.Phase, at, previous, auditDigest(r.ID, string(r.Phase), at, previous))
+	_, err = tx.ExecContext(ctx, "INSERT INTO audit VALUES (NULL,?,?,?,?,?)", id, result, at, previous, auditDigest(id, result, at, previous))
 	return err
 }
 

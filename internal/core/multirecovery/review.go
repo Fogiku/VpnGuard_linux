@@ -188,6 +188,16 @@ func (rd Reader) Resolve(ctx context.Context, prior Review, authorize func(conte
 	if !now.Before(prior.expires) || !now.Before(fresh.expires) || fresh.decision.Action == ConfirmTarget && !now.Before(r.Request.Deadline) {
 		return "", op.ErrExpired
 	}
+	// Include time queued for the SQLite writer in the evidence lifetime.
+	until := prior.expires
+	if fresh.expires.Before(until) {
+		until = fresh.expires
+	}
+	if fresh.decision.Action == ConfirmTarget && r.Request.Deadline.Before(until) {
+		until = r.Request.Deadline
+	}
+	ctx, cancel := context.WithDeadline(ctx, until)
+	defer cancel()
 	var next op.Record
 	switch fresh.decision.Action {
 	case RequestCancel:
