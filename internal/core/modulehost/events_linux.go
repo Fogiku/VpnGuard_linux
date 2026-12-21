@@ -84,16 +84,17 @@ func (i *Instance) DeliverNext(ctx context.Context, source PolicySource, limits 
 }
 
 func (m *Managed) DeliverNext(ctx context.Context, source PolicySource, limits store.ReplayLimits) (DeliveryResult, error) {
-	if !m.mu.TryLock() {
-		return DeliveryResult{}, rpc.Conflict
+	ctx, release, err := m.begin(ctx)
+	if err != nil {
+		return DeliveryResult{}, err
 	}
-	defer m.mu.Unlock()
-	if m.closed || m.stopped {
-		return DeliveryResult{}, rpc.Unavailable
-	}
+	defer release()
 	result, err := m.instance.DeliverNext(ctx, source, limits)
+	if m.revoked() {
+		return DeliveryResult{}, manifest.ErrUntrusted
+	}
 	if errors.Is(err, rpc.Timeout) || errors.Is(err, rpc.Unavailable) {
-		m.failed = true
+		m.failed.Store(true)
 	}
 	return result, err
 }
@@ -114,6 +115,9 @@ func (m *Managed) Follow(ctx context.Context, source LiveSource, limits store.Re
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if m.lifetime.Err() != nil {
+			return rpc.Unavailable
+		}
 		changed, err := source.WatchPolicy()
 		if err != nil {
 			return err
@@ -132,7 +136,7 @@ func (m *Managed) Follow(ctx context.Context, source LiveSource, limits store.Re
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-changed:
-			case <-m.done:
+			case <-m.lifetime.Done():
 				return rpc.Unavailable
 			}
 		}

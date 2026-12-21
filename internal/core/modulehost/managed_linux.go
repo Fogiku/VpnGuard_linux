@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"vpnguard/contracts/manifest"
@@ -15,13 +16,15 @@ import (
 // Managed owns both locks. Stop and Close are separate so a failed handshake
 // never prevents the host from reaping the child and accounting for a crash.
 type Managed struct {
-	done                    chan struct{}
-	mu                      sync.Mutex
-	instance                *Instance
-	intent                  *intentLock
-	reserved                State
-	closed, failed, stopped bool
-	closeErr                error
+	lifetime        context.Context
+	end             context.CancelCauseFunc
+	mu              sync.Mutex
+	instance        *Instance
+	intent          *intentLock
+	reserved        State
+	closed, stopped bool
+	failed          atomic.Bool
+	closeErr        error
 }
 
 // Resume uses the pilot's default launch policy. The signed package,
@@ -60,6 +63,7 @@ func ResumeWithIsolation(ctx context.Context, dir string, trust map[string]manif
 	if s.Desired.Profile != profile {
 		return nil, rpc.Conflict
 	}
+	beforeAttempt := s
 	if s.Desired.Enabled {
 		req := rpc.Request{APIVersion: 1, ModuleID: call.ModuleID, ProfileID: profile, OperationID: call.OperationID, CorrelationID: call.CorrelationID, Generation: s.Desired.Generation}
 		if err := req.Validate(); err != nil {
@@ -84,15 +88,25 @@ func ResumeWithIsolation(ctx context.Context, dir string, trust map[string]manif
 			return nil, err
 		}
 	}
-	i, err := RestoreWithIsolation(ctx, dir, trust, s.Desired, policy, allow, call, isolation)
+	lifetime, end := context.WithCancelCause(context.Background())
+	guard := func(method rpc.Method, profile, id string) bool {
+		return lifetime.Err() == nil && allow(method, profile, id) && lifetime.Err() == nil
+	}
+	i, err := RestoreWithIsolation(ctx, dir, trust, s.Desired, policy, guard, call, isolation)
 	if err != nil {
+		end(err)
 		if s.Running {
-			err = errors.Join(err, l.finish(s, true, time.Now().UTC()))
+			if errors.Is(err, manifest.ErrUntrusted) {
+				// No process was launched. Restore the exact previous budget.
+				err = errors.Join(err, l.write(beforeAttempt))
+			} else {
+				err = errors.Join(err, l.finish(s, true, time.Now().UTC()))
+			}
 		}
 		return nil, err
 	}
 	owned = true
-	return &Managed{done: make(chan struct{}), instance: i, intent: l, reserved: s}, nil
+	return &Managed{lifetime: lifetime, end: end, instance: i, intent: l, reserved: s}, nil
 }
 
 func (l *intentLock) reserve(s *State, p lifecycle.Policy, requireCgroup bool, now time.Time) error {
@@ -131,6 +145,17 @@ func (l *intentLock) finish(s State, failed bool, now time.Time) error {
 
 func (m *Managed) Status() lifecycle.Status {
 	st := m.instance.Status()
+	if m.revoked() {
+		// In-flight cancellation may have degraded the live registry.
+		// Only failures recorded before revocation count toward retries.
+		st.Failures = 0
+		if m.failed.Load() {
+			st.Failures = 1
+		}
+		if st.Health != lifecycle.Stopped {
+			st.Health = lifecycle.Degraded
+		}
+	}
 	st.Failures += m.reserved.Failures
 	// The durable delay starts after Close, once the process is reaped.
 	// An in-memory estimate from a fresh lifecycle registry is not binding.
@@ -140,33 +165,35 @@ func (m *Managed) Status() lifecycle.Status {
 }
 
 func (m *Managed) Check(ctx context.Context, call lifecycle.Call) error {
-	if !m.mu.TryLock() {
-		return rpc.Conflict
+	ctx, release, err := m.begin(ctx)
+	if err != nil {
+		return err
 	}
-	defer m.mu.Unlock()
-	if m.closed {
-		return rpc.Unavailable
+	defer release()
+	err = m.instance.Check(ctx, call)
+	if m.revoked() {
+		return manifest.ErrUntrusted
 	}
-	err := m.instance.Check(ctx, call)
 	if err != nil && m.instance.Status().Health == lifecycle.Degraded {
-		m.failed = true
+		m.failed.Store(true)
 	}
 	return err
 }
 
 func (m *Managed) Stop(ctx context.Context, call lifecycle.Call) error {
-	if !m.mu.TryLock() {
-		return rpc.Conflict
+	ctx, release, err := m.begin(ctx)
+	if err != nil {
+		return err
 	}
-	defer m.mu.Unlock()
-	if m.closed {
-		return rpc.Unavailable
+	defer release()
+	err = m.instance.Stop(ctx, call)
+	if m.revoked() {
+		return manifest.ErrUntrusted
 	}
-	err := m.instance.Stop(ctx, call)
 	if err == nil {
 		m.stopped = true
 	} else if m.instance.Status().Health == lifecycle.Degraded {
-		m.failed = true
+		m.failed.Store(true)
 	}
 	return err
 }
@@ -178,12 +205,10 @@ func (m *Managed) Close() error {
 		return m.closeErr
 	}
 	m.closed = true
-	if m.done != nil {
-		close(m.done)
-	}
+	m.end(nil)
 	err := m.instance.Close()
 	if m.reserved.Running {
-		err = errors.Join(err, m.intent.finish(m.reserved, m.failed || !m.stopped || err != nil, time.Now().UTC()))
+		err = errors.Join(err, m.intent.finish(m.reserved, m.failed.Load() || (!m.stopped && !m.revoked()) || err != nil, time.Now().UTC()))
 	}
 	m.closeErr = errors.Join(err, m.intent.Close())
 	return m.closeErr

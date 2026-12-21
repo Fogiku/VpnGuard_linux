@@ -3,6 +3,7 @@ package moduleloader
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/hex"
@@ -41,8 +42,9 @@ func staticELF(artifact []byte) bool {
 
 // Installed pins verified bytes. No pathname in the store is executable.
 type Installed struct {
-	file     *os.File
-	verified manifest.Verified
+	file      *os.File
+	verified  manifest.Verified
+	signature [ed25519.SignatureSize]byte
 }
 
 func seal(v manifest.Verified, artifact []byte) (*Installed, error) {
@@ -74,6 +76,22 @@ func seal(v manifest.Verified, artifact []byte) (*Installed, error) {
 
 func (i *Installed) Verified() manifest.Verified { return i.verified }
 func (i *Installed) Close() error                { return i.file.Close() }
+
+// CheckTrust authenticates the original signature over the manifest pinned
+// to this sealed descriptor. A newly signed replacement on disk cannot confer
+// trust on a running image. The artifact digest was checked after sealing.
+func (i *Installed) CheckTrust(trust map[string]manifest.Key) error {
+	m := i.verified.Manifest()
+	key, ok := trust[m.SignatureID]
+	if !ok || key.Revoked || len(key.Public) != ed25519.PublicKeySize {
+		return manifest.ErrUntrusted
+	}
+	data, err := m.Canonical()
+	if err != nil || !ed25519.Verify(key.Public, data, i.signature[:]) {
+		return manifest.ErrUntrusted
+	}
+	return nil
+}
 
 // Command passes only the sealed descriptor at fd 3, with no inherited
 // environment. The trusted caller may configure stdio before Start. Keep

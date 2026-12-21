@@ -232,5 +232,13 @@ func (s *Store) Current() (*Installed, error) {
 	if err != nil {
 		return nil, err
 	}
-	return seal(i.verified, i.artifact)
+	unit, err := seal(i.verified, i.artifact)
+	if err != nil {
+		return nil, err
+	}
+	// load verified the fixed-size detached signature immediately before
+	// the artifact. Copy it without retaining either slot's full image.
+	end := len(i.current) - len(i.artifact)
+	copy(unit.signature[:], i.current[end-ed25519.SignatureSize:end])
+	return unit, nil
 }
