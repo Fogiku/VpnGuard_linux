@@ -203,7 +203,7 @@ func stage(ctx context.Context, dst string, fill func(string) error, expected *R
 // A sealed copy must also preserve the bodies of completed operations. The
 // startup path normally only needs to load bodies of unresolved operations.
 func validateCopy(ctx context.Context, db *sql.DB) error {
-	if err := validate(ctx, db); err != nil {
+	if err := validate(ctx, db, AuditGenesis()); err != nil {
 		return err
 	}
 	var broken bool

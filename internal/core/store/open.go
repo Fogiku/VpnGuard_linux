@@ -40,11 +40,13 @@ func Create(ctx context.Context, path string) (*Store, error) {
 	if err = f.Close(); err != nil {
 		return nil, err
 	}
-	return open(ctx, path, true)
+	return open(ctx, path, true, AuditGenesis())
 }
 
 // Open rejects unknown versions before opening a writable connection.
-func Open(ctx context.Context, path string) (*Store, error) { return open(ctx, path, false) }
+func Open(ctx context.Context, path string) (*Store, error) {
+	return open(ctx, path, false, AuditGenesis())
+}
 
 func connect(path, mode string) (*sql.DB, error) {
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
@@ -65,7 +67,7 @@ func connect(path, mode string) (*sql.DB, error) {
 	return db, nil
 }
 
-func open(ctx context.Context, path string, create bool) (*Store, error) {
+func open(ctx context.Context, path string, create bool, required AuditCheckpoint) (*Store, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -82,7 +84,7 @@ func open(ctx context.Context, path string, create bool) (*Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		err = validate(ctx, ro)
+		err = validate(ctx, ro, required)
 		ro.Close()
 		if err != nil {
 			return nil, err
@@ -96,7 +98,7 @@ func open(ctx context.Context, path string, create bool) (*Store, error) {
 		_, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;"+schema+"COMMIT;")
 	}
 	if err == nil {
-		err = validate(ctx, db)
+		err = validate(ctx, db, required)
 	}
 	if err != nil {
 		db.Close()
@@ -105,7 +107,7 @@ func open(ctx context.Context, path string, create bool) (*Store, error) {
 	return &Store{path: path, db: db, now: time.Now, available: availableBytes}, nil
 }
 
-func validate(ctx context.Context, db *sql.DB) error {
+func validate(ctx context.Context, db *sql.DB, required AuditCheckpoint) error {
 	var version, keys, sync int
 	var mode string
 	err := db.QueryRowContext(ctx, `SELECT user_version,foreign_keys,synchronous,journal_mode
@@ -165,5 +167,5 @@ func validate(ctx context.Context, db *sql.DB) error {
 	if err = validateStreams(ctx, db); err != nil {
 		return err
 	}
-	return checkJournal(ctx, db)
+	return checkJournal(ctx, db, required)
 }

@@ -339,31 +339,13 @@ func auditDigest(id, phase, at, previous string) string {
 
 // The local chain detects inconsistent entries. It does not authenticate the
 // database or detect rollback of the entire file without an external anchor.
-func checkJournal(ctx context.Context, db *sql.DB) error {
+func checkJournal(ctx context.Context, db *sql.DB, required AuditCheckpoint) error {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, "SELECT sequence,operation_id,result,recorded_utc,previous_hash,digest FROM audit ORDER BY sequence")
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	previous := "genesis"
-	var seq int64
-	for rows.Next() {
-		var n int64
-		var id, phase, at, prev, digest string
-		if err := rows.Scan(&n, &id, &phase, &at, &prev, &digest); err != nil {
-			return err
-		}
-		if n != seq+1 || prev != previous || digest != auditDigest(id, phase, at, prev) {
-			return ErrIntegrity
-		}
-		previous, seq = digest, n
-	}
-	if err := rows.Err(); err != nil {
+	if _, err := auditHead(ctx, tx, required); err != nil {
 		return err
 	}
 	// A lost reservation must not allow another scope to take the resource.
