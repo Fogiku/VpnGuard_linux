@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"vpnguard/contracts/events"
 	"vpnguard/contracts/manifest"
 	"vpnguard/contracts/rpc"
 	"vpnguard/internal/core/lifecycle"
@@ -35,6 +36,9 @@ type Instance struct {
 	once      sync.Once
 	closed    error
 	stopped   atomic.Bool
+	allow     rpc.Authorize
+	delivery  sync.Mutex
+	position  events.Position
 }
 
 // Restore takes the directory lock for the lifetime of the instance. The
@@ -42,6 +46,12 @@ type Instance struct {
 // A package change without a matching intent never resumes an old session.
 // There is one attempt per explicit restore. The caller must not spin on error.
 func Restore(ctx context.Context, dir string, trust map[string]manifest.Key, want Desired, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call) (*Instance, error) {
+	return RestoreWithIsolation(ctx, dir, trust, want, policy, allow, call, moduleipc.Isolation{})
+}
+
+// RestoreWithIsolation binds launch requirements supplied by the trusted host.
+// An unavailable required controller must fail before spawning the module.
+func RestoreWithIsolation(ctx context.Context, dir string, trust map[string]manifest.Key, want Desired, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call, isolation moduleipc.Isolation) (*Instance, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -56,7 +66,7 @@ func Restore(ctx context.Context, dir string, trust map[string]manifest.Key, wan
 	if err != nil {
 		return nil, err
 	}
-	instance := &Instance{store: s, manager: manager, id: call.ModuleID}
+	instance := &Instance{store: s, manager: manager, id: call.ModuleID, allow: allow, position: events.Position{ProfileID: want.Profile}}
 	success := false
 	defer func() {
 		if !success {
@@ -73,7 +83,7 @@ func Restore(ctx context.Context, dir string, trust map[string]manifest.Key, wan
 	if err != nil || sha256.Sum256(raw) != want.ManifestSHA256 {
 		return nil, rpc.Conflict
 	}
-	proc, err := moduleipc.New(unit, policy.CallTimeout)
+	proc, err := moduleipc.NewWithIsolation(unit, policy.CallTimeout, isolation)
 	if err != nil {
 		return nil, err
 	}

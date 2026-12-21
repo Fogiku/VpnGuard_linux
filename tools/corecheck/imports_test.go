@@ -23,15 +23,16 @@ const module = "vpnguard"
 var edges = map[string][]string{
 	"internal/core/profile":       {"internal/core/config", "internal/core/state"},
 	"internal/core/workflow":      {"internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/store", "internal/core/operation", "internal/core/recovery"},
-	"internal/core/pilot":         {"internal/core/workflow", "internal/core/kernel", "internal/core/config", "internal/core/state", "internal/core/profile", "internal/core/reconcile", "internal/core/operation", "internal/core/recovery", "internal/core/store"},
+	"internal/core/pilot":         {"contracts", "internal/core/workflow", "internal/core/kernel", "internal/core/config", "internal/core/state", "internal/core/profile", "internal/core/reconcile", "internal/core/operation", "internal/core/recovery", "internal/core/store"},
 	"internal/core/simulator":     {"internal/core/pilot", "internal/core/config", "internal/core/recovery", "internal/core/operation"},
-	"internal/core/integration":   {"internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/authn":         {"contracts", "internal/core/pilot", "internal/core/store"},
+	"internal/core/integration":   {"internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
 	"internal/core/lifecycle":     {"contracts"},
 	"internal/core/multirecovery": {"internal/core/recovery", "internal/core/operation"},
 	"internal/core/moduleloader":  {"contracts"},
 	"internal/core/moduleipc":     {"contracts", "internal/core/moduleloader"},
 	"internal/core/moduletest":    {"contracts", "sdk", "internal/core/lifecycle", "internal/core/moduleipc", "internal/core/moduleloader", "internal/core/modulehost"},
-	"internal/core/modulehost":    {"contracts", "internal/core/lifecycle", "internal/core/moduleipc", "internal/core/moduleloader"},
+	"internal/core/modulehost":    {"internal/core/store", "contracts", "internal/core/lifecycle", "internal/core/moduleipc", "internal/core/moduleloader"},
 	"contracts":                   {},
 	"sdk":                         {"contracts"},
 	"modules":                     {"contracts", "sdk"},
@@ -78,15 +79,18 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		if dir == "internal/core/moduleloader" && target == "golang.org/x/sys/unix" {
+		if (dir == "internal/core/moduleloader" || dir == "internal/core/moduleipc" || dir == "internal/core/authn") && target == "golang.org/x/sys/unix" {
 			return true
 		}
-		if from == "internal/core/moduleloader" || from == "internal/core/moduleipc" {
+		if from == "internal/core/authn" && (target == "os/exec" || target == "plugin" || strings.HasPrefix(target, "net/")) {
+			return false
+		}
+		if from == "internal/core/moduleloader" || from == "internal/core/moduleipc" || from == "internal/core/modulehost" {
 			if target == "net" || strings.HasPrefix(target, "net/") || target == "plugin" || (target == "os/exec" && from != "internal/core/moduleipc") {
 				return false
 			}
 		}
-		pure := from == "internal/core/modulehost" || from == "internal/core/multirecovery" || from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
+		pure := from == "internal/core/multirecovery" || from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
 		if from == "internal/core/simulator" || from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
@@ -192,7 +196,15 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/moduleipc", "os/exec", true},
 		{"internal/core/moduleloader", "os/exec", false},
 		{"internal/core/moduleloader", "golang.org/x/sys/unix", true},
-		{"internal/core/moduleipc", "golang.org/x/sys/unix", false},
+		{"internal/core/moduleipc", "golang.org/x/sys/unix", true},
+		{"internal/core/modulehost", "os/exec", false},
+		{"internal/core/modulehost", "net", false},
+		{"internal/core/modulehost", "vpnguard/internal/core/store", true},
+		{"internal/core/authn", "os/exec", false},
+		{"internal/core/authn", "net/http", false},
+		{"internal/core/authn", "net", true},
+		{"internal/core/authn", "vpnguard/internal/core/pilot", true},
+		{"modules/probe", "vpnguard/internal/core/authn", false},
 		{"internal/core/routing", "vpnguard/contracts/policy", true},
 		{"internal/core/routing", "net/netip", true},
 		{"internal/core/routing", "vpnguard/internal/provider/meduza", false},

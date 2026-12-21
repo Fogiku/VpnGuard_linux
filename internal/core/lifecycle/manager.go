@@ -42,8 +42,9 @@ type Status struct {
 }
 
 type slot struct {
-	spec   manifest.Manifest
-	client *rpc.Client
+	protocol manifest.Protocol
+	spec     manifest.Manifest
+	client   *rpc.Client
 }
 
 type entry struct {
@@ -126,7 +127,7 @@ func (m *Manager) replace(id string, v manifest.Verified, handler rpc.Module, in
 	if err != nil {
 		return err
 	}
-	next := &slot{spec, client}
+	next := &slot{protocol: v.Protocol(), spec: spec, client: client}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.entries[id]

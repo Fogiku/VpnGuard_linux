@@ -21,7 +21,7 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func probe(t *testing.T) *Process {
+func probe(t *testing.T, permissions ...string) *Process {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "probe")
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -41,6 +41,7 @@ func probe(t *testing.T) *Process {
 	m := manifest.NewV1("probe", "1.0.0", "test", artifact, manifest.Limits{
 		MemoryMiB: 64, CPUMillis: 100, FDs: 32, QueueBytes: 4096,
 	})
+	m.Permissions = append(m.Permissions, permissions...)
 	data, err := m.Canonical()
 	must(t, err)
 	store, err := moduleloader.Open(dir, "probe", map[string]manifest.Key{"test": {Public: public}})

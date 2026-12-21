@@ -15,7 +15,7 @@ def copy_inputs(tree):
     # The public side has no external dependencies. Do not copy the product's
     # go.mod, module cache, internal packages, commands, or sibling modules.
     (tree / "go.mod").write_text("module vpnguard\n\ngo 1.26.0\n", encoding="utf-8")
-    for package in ("contracts/rpc", "sdk/v1", "modules/probe"):
+    for package in ("contracts/rpc","contracts/events", "sdk/v1", "modules/probe"):
         (tree / package).mkdir(parents=True)
         for source in (ROOT / package).glob("*.go"):
             if not source.name.endswith("_test.go"):

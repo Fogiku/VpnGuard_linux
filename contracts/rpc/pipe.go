@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+
+	"vpnguard/contracts/events"
 )
 
 // Invocation and Receipt are an experimental private pipe protocol for
@@ -14,6 +16,8 @@ type Invocation struct {
 	Method           Method
 	Request          Request
 	DeadlineUnixNano int64
+	Event            events.Policy `json:",omitzero"`
+	Snapshot         Snapshot      `json:",omitzero"`
 }
 
 type Receipt struct {
@@ -21,6 +25,7 @@ type Receipt struct {
 	Version string
 	Ready   Ready
 	Error   Code
+	Ack     Ack `json:",omitzero"`
 }
 
 // Pipe frames are length-prefixed, compact Go JSON. Require the exact
@@ -68,10 +73,19 @@ func (r Receipt) Validate(call Invocation, version string) error {
 		return Incompatible
 	}
 	if r.Error != "" {
-		if publicError(r.Error) != r.Error || r.Ready.Generation != 0 {
+		if publicError(r.Error) != r.Error || r.Ready.Generation != 0 || r.Ack != (Ack{}) {
 			return Validation
 		}
 		return nil
+	}
+	if call.Method == PolicyEvent || call.Method == PolicySnapshot {
+		if call.ValidatePayload() != nil || r.Ready.Generation != 0 || r.Ack.Position != call.Position() {
+			return Validation
+		}
+		return nil
+	}
+	if r.Ack != (Ack{}) {
+		return Validation
 	}
 	if call.Method == Stop {
 		if r.Ready.Generation != 0 {

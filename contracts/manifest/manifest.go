@@ -21,6 +21,10 @@ var (
 
 const maxPositive = 1<<53 - 1
 
+// PolicyObserve requests the restricted policy event projection. A host
+// grant is still required. This does not authorize full policy snapshots.
+const PolicyObserve = "policy.observe"
+
 var (
 	id      = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 	version = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+$`)
@@ -52,7 +56,8 @@ type Manifest struct {
 	Version          string   `json:"version"`
 }
 
-// NewV1 prepares the only capability and permission pair published for v1.
+// NewV1 preserves the original classifier's minimal permission set. The
+// publisher must explicitly request PolicyObserve before signing.
 func NewV1(moduleID, version, signatureID string, artifact []byte, limits Limits) Manifest {
 	sum := sha256.Sum256(artifact)
 	return Manifest{
@@ -132,6 +137,13 @@ func versions(values []uint64) bool {
 	return len(values) > 0 && len(values) <= 8 && unique(values, positive)
 }
 
+// Exact lists preserve the original signed encoding and leave every other
+// combination (including the extra permission alone) outside the contract.
+func classifierPermissions(permissions []string) bool {
+	return slices.Equal(permissions, []string{"flow.observe"}) ||
+		slices.Equal(permissions, []string{"flow.observe", PolicyObserve})
+}
+
 func (m Manifest) Validate() error {
 	switch {
 	case m.Kind != "module.manifest" || m.SchemaVersion != 1:
@@ -143,7 +155,7 @@ func (m Manifest) Validate() error {
 		return fmt.Errorf("%w: versions", ErrInvalid)
 	case m.Dependencies == nil || len(m.Dependencies) > 32 || !unique(m.Dependencies, id.MatchString):
 		return fmt.Errorf("%w: dependencies", ErrInvalid)
-	case !slices.Equal(m.Capabilities, []string{"flow.classifier"}) || !slices.Equal(m.Permissions, []string{"flow.observe"}):
+	case !slices.Equal(m.Capabilities, []string{"flow.classifier"}) || !classifierPermissions(m.Permissions):
 		return fmt.Errorf("%w: classifier permissions", ErrInvalid)
 	case !positive(m.Limits.MemoryMiB) || !positive(m.Limits.FDs) || !positive(m.Limits.CPUMillis) || !positive(m.Limits.QueueBytes):
 		return fmt.Errorf("%w: limits", ErrInvalid)
@@ -151,17 +163,30 @@ func (m Manifest) Validate() error {
 	return nil
 }
 
-// CompatibleV1 requires an intersection with the single supported API and
-// SDK version. The pilot has no converter for other data or migration formats.
-func (m Manifest) CompatibleV1() error {
+// Protocol is a concrete API and SDK pair supported by this host. A
+// module release version and its data versions are independent of this pair.
+type Protocol struct {
+	API, SDK uint64
+}
+
+// NegotiateV1 selects only an implemented pair. A module advertising a
+// newer version alongside v1 must still speak v1 on this host. Neither
+// list order nor the release version can influence that selection.
+func (m Manifest) NegotiateV1() (Protocol, error) {
 	if err := m.Validate(); err != nil {
-		return err
+		return Protocol{}, err
 	}
-	if !slices.Contains(m.APIVersions, 1) || !slices.Contains(m.SDKVersions, 1) ||
+	host := Protocol{API: 1, SDK: 1}
+	if !slices.Contains(m.APIVersions, host.API) || !slices.Contains(m.SDKVersions, host.SDK) ||
 		m.DataVersion != 1 || m.MigrationVersion != 1 {
-		return ErrIncompatible
+		return Protocol{}, ErrIncompatible
 	}
-	return nil
+	return host, nil
+}
+
+func (m Manifest) CompatibleV1() error {
+	_, err := m.NegotiateV1()
+	return err
 }
 
 // Canonical encodes the signed bytes. All v1 keys and string values are

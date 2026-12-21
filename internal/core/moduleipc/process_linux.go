@@ -6,14 +6,19 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"time"
 
+	"vpnguard/contracts/manifest"
 	"vpnguard/contracts/rpc"
 	"vpnguard/internal/core/moduleloader"
 )
 
 type Process struct {
+	isolation Isolation
+	observe   bool
+	session   rpc.Request
 	mu        sync.Mutex
 	installed *moduleloader.Installed
 	timeout   time.Duration
@@ -35,7 +40,7 @@ func New(installed *moduleloader.Installed, timeout time.Duration) (*Process, er
 	if spec.ModuleID != "probe" || spec.CompatibleV1() != nil {
 		return nil, rpc.Incompatible
 	}
-	return &Process{installed: installed, timeout: timeout, version: spec.Version}, nil
+	return &Process{installed: installed, timeout: timeout, version: spec.Version, observe: slices.Contains(spec.Permissions, manifest.PolicyObserve)}, nil
 }
 
 func (p *Process) Start(ctx context.Context, r rpc.Request) (rpc.Ready, error) {
@@ -65,6 +70,7 @@ func (p *Process) discard() {
 		<-c.exited
 		p.child = nil
 		p.profile = ""
+		p.session = rpc.Request{}
 	}
 }
 
@@ -103,7 +109,7 @@ func (p *Process) call(parent context.Context, method rpc.Method, r rpc.Request)
 			return rpc.Ready{}, rpc.Conflict
 		}
 		// The lifetime of the process extends beyond the startup RPC.
-		cmd, err := p.installed.Command(context.Background(), "--private-pipe-v1")
+		cmd, err := p.command()
 		if err != nil {
 			return rpc.Ready{}, rpc.Unavailable
 		}
@@ -130,6 +136,9 @@ func (p *Process) call(parent context.Context, method rpc.Method, r rpc.Request)
 	}
 	if reply.Error != "" {
 		return rpc.Ready{}, reply.Error
+	}
+	if method == rpc.Start {
+		p.session = r
 	}
 	return reply.Ready, nil
 }

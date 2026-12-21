@@ -1,0 +1,190 @@
+package moduleipc
+
+import (
+	"context"
+	"io"
+	"math"
+	"math/bits"
+	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"vpnguard/contracts/manifest"
+	"vpnguard/contracts/rpc"
+	"vpnguard/internal/core/moduleloader"
+)
+
+// Isolation borrows a trusted, preconfigured cgroup v2 directory until Close.
+// The owner must keep its limits and membership policy in force. Supplying a
+// group always requires atomic placement, with no fallback to the host group.
+type Isolation struct {
+	RequireCgroup bool
+	// RequireNamespaces asks Linux to isolate process IDs, IPC and networking.
+	// Refuse the launch if the host disallows unprivileged user namespaces.
+	RequireNamespaces bool
+	Cgroup            *os.File
+}
+
+// NewWithIsolation adds external CPU, memory and task controls to the local
+// probe launcher. The zero value uses only the default child restrictions.
+func NewWithIsolation(installed *moduleloader.Installed, timeout time.Duration, isolation Isolation) (*Process, error) {
+	p, err := New(installed, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if !isolation.valid(installed.Verified().Manifest().Limits) {
+		return nil, rpc.Denied
+	}
+	p.isolation = isolation
+	return p, nil
+}
+
+func (i Isolation) valid(limits manifest.Limits) bool {
+	if i.Cgroup == nil {
+		return !i.RequireCgroup
+	}
+	fd := int(i.Cgroup.Fd())
+	var fs unix.Statfs_t
+	if unix.Fstatfs(fd, &fs) != nil || fs.Type != unix.CGROUP2_SUPER_MAGIC {
+		return false
+	}
+	return groupLimits(limits, controller(fd, "memory.max"), controller(fd, "cpu.max"), controller(fd, "pids.max"))
+}
+
+func controller(fd int, name string) string {
+	n, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return ""
+	}
+	f := os.NewFile(uintptr(n), name)
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 128))
+	if err != nil || len(data) == 128 {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func groupLimits(limits manifest.Limits, memory, cpu, tasks string) bool {
+	mem, err := strconv.ParseUint(memory, 10, 64)
+	if err != nil || mem == 0 || limits.MemoryMiB > math.MaxInt64>>20 || mem > limits.MemoryMiB<<20 {
+		return false
+	}
+	pids, err := strconv.ParseUint(tasks, 10, 64)
+	if err != nil || pids == 0 {
+		return false
+	}
+	fields := strings.Fields(cpu)
+	if len(fields) != 2 {
+		return false
+	}
+	quota, err := strconv.ParseUint(fields[0], 10, 64)
+	if err != nil || quota == 0 {
+		return false
+	}
+	period, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil || period == 0 {
+		return false
+	}
+	// cpu.max expresses quota per period. The manifest uses ms per second.
+	a, b := bits.Mul64(quota, 1000)
+	c, d := bits.Mul64(limits.CPUMillis, period)
+	return a < c || (a == c && b <= d)
+}
+
+const launcher = "vpnguard-private-probe-launcher-v1"
+
+func (p *Process) command() (*exec.Cmd, error) {
+	l := p.installed.Verified().Manifest().Limits
+	if !p.isolation.valid(l) || l.FDs < 4 || l.MemoryMiB > math.MaxInt64>>20 {
+		return nil, rpc.Denied
+	}
+	// Only the installer chooses the executable descriptor. Re-exec the
+	// trusted host first so no untrusted instruction runs before setup.
+	image, err := p.installed.Command(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command("/proc/self/exe")
+	cmd.Args = []string{launcher, strconv.FormatUint(l.FDs, 10), strconv.FormatUint(l.MemoryMiB, 10),
+		strconv.FormatUint(min((l.CPUMillis+999)/1000, uint64(runtime.GOMAXPROCS(0))), 10)}
+	cmd.Dir = "/"
+	cmd.Env = []string{}
+	cmd.ExtraFiles = image.ExtraFiles
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	if p.isolation.RequireNamespaces {
+		if os.Geteuid() == 0 || os.Getegid() == 0 {
+			return nil, rpc.Denied
+		}
+		attr := cmd.SysProcAttr
+		attr.Cloneflags = syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC
+		// Map only the caller's existing unprivileged account. The module
+		// cannot acquire another host identity or create supplementary groups.
+		attr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 65534, HostID: os.Geteuid(), Size: 1}}
+		attr.GidMappings = []syscall.SysProcIDMap{{ContainerID: 65534, HostID: os.Getegid(), Size: 1}}
+		attr.GidMappingsEnableSetgroups = false
+	}
+	if g := p.isolation.Cgroup; g != nil {
+		cmd.SysProcAttr.UseCgroupFD = true
+		cmd.SysProcAttr.CgroupFD = int(g.Fd())
+	}
+	return cmd, nil
+}
+
+// This private argv[0] is set only for a separate, empty-environment
+// launcher. Never interpret a module-supplied path, arguments or environment.
+func init() {
+	if len(os.Args) == 0 || os.Args[0] != launcher {
+		return
+	}
+	runtime.LockOSThread()
+	if len(os.Args) == 4 && len(os.Environ()) == 0 && os.Getuid() != 0 && os.Geteuid() == os.Getuid() && os.Getgid() == os.Getegid() {
+		execProbe(os.Args[1:])
+	}
+	os.Exit(126)
+}
+
+func execProbe(args []string) {
+	fds, err := strconv.ParseUint(args[0], 10, 64)
+	if err != nil || fds < 4 {
+		return
+	}
+	memory, err := strconv.ParseUint(args[1], 10, 64)
+	if err != nil || memory == 0 || memory > math.MaxInt64>>20 {
+		return
+	}
+	procs, err := strconv.ParseUint(args[2], 10, 32)
+	if err != nil || procs == 0 {
+		return
+	}
+	const required = unix.F_SEAL_WRITE | unix.F_SEAL_GROW | unix.F_SEAL_SHRINK | unix.F_SEAL_SEAL
+	seals, err := unix.FcntlInt(3, unix.F_GET_SEALS, 0)
+	if err != nil || seals&required != required {
+		return
+	}
+	var caps [2]unix.CapUserData
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	if unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != nil || unix.Capset(&header, &caps[0]) != nil ||
+		unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC) != nil {
+		return
+	}
+	var maxFD syscall.Rlimit
+	if syscall.Getrlimit(syscall.RLIMIT_NOFILE, &maxFD) != nil {
+		return
+	}
+	fds = min(fds, maxFD.Max)
+	if syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: fds, Max: fds}) != nil ||
+		syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{}) != nil ||
+		syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{}) != nil {
+		return
+	}
+	// Go runtime tuning is advisory. Only the optional external cgroup
+	// provides hard CPU and memory controls.
+	env := []string{"GOMEMLIMIT=" + strconv.FormatUint(memory, 10) + "MiB", "GOMAXPROCS=" + strconv.FormatUint(procs, 10)}
+	_ = syscall.Exec("/proc/self/fd/3", []string{"probe", "--private-pipe-v1"}, env)
+}

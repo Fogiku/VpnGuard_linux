@@ -21,7 +21,14 @@ type Key struct {
 
 // Verified binds metadata to a checked artifact digest. The zero value is
 // invalid. A loader must deploy the same immutable bytes it passed to Verify.
-type Verified struct{ manifest Manifest }
+type Verified struct {
+	manifest Manifest
+	protocol Protocol
+}
+
+// Protocol reports the intersection chosen when the signature was verified.
+// The zero Verified has no negotiated versions.
+func (v Verified) Protocol() Protocol { return v.protocol }
 
 // Manifest gives the caller its own copy, including all slices.
 func (v Verified) Manifest() Manifest {
@@ -56,8 +63,9 @@ func Verify(data, artifact, signature []byte, trust map[string]Key) (Verified, e
 	if hex.EncodeToString(sum[:]) != m.ArtifactDigest {
 		return Verified{}, ErrIntegrity
 	}
-	if err := m.CompatibleV1(); err != nil {
+	protocol, err := m.NegotiateV1()
+	if err != nil {
 		return Verified{}, err
 	}
-	return Verified{m}, nil
+	return Verified{manifest: m, protocol: protocol}, nil
 }

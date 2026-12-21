@@ -40,7 +40,7 @@ func (m *Manager) invoke(ctx context.Context, call Call, method rpc.Method) erro
 		m.mu.Unlock()
 		return rpc.Conflict
 	}
-	r := rpc.Request{APIVersion: 1, ProfileID: m.profile, ModuleID: call.ModuleID,
+	r := rpc.Request{APIVersion: e.current.protocol.API, ProfileID: m.profile, ModuleID: call.ModuleID,
 		OperationID: call.OperationID, CorrelationID: call.CorrelationID, Generation: e.Generation}
 	if err := r.Validate(); err != nil {
 		m.mu.Unlock()
@@ -126,15 +126,22 @@ func (m *Manager) admit(e *entry, method rpc.Method) error {
 
 func (m *Manager) failed(e *entry) {
 	e.Failures++
-	if e.Failures > uint16(m.policy.MaxRestarts) {
-		e.Exhausted = true
-		e.RetryAfter = time.Time{}
-		return
+	e.RetryAfter, e.Exhausted = m.policy.RestartAfter(e.Failures, time.Now())
+}
+
+// RestartAfter computes the next admission bound for an already validated
+// policy. A durable host uses the same limit and saturation as the registry.
+func (p Policy) RestartAfter(failures uint16, now time.Time) (time.Time, bool) {
+	if failures == 0 {
+		return time.Time{}, false
 	}
-	delay := m.policy.InitialBackoff
-	for i := uint16(1); i < e.Failures && delay < m.policy.MaxBackoff; i++ {
+	if failures > uint16(p.MaxRestarts) {
+		return time.Time{}, true
+	}
+	delay := p.InitialBackoff
+	for i := uint16(1); i < failures && delay < p.MaxBackoff; i++ {
 		// Saturate before adding to avoid time.Duration overflow.
-		delay += min(delay, m.policy.MaxBackoff-delay)
+		delay += min(delay, p.MaxBackoff-delay)
 	}
-	e.RetryAfter = time.Now().Add(delay)
+	return now.Add(delay), false
 }

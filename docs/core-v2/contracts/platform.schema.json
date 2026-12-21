@@ -23,7 +23,7 @@
         "apiVersions": {"$ref": "#/$defs/versions"}, "sdkVersions": {"$ref": "#/$defs/versions"},
         "dependencies": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
         "capabilities": {"const": ["flow.classifier"]},
-        "permissions": {"const": ["flow.observe"]},
+        "permissions": {"enum": [["flow.observe"], ["flow.observe", "policy.observe"]]},
         "limits": {
           "type": "object", "additionalProperties": false, "required": ["memoryMiB","cpuMillis","fds","queueBytes"],
           "properties": {

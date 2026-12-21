@@ -12,6 +12,7 @@ import (
 	op "vpnguard/internal/core/operation"
 	"vpnguard/internal/core/profile"
 	"vpnguard/internal/core/state"
+	"vpnguard/internal/core/store"
 	"vpnguard/internal/core/workflow"
 )
 
@@ -39,19 +40,22 @@ type job struct {
 // Owner runs once, alone or with other profiles in RunFleet.
 // Hooks must honor cancellation. The worker is joined before releasing the DB.
 type Owner struct {
-	opts    Options
-	exec    Executor
-	c       *workflow.Coordinator
-	queue   chan job
-	ready   chan struct{}
-	mu      sync.Mutex
-	started bool
-	life    context.Context
-	reads   sync.WaitGroup
-	reading bool
-	status  *state.Object
-	id      string
-	phase   op.Phase
+	opts       Options
+	exec       Executor
+	c          *workflow.Coordinator
+	queue      chan job
+	ready      chan struct{}
+	mu         sync.Mutex
+	started    bool
+	life       context.Context
+	reads      sync.WaitGroup
+	reading    bool
+	journal    *store.Store
+	delivering map[string]bool
+	changed    chan struct{}
+	status     *state.Object
+	id         string
+	phase      op.Phase
 }
 
 func validate(opts Options, e Executor) error {
@@ -213,6 +217,8 @@ func (o *Owner) drain() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.life = nil
+	o.journal = nil
+	o.notifyLocked()
 	if o.status != nil {
 		if _, pending := o.status.Snapshot(time.Now()).Get(state.Recovery); !pending {
 			o.status = nil
@@ -258,6 +264,9 @@ func (o *Owner) loop(ctx context.Context) error {
 			if result.ID != "" && !result.Replay {
 				o.mu.Lock()
 				o.id, o.phase = result.ID, result.Phase
+				if result.Phase == op.Committed {
+					o.notifyLocked()
+				}
 				o.mu.Unlock()
 			}
 			// A revoked session cannot receive operation details. Preserve

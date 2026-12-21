@@ -89,6 +89,7 @@ func RunFleet(ctx context.Context, owners ...*Owner) error {
 			running = true
 			for i, o := range owners {
 				o.life = life
+				o.journal = db
 				close(o.ready)
 				workers.Go(func() {
 					defer stop()

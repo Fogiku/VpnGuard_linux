@@ -77,6 +77,10 @@ class PlatformContract(unittest.TestCase):
         for msg in messages:
             validator.validate(msg)
         manifest, observation, command, receipt = messages
+        validator.validate(dict(manifest, permissions=["flow.observe", "policy.observe"]))
+        for permissions in (["policy.observe"], ["flow.observe", "policy.write"],
+                            ["flow.observe", "policy.observe", "policy.observe"]):
+            self.assertFalse(validator.is_valid(dict(manifest, permissions=permissions)))
         self.assertEqual(manifest["moduleId"], observation["producer"])
         for k in ("operationId", "correlationId", "phase", "epoch", "planDigest"):
             self.assertEqual(command[k], receipt[k])
