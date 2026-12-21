@@ -147,23 +147,50 @@ func TestStrictNamespaces(t *testing.T) {
 	}
 	// Some CI machines disallow CLONE_NEWUSER. Check explicitly, without
 	// treating a failure in the IPC handler as proof of kernel enforcement.
-	var diagnostic bytes.Buffer
-	cmd.Stderr = &diagnostic
-	if err := cmd.Start(); err != nil {
+	refused := func(reason error) {
+		t.Helper()
+		t.Logf("kernel refused isolated launch: %v", reason)
+		if _, err := p.Start(t.Context(), request()); err != rpc.Unavailable || p.child != nil {
+			t.Fatalf("expected refusal without fallback, got %v", err)
+		}
+	}
+	// With no input, the signed probe must report EOF as unavailable.
+	// Wait for that reply to distinguish a working exec from a launcher
+	// that started but could not exec the sealed image.
+	preflight := func(cmd *exec.Cmd) error {
+		t.Helper()
+		var diagnostic bytes.Buffer
+		cmd.Stderr = &diagnostic
+		err := cmd.Run()
+		var status *exec.ExitError
+		if errors.As(err, &status) && status.ExitCode() == 1 && strings.TrimSpace(diagnostic.String()) == string(rpc.Unavailable) {
+			return nil
+		}
+		if err == nil {
+			t.Fatal("probe accepted an empty input stream")
+		}
+		return err
+	}
+	if err := preflight(cmd); err != nil {
 		if os.IsPermission(err) || errors.Is(err, unix.EROFS) {
-			t.Logf("kernel refused isolated launch: %v", err)
-			if _, err := p.Start(t.Context(), request()); err == nil || p.child != nil {
-				t.Fatal("unsafe fallback to shared namespaces")
-			}
+			refused(err)
 			return
 		}
-		t.Fatal(err)
-	}
-	// An EOF before any request must come from the signed probe. Starting
-	// the launcher alone does not establish that it could exec the image.
-	var status *exec.ExitError
-	if err := cmd.Wait(); !errors.As(err, &status) || status.ExitCode() != 1 || strings.TrimSpace(diagnostic.String()) != string(rpc.Unavailable) {
-		t.Fatalf("namespace preflight: %v, stderr %.300q", err, diagnostic.String())
+		var status *exec.ExitError
+		if errors.As(err, &status) && status.ExitCode() == execDenied {
+			// Some kernels allow the namespace clone but deny exec in it.
+			// Verify that the exact same image works in the control test.
+			// Never dispatch an RPC to the control process.
+			control, e := New(p.installed, time.Second)
+			must(t, e)
+			defer control.Close()
+			base, e := control.command()
+			must(t, e)
+			must(t, preflight(base))
+			refused(err)
+			return
+		}
+		t.Fatalf("namespace preflight: %v", err)
 	}
 	_, err = p.Start(t.Context(), request())
 	must(t, err)

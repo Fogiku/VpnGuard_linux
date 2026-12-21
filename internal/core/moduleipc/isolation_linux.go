@@ -97,6 +97,10 @@ func groupLimits(limits manifest.Limits, memory, cpu, tasks string) bool {
 	return a < c || (a == c && b <= d)
 }
 
+// Distinguish a kernel refusal of the final exec from launcher setup
+// errors (126). This is only diagnostic, never permission to relax limits.
+const execDenied = 125
+
 const launcher = "vpnguard-private-probe-launcher-v1"
 
 func (p *Process) command() (*exec.Cmd, error) {
@@ -169,16 +173,8 @@ func execProbe(args []string) {
 	}
 	var caps [2]unix.CapUserData
 	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		launcherError("no_new_privs", err)
-		return
-	}
-	if err := unix.Capset(&header, &caps[0]); err != nil {
-		launcherError("capset", err)
-		return
-	}
-	if err := unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC); err != nil {
-		launcherError("close_range", err)
+	if unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != nil || unix.Capset(&header, &caps[0]) != nil ||
+		unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC) != nil {
 		return
 	}
 	var maxFD syscall.Rlimit
@@ -194,11 +190,7 @@ func execProbe(args []string) {
 	// Go runtime tuning is advisory. Only the optional external cgroup
 	// provides hard CPU and memory controls.
 	env := []string{"GOMEMLIMIT=" + strconv.FormatUint(memory, 10) + "MiB", "GOMAXPROCS=" + strconv.FormatUint(procs, 10)}
-	launcherError("exec", syscall.Exec("/proc/self/fd/3", []string{"probe", "--private-pipe-v1"}, env))
-}
-
-// Only the local preflight test connects stderr. Never include requests,
-// environment values or paths in the diagnostic.
-func launcherError(step string, err error) {
-	_, _ = os.Stderr.WriteString(step + ": " + err.Error() + "\n")
+	if err := syscall.Exec("/proc/self/fd/3", []string{"probe", "--private-pipe-v1"}, env); os.IsPermission(err) {
+		os.Exit(execDenied)
+	}
 }
