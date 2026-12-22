@@ -55,6 +55,11 @@ func TestIsolatedProbeLimits(t *testing.T) {
 	if pg != pid {
 		t.Fatal("inherited process group")
 	}
+	args, err := os.ReadFile(filepath.Join(dir, "cmdline"))
+	must(t, err)
+	if string(args) != "probe\x00--private-pipe-v1\x00" {
+		t.Fatal("unexpected arguments")
+	}
 	env, err := os.ReadFile(filepath.Join(dir, "environ"))
 	must(t, err)
 	if string(env) != "GOMEMLIMIT=64MiB\x00GOMAXPROCS=1\x00" {

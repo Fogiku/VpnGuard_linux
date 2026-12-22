@@ -36,7 +36,8 @@ func installProbeAccount(t *testing.T, name string, uid, gid uint32) {
 		} {
 			data, err := os.ReadFile(filepath.Join(root, "etc", file))
 			must(t, err)
-			if string(data) != want {
+			isolation := Isolation{PermanentName: name, FilesystemUID: uid, FilesystemGID: gid}
+			if string(data) != want || !isolation.matchesDatabase(file, string(data)) {
 				t.Fatalf("unexpected private %s entry", file)
 			}
 		}
@@ -76,6 +77,38 @@ func TestProbeAccountPolicy(t *testing.T) {
 	for _, id := range []uint32{100, 999, 61184, 65519} {
 		if _, err := ProbeAccount("vgprobe-1", id, id); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestPermanentAccountBinding(t *testing.T) {
+	i := Isolation{RequireFilesystem: true, FilesystemUID: 938, FilesystemGID: 938, PermanentName: "vgprobe-7"}
+	if !ValidPermanentAccount(i.PermanentName, 938, 938) || ValidPermanentAccount("vgprobe-7", 61184, 61184) ||
+		ValidPermanentAccount("vgprobe-7", 938, 939) || ValidPermanentAccount("root", 938, 938) {
+		t.Fatal("unsafe permanent account range")
+	}
+	if err := (Isolation{PermanentName: i.PermanentName}).CheckFilesystem(); err == nil {
+		t.Fatal("named account without filesystem isolation")
+	}
+	user := "vgprobe-7:x:938:938:VpnGuard module:/nonexistent:/usr/sbin/nologin\n"
+	group := "vgprobe-7:x:938:\n"
+	if !i.matchesDatabase("passwd", "root:x:0:0:root:/root:/bin/sh\n"+user) ||
+		!i.matchesDatabase("group", "root:x:0:\n"+group) {
+		t.Fatal("rejected dedicated account")
+	}
+	for _, raw := range []string{
+		"", user + user, user + "other:x:0938:12::/:/bin/false\n", user + "other:x:7:938::/:/bin/false\n",
+		strings.Replace(user, "/usr/sbin/nologin", "/bin/sh", 1), user + "vgprobe-7:x:2:2::/:/bin/false\n",
+	} {
+		if i.matchesDatabase("passwd", raw) {
+			t.Fatal("accepted aliased account or login shell")
+		}
+	}
+	for _, raw := range []string{
+		"", group + group, group + "other:x:938:\n", group + "sudo:x:27:alice,vgprobe-7\n", "vgprobe-7:x:938:other\n",
+	} {
+		if i.matchesDatabase("group", raw) {
+			t.Fatal("accepted shared group")
 		}
 	}
 }

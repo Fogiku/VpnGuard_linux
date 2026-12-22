@@ -40,12 +40,15 @@ func landlockABI() (uintptr, error) {
 // reserving a restart. The launcher independently enforces the restriction.
 func (i Isolation) CheckFilesystem() error {
 	if !i.RequireFilesystem {
-		if i.FilesystemUID != 0 || i.FilesystemGID != 0 {
+		if i.FilesystemUID != 0 || i.FilesystemGID != 0 || i.PermanentName != "" {
 			return rpc.Denied
 		}
 		return nil
 	}
 	if !matchesAccount(i.FilesystemUID, i.FilesystemGID) {
+		return rpc.Denied
+	}
+	if i.PermanentName != "" && !i.checkLocalAccount() {
 		return rpc.Denied
 	}
 	if abi, err := landlockABI(); err != nil || abi < 3 {

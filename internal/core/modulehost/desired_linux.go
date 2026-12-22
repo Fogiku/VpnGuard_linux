@@ -13,6 +13,7 @@ import (
 
 	"vpnguard/contracts/rpc"
 	"vpnguard/internal/core/lifecycle"
+	"vpnguard/internal/core/moduleipc"
 )
 
 const desiredFile = "desired.v1"
@@ -38,6 +39,7 @@ type State struct {
 	// Omit the unpinned pair to preserve canonical pre-Landlock records.
 	FilesystemUID uint32 `json:",omitempty"`
 	FilesystemGID uint32 `json:",omitempty"`
+	PermanentName string `json:",omitempty"`
 }
 
 func validDesired(d Desired) bool {
@@ -48,8 +50,11 @@ func (s State) valid() bool {
 	if !validDesired(s.Desired) || (s.FilesystemUID == 0) != (s.FilesystemGID == 0) {
 		return false
 	}
+	if s.PermanentName != "" && !moduleipc.ValidPermanentAccount(s.PermanentName, s.FilesystemUID, s.FilesystemGID) {
+		return false
+	}
 	if !s.Desired.Enabled || s.Policy == (lifecycle.Policy{}) {
-		return s == (State{Desired: s.Desired, FilesystemUID: s.FilesystemUID, FilesystemGID: s.FilesystemGID})
+		return s == (State{Desired: s.Desired, FilesystemUID: s.FilesystemUID, FilesystemGID: s.FilesystemGID, PermanentName: s.PermanentName})
 	}
 	p := s.Policy
 	max := uint16(p.MaxRestarts) + 1
@@ -217,7 +222,7 @@ func CommitDesired(dir string, previous uint64, want Desired) error {
 	}
 	if !want.Enabled {
 		// An update or rollback resets retries, never the pinned account.
-		s = State{FilesystemUID: s.FilesystemUID, FilesystemGID: s.FilesystemGID}
+		s = State{FilesystemUID: s.FilesystemUID, FilesystemGID: s.FilesystemGID, PermanentName: s.PermanentName}
 	}
 	s.Desired = want
 	return l.write(s)

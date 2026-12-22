@@ -31,7 +31,10 @@ type Isolation struct {
 	// Pin the launcher service's dedicated non-root host UID and primary GID.
 	RequireFilesystem            bool
 	FilesystemUID, FilesystemGID uint32
-	Cgroup                       *os.File
+	// PermanentName additionally pins the local sysusers account. Empty
+	// permits an ephemeral test identity, never a named permanent binding.
+	PermanentName string
+	Cgroup        *os.File
 }
 
 // NewWithIsolation adds external CPU, memory and task controls to the local

@@ -81,6 +81,9 @@ func resume(ctx context.Context, dir string, trust map[string]manifest.Key, prof
 			(s.FilesystemUID != isolation.FilesystemUID || s.FilesystemGID != isolation.FilesystemGID) {
 			return nil, rpc.Denied
 		}
+		if s.PermanentName != "" && s.PermanentName != isolation.PermanentName {
+			return nil, rpc.Denied
+		}
 		if s.RequireNamespaces && !isolation.RequireNamespaces {
 			return nil, rpc.Denied
 		}
@@ -92,6 +95,7 @@ func resume(ctx context.Context, dir string, trust map[string]manifest.Key, prof
 		}
 		if !s.Running {
 			s.RequireNamespaces = isolation.RequireNamespaces
+			s.PermanentName = isolation.PermanentName
 			s.FilesystemUID, s.FilesystemGID = isolation.FilesystemUID, isolation.FilesystemGID
 		}
 		if err := l.reserve(&s, policy, isolation.Cgroup != nil, time.Now().UTC()); err != nil {

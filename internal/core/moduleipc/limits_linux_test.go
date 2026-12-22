@@ -11,14 +11,14 @@ import (
 	"vpnguard/contracts/rpc"
 )
 
-// Count only the kernel's pids.max denials. A failed RPC alone could be a
-// bad executable, an unrelated permission failure or a protocol mismatch.
-func pidsDenials(events string) (uint64, bool) {
+// A failed RPC alone could be a bad executable, an unrelated permission
+// failure or a protocol mismatch. Require unique kernel counter evidence.
+func eventCounter(events, key string) (uint64, bool) {
 	var count uint64
 	found := false
 	for line := range strings.SplitSeq(events, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 0 || fields[0] != "max" {
+		if len(fields) == 0 || fields[0] != key {
 			continue
 		}
 		if len(fields) != 2 || found {
@@ -34,11 +34,11 @@ func pidsDenials(events string) (uint64, bool) {
 }
 
 func TestPidsDenialEvidence(t *testing.T) {
-	if count, ok := pidsDenials("other 4\nmax 3\n"); !ok || count != 3 {
+	if count, ok := eventCounter("other 4\nmax 3\n", "max"); !ok || count != 3 {
 		t.Fatal("missing denial counter")
 	}
 	for _, data := range []string{"", "max", "maximum 4", "max -1", "max 1\nmax 2", "max 4 5"} {
-		if _, ok := pidsDenials(data); ok {
+		if _, ok := eventCounter(data, "max"); ok {
 			t.Fatal("invalid denial evidence", data)
 		}
 	}
@@ -70,11 +70,11 @@ func TestDelegatedProbeLimits(t *testing.T) {
 			t.Fatal("unexpected task ceiling")
 		}
 	}
-	denials := func() uint64 {
+	counter := func(file, key string) uint64 {
 		t.Helper()
-		n, ok := pidsDenials(read("pids.events"))
+		n, ok := eventCounter(read(file), key)
 		if !ok {
-			t.Fatal("missing pids.events:max")
+			t.Fatal("missing counter", file, key)
 		}
 		return n
 	}
@@ -110,11 +110,11 @@ func TestDelegatedProbeLimits(t *testing.T) {
 	// Linux permits lowering pids.max below the current task count. The
 	// resident remains alive, but the next clone into this cgroup must
 	// fail. One attempt suffices; no resource-consuming workload is needed.
-	before := denials()
+	before := counter("pids.events", "max")
 	setTasks("1")
 	_, err = next.Start(ctx, call)
 	setTasks("32")
-	after := denials()
+	after := counter("pids.events", "max")
 	if err != rpc.Unavailable || next.child != nil || after <= before || read("cgroup.procs") != pid {
 		t.Fatalf("expected a single blocked launch without fallback: err=%v max=%d->%d", err, before, after)
 	}
@@ -132,6 +132,43 @@ func TestDelegatedProbeLimits(t *testing.T) {
 	must(t, next.Stop(ctx, call))
 	empty()
 	t.Logf("Landlock + cgroup v2: pids.events max %d -> %d, resident healthy, retry successful, group empty", before, after)
+
+	// The only workload is a second sealed static test image in the empty
+	// delegated child. Bound the attempt in the parent, disable swap here
+	// only, and verify both controllers before inducing any pressure.
+	must(t, os.WriteFile(filepath.Join(group.Name(), "memory.swap.max"), []byte("0"), 0600))
+	if read("memory.swap.max") != "0" || read("memory.max") != "67108864" ||
+		read("cpu.max") != "10000 100000" || read("pids.max") != "32" {
+		t.Fatal("unexpected pressure limits")
+	}
+	load := signedProbe(t, os.Getenv("VPNGUARD_PRESSURE_PROBE"), "1.0.9")
+	pressure, err := NewWithIsolation(load.installed, 10*time.Second, isolation)
+	must(t, err)
+	t.Cleanup(func() { must(t, pressure.Close()) })
+	throttled := counter("cpu.stat", "nr_throttled")
+	duration := counter("cpu.stat", "throttled_usec")
+	kills := counter("memory.events.local", "oom_kill")
+	oom := counter("memory.events.local", "oom")
+	_, err = pressure.Start(ctx, call)
+	if err != rpc.Unavailable || pressure.child != nil {
+		t.Fatalf("expected kernel termination, got %v", err)
+	}
+	empty()
+	throttledAfter := counter("cpu.stat", "nr_throttled")
+	durationAfter := counter("cpu.stat", "throttled_usec")
+	killsAfter := counter("memory.events.local", "oom_kill")
+	oomAfter := counter("memory.events.local", "oom")
+	if throttledAfter <= throttled || durationAfter <= duration || killsAfter != kills+1 || oomAfter <= oom {
+		t.Fatalf("missing enforcement: throttled=%d->%d usec=%d->%d oom=%d->%d kills=%d->%d",
+			throttled, throttledAfter, duration, durationAfter, oom, oomAfter, kills, killsAfter)
+	}
+	_, err = next.Start(ctx, call)
+	must(t, err)
+	_, err = next.Health(ctx, call)
+	must(t, err)
+	must(t, next.Stop(ctx, call))
+	empty()
+	t.Logf("cgroup pressure: nr_throttled %d -> %d, throttled_usec %d -> %d, oom_kill %d -> %d, healthy retry", throttled, throttledAfter, duration, durationAfter, kills, killsAfter)
 
 	// A refused namespace clone/exec is only acceptable if the exact same
 	// launch policy fails closed. Filesystem and cgroup checks above are

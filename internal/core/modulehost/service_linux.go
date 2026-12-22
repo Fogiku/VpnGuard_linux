@@ -1,0 +1,114 @@
+package modulehost
+
+import (
+	"context"
+	"errors"
+	"sync"
+
+	"vpnguard/contracts/rpc"
+	"vpnguard/internal/core/lifecycle"
+	"vpnguard/internal/core/moduleipc"
+)
+
+// ServiceConfig is provided by the trusted host, never by an installed
+// package. The caller owns the shared supervisor and cgroup descriptor.
+type ServiceConfig struct {
+	Supervisor         *TrustSupervisor
+	Directory, Profile string
+	Policy             lifecycle.Policy
+	Allow              rpc.Authorize
+	Call               lifecycle.Call
+	Isolation          moduleipc.Isolation
+	Credential         Credential
+}
+
+// Service adapts one required, enabled probe to the host lifecycle.
+// A new instance is needed for every boot. Close always reaps the child.
+type Service struct {
+	mu              sync.Mutex
+	config          ServiceConfig
+	handle          *Managed
+	started, closed bool
+}
+
+// NewService requires the full isolation policy. It never retries with
+// fewer restrictions on a machine missing a prerequisite.
+func NewService(c ServiceConfig) (*Service, error) {
+	i := c.Isolation
+	if !moduleipc.ValidPermanentAccount(i.PermanentName, i.FilesystemUID, i.FilesystemGID) ||
+		!i.RequireFilesystem || !i.RequireNamespaces || !i.RequireCgroup || i.Cgroup == nil {
+		return nil, rpc.Denied
+	}
+	return NewPilotService(c)
+}
+
+// NewPilotService permits reduced isolation for the local signed fixture.
+// Even a pilot must honor the account and isolation pinned by Resume.
+func NewPilotService(c ServiceConfig) (*Service, error) {
+	if c.Supervisor == nil || c.Call.ModuleID != "probe" || c.Allow == nil || !rpc.ValidID(c.Profile) {
+		return nil, rpc.Validation
+	}
+	return &Service{config: c}, nil
+}
+
+func (s *Service) Start(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.started {
+		return rpc.Conflict
+	}
+	s.started = true
+	c := s.config
+	if err := c.Credential.check(c.Directory, c.Profile); err != nil {
+		return err
+	}
+	m, err := c.Supervisor.ResumeWithIsolation(ctx, c.Directory, c.Profile, c.Policy, c.Allow, c.Call, c.Isolation)
+	if err != nil {
+		return err
+	}
+	s.handle = m
+	if m.Status().Health != lifecycle.Ready {
+		return errors.Join(rpc.Unavailable, m.Close())
+	}
+	return nil
+}
+
+func (s *Service) authorized() error {
+	if s.closed || s.handle == nil {
+		return rpc.Unavailable
+	}
+	c := s.config
+	if c.Credential.check(c.Directory, c.Profile) != nil || c.Isolation.CheckFilesystem() != nil {
+		// A revoked local identity cannot authorize another IPC exchange.
+		return errors.Join(rpc.Denied, s.handle.Close())
+	}
+	return nil
+}
+
+func (s *Service) Check(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.authorized(); err != nil {
+		return err
+	}
+	return s.handle.Check(ctx, s.config.Call)
+}
+
+func (s *Service) Stop(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.authorized(); err != nil {
+		return err
+	}
+	return s.handle.Stop(ctx, s.config.Call)
+}
+
+func (s *Service) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if s.handle != nil {
+		return s.handle.Close()
+	}
+	return nil
+}
