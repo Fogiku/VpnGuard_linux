@@ -85,6 +85,34 @@ func private(path string, directory bool) error {
 	return nil
 }
 
+// SQLite can leave sidecars with the creator's umask after a crash. For
+// older owners in a private directory, narrow permissions on the verified
+// descriptor only. Never follow or chmod an alias, or repair a writable
+// file accessible to others.
+func checkSidecar(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 == 0 {
+		return private(path, false)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	if !os.SameFile(info, fi) || int(st.Uid) != os.Geteuid() || st.Nlink != 1 || fi.Mode()&^0044 != 0600 {
+		return store.ErrIntegrity
+	}
+	return f.Chmod(0600)
+}
+
 func checkLayout(root string, opts pilot.Options, pool simulator.Pool) error {
 	if err := checkRoot(root); err != nil {
 		return err
@@ -102,8 +130,12 @@ func checkLayout(root string, opts pilot.Options, pool simulator.Pool) error {
 	// Check SQLite sidecars too. WithActive selects and validates the actual
 	// slot under its directory lock, including after an interrupted write.
 	for _, slot := range []store.Slot{store.Original, store.Restored} {
-		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-			err := private(filepath.Join(opts.Directory, string(slot)+suffix), false)
+		db := filepath.Join(opts.Directory, string(slot))
+		if err := private(db, false); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+			err := checkSidecar(db + suffix)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}

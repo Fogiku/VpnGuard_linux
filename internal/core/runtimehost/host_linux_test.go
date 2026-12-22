@@ -126,3 +126,47 @@ func TestRuntimeInitRejectsAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimePrivateSidecar(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "core")
+	if err := Init(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+	opts, pool := layout(root)
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		path := filepath.Join(opts.Directory, string(store.Original)+suffix)
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkLayout(root, opts, pool); err != nil {
+			t.Fatal(err)
+		}
+		if err := private(path, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0666); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkLayout(root, opts, pool); !errors.Is(err, store.ErrIntegrity) {
+			t.Fatal("unsafe writer", err)
+		}
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(path, path+".alias"); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkLayout(root, opts, pool); !errors.Is(err, store.ErrIntegrity) {
+			t.Fatal("alias", err)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0644 {
+			t.Fatal("modified linked file", err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

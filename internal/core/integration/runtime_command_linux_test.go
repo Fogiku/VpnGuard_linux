@@ -27,6 +27,8 @@ import (
 func TestRuntimeCommand(t *testing.T) {
 	const crash = "VPNGUARD_RUNTIME_CRASH"
 	if root := os.Getenv(crash); root != "" {
+		// Model a previous Linux owner that used the default service umask.
+		syscall.Umask(0022)
 		p := simulator.Pool{Directory: filepath.Join(root, "simulator")}
 		f := faults{Pool: p, apply: func(ctx context.Context, c pilot.Change) error {
 			if os.Getenv("VPNGUARD_RUNTIME_PARTIAL") == "1" {

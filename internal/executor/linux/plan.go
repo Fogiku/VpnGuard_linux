@@ -150,9 +150,10 @@ func render(rows []Entry) (string, string) {
 		chain("select_path", "filter", "prerouting", -150, selectPath)
 	}
 	chain("verify_path", "filter", "forward", 0, guard)
+	// NFPROTO_IPV4 is 2, as emitted by the numeric nft -nn read-back.
 	if has4 {
 		for i, out := range []string{"vgouta", "vgoutb"} {
-			nat = append(nat, fmt.Sprintf("oifname %q meta mark 0x%08x meta nfproto ipv4 masquerade", out, 101+i))
+			nat = append(nat, fmt.Sprintf("oifname %q meta mark 0x%08x meta nfproto 2 masquerade", out, 101+i))
 		}
 		chain("source_nat", "nat", "postrouting", 100, nat)
 	}

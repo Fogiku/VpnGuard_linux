@@ -23,6 +23,11 @@ func main() {
 		execute = func(ctx context.Context) error { return run(ctx, args[0] == "--check") }
 	} else {
 		execute = parsePilot(args)
+		// The SQLite VFS creates WAL/SHM with 0666 subject to umask.
+		// Only change process-wide policy here, before any pilot worker.
+		if execute != nil {
+			syscall.Umask(0077)
+		}
 	}
 	if execute == nil {
 		fmt.Fprintln(os.Stderr, "usage: vpnguard-core --check | --run"+pilotUsage)
