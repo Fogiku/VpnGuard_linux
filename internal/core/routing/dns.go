@@ -107,3 +107,18 @@ func (idx dnsIndex) match(f Flow, domain string, now int64) (matches, known bool
 	}
 	return
 }
+
+// NextDNSChange returns the earliest future boundary at which an answer
+// becomes active or expires. Zero means no further change in this snapshot.
+// The caller must separately invalidate plans on replacement of the snapshot.
+func (p Plan) NextDNSChange(now int64) int64 {
+	var next int64
+	for _, a := range p.policy.Answers {
+		for _, t := range [...]int64{a.Observed, a.Expires} {
+			if t > now && (next == 0 || t < next) {
+				next = t
+			}
+		}
+	}
+	return next
+}

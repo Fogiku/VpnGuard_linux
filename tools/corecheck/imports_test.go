@@ -26,7 +26,7 @@ var edges = map[string][]string{
 	"internal/core/pilot":         {"internal/core/multirecovery", "contracts", "internal/core/workflow", "internal/core/kernel", "internal/core/config", "internal/core/state", "internal/core/profile", "internal/core/reconcile", "internal/core/operation", "internal/core/recovery", "internal/core/store"},
 	"internal/core/simulator":     {"internal/core/pilot", "internal/core/config", "internal/core/recovery", "internal/core/operation"},
 	"internal/core/authn":         {"contracts", "internal/core/pilot", "internal/core/store"},
-	"internal/core/integration":   {"internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/integration":   {"internal/core/routing", "internal/netapi", "internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
 	"internal/core/lifecycle":     {"contracts"},
 	"internal/core/multirecovery": {"internal/core/recovery", "internal/core/operation"},
 	"internal/core/moduleloader":  {"contracts"},
@@ -162,6 +162,10 @@ func check(tree fs.FS) ([]string, error) {
 				name == "internal/core/moduleloader/store_linux_test.go") {
 				continue
 			}
+			// Single syscall adapter for the fixed-width Landlock ruleset.
+			if target == "unsafe" && name == "internal/core/moduleipc/landlock_linux.go" {
+				continue
+			}
 			if !allowed(dir, target) {
 				violations = append(violations, fmt.Sprintf("%s: forbidden import %q", set.Position(imp.Pos()), target))
 			}
@@ -193,6 +197,8 @@ func TestBoundaryFixtures(t *testing.T) {
 	}{
 		{"internal/core/multirecovery", "os", false},
 		{"internal/core/moduleipc", "net/http", false},
+		{"internal/core/moduleipc", "unsafe", false},
+		{"internal/core/modulehost", "unsafe", false},
 		{"internal/core/moduleipc", "os/exec", true},
 		{"internal/core/moduleloader", "os/exec", false},
 		{"internal/core/moduleloader", "golang.org/x/sys/unix", true},

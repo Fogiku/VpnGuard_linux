@@ -41,7 +41,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/core-tests.log"
-          go test -count=1 -mod=readonly ./tools/corecheck ./cmd/vpnguard-core ./internal/core/... ./contracts/... ./sdk/... 2>&1 | tee "$log" || {
+          go test -count=1 -mod=readonly ./tools/corecheck ./cmd/vpnguard-core ./internal/core/... ./internal/netapi/... ./contracts/... ./sdk/... 2>&1 | tee "$log" || {
             failures=$(grep -A 3 -E -- '--- FAIL:|^FAIL|^# |^panic:|^go: ' "$log" | head -c 2500 | tr '\r\n' '  ' || true)
             echo "::error::${failures//%/%25}"
             exit 1
@@ -64,6 +64,19 @@ jobs:
           set -o pipefail
           bash tools/corecheck/check_storage_enospc.sh 2>&1 | tee "$RUNNER_TEMP/storage-rehearsal.log" || {
             failures=$(tail -c 1200 "$RUNNER_TEMP/storage-rehearsal.log" | tr '\r\n' '  ')
+            echo "::error::${failures//%/%25}"
+            exit 1
+          }
+      - name: Verify Landlock on a dedicated unprivileged module account
+        if: "!cancelled() && matrix.arch == 'amd64'"
+        timeout-minutes: 3
+        env:
+          GOPROXY: 'off'
+          GOWORK: 'off'
+        run: |
+          set -o pipefail
+          bash tools/corecheck/check_probe_filesystem.sh 2>&1 | tee "$RUNNER_TEMP/landlock.log" || {
+            failures=$(tail -c 1200 "$RUNNER_TEMP/landlock.log" | tr '\r\n' '  ')
             echo "::error::${failures//%/%25}"
             exit 1
           }
