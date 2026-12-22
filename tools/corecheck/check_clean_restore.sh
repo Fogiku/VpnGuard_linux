@@ -48,3 +48,6 @@ grep -q 'SQLITE_RTO ' "$log"
     sed -n 's/.*\(SQLITE_RPO .*\|SQLITE_RTO .*\)/\1/p' "$log"
     echo '~~~'
 } >> "${GITHUB_STEP_SUMMARY:?}"
+
+# Export the original sealed fixture, never the restored working database.
+bash tools/corecheck/transfer_snapshot.sh export "$source_root"

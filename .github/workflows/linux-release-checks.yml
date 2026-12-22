@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   core-runtime:
+    outputs:
+      fixture_pin: ${{ steps.synthetic_snapshot.outputs.fixture_pin }}
     strategy:
       fail-fast: false
       matrix:
@@ -81,6 +83,7 @@ jobs:
             exit 1
           }
       - name: Restore Core metadata between two empty system roots
+        id: synthetic_snapshot
         if: "!cancelled() && matrix.arch == 'amd64'"
         timeout-minutes: 3
         env:
@@ -93,6 +96,15 @@ jobs:
             echo "::error::${failures//%/%25}"
             exit 1
           }
+      - name: Transfer sealed synthetic SQLite snapshot
+        if: matrix.arch == 'amd64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-rehearsal-${{ github.run_id }}
+          path: ${{ runner.temp }}/core-transfer/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
       - name: Exercise Landlock and cgroup v2 task exhaustion under a private service account
         if: "!cancelled() && matrix.arch == 'amd64'"
         timeout-minutes: 3
@@ -133,6 +145,24 @@ jobs:
           chmod u+x vpnguard-core
           env -i ./vpnguard-core --check
           cat checks.json
+  core-clean-restore:
+    needs: core-runtime
+    runs-on: ubuntu-26.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: core-rehearsal-${{ github.run_id }}
+          path: ${{ runner.temp }}/core-received-snapshot/
+      - name: Restore SQLite on an independent Ubuntu runner
+        env:
+          FIXTURE_PIN: ${{ needs.core-runtime.outputs.fixture_pin }}
+        run: bash tools/corecheck/transfer_snapshot.sh restore
   core-contracts:
     runs-on: ubuntu-24.04
     steps:
