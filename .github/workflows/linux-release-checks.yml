@@ -145,15 +145,28 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/download-artifact@v4
+        id: core_download
+        continue-on-error: true
         with:
           name: vpnguard-core-test-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/core-received/
+      - name: Wait for the newly uploaded build to become available
+        if: steps.core_download.outcome == 'failure'
+        run: sleep 10
+      - name: Retry the same build in a fresh directory
+        if: steps.core_download.outcome == 'failure'
+        uses: actions/download-artifact@v4
+        with:
+          name: vpnguard-core-test-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/core-retried/
       - name: Verify the downloaded test artifact against the local build
+        env:
+          RECEIVED: ${{ steps.core_download.outcome == 'success' && 'core-received' || 'core-retried' }}
         run: |
           pin=$(sha256sum "$RUNNER_TEMP/core-runtime/SHA256SUMS" | cut -d' ' -f1)
-          python3 tools/corecheck/verify_runtime.py "$RUNNER_TEMP/core-received" \
+          python3 tools/corecheck/verify_runtime.py "$RUNNER_TEMP/$RECEIVED" \
             --arch "${{ matrix.arch }}" --source "$GITHUB_SHA" --manifest-sha256 "$pin"
-          cd "$RUNNER_TEMP/core-received"
+          cd "$RUNNER_TEMP/$RECEIVED"
           cmp "$RUNNER_TEMP/core-runtime/SHA256SUMS" SHA256SUMS
           sha256sum -c SHA256SUMS
           chmod u+x vpnguard-core
