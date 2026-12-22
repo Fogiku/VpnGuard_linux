@@ -1,5 +1,5 @@
 // Package pilot composes the isolated stage 03 probe-pool exercise. It is
-// deliberately unreachable from either product command.
+// used by the opt-in isolated Core build, never by the gateway.
 package pilot
 
 import (

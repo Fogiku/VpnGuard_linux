@@ -1,5 +1,5 @@
 // Package simulator models one probe pool on disk, independently of Core's
-// SQLite database. Only the test harness uses it. No network effects occur.
+// SQLite database. The isolated pilot uses it. No network effects occur.
 package simulator
 
 import (
