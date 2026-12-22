@@ -17,17 +17,29 @@ func main() {
 	// A disconnected reader must surface as an encoder error (exit 1),
 	// including when it closes stdout between ready and stopped.
 	signal.Ignore(syscall.SIGPIPE)
-	if len(os.Args) != 2 || (os.Args[1] != "--check" && os.Args[1] != "--run") {
-		fmt.Fprintln(os.Stderr, "usage: vpnguard-core --check | --run")
+	args := os.Args[1:]
+	var execute func(context.Context) error
+	if len(args) == 1 && (args[0] == "--run" || args[0] == "--check") {
+		execute = func(ctx context.Context) error { return run(ctx, args[0] == "--check") }
+	} else {
+		execute = parsePilot(args)
+		// The SQLite VFS creates WAL/SHM with 0666 subject to umask.
+		// Only change process-wide policy here, before any pilot worker.
+		if execute != nil {
+			syscall.Umask(0077)
+		}
+	}
+	if execute == nil {
+		fmt.Fprintln(os.Stderr, "usage: vpnguard-core --check | --run"+pilotUsage)
 		os.Exit(2)
 	}
-	if err := run(os.Args[1] == "--check"); err != nil {
+	if err := isolated(execute); err != nil {
 		fmt.Fprintln(os.Stderr, "vpnguard-core:", err)
 		os.Exit(1)
 	}
 }
 
-func run(check bool) error {
+func isolated(execute func(context.Context) error) error {
 	// PR_SET_NO_NEW_PRIVS is per Linux thread. Set it before readiness on
 	// every Go thread so that future threads inherit the restriction too.
 	const prSetNoNewPrivs = 38
@@ -46,6 +58,12 @@ func run(check bool) error {
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return execute(ctx)
+}
+
+func run(parent context.Context, check bool) error {
+	ctx, stop := context.WithCancel(parent)
 	defer stop()
 	enc := json.NewEncoder(os.Stdout)
 	return kernel.Run(ctx, func(state kernel.State) error {

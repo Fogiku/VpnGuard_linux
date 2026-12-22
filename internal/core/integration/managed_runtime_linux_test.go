@@ -1,0 +1,132 @@
+package integration
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"vpnguard/contracts/manifest"
+	"vpnguard/contracts/rpc"
+	"vpnguard/internal/core/kernel"
+	"vpnguard/internal/core/lifecycle"
+	"vpnguard/internal/core/modulehost"
+	"vpnguard/internal/core/moduleloader"
+	"vpnguard/internal/core/runtimehost"
+)
+
+// The executable entry point remains module-free. Exercise the opt-in host
+// adapter with the real profile, signed ELF, RPC and durable restart slot.
+func TestManagedRuntime(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	root := filepath.Join(t.TempDir(), "pilot")
+	must(runtimehost.Init(ctx, root))
+	binary := filepath.Join(t.TempDir(), "probe")
+	build := exec.CommandContext(ctx, "go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", binary, ".")
+	build.Dir = "../../../modules/probe"
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOWORK=off", "GOPROXY=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("probe build: %v %s", err, out)
+	}
+	image, err := os.ReadFile(binary)
+	must(err)
+	pub, key, err := ed25519.GenerateKey(nil)
+	must(err)
+	trust := map[string]manifest.Key{"test": {Public: pub}}
+	spec := manifest.NewV1("probe", "1.0.0", "test", image, manifest.Limits{CPUMillis: 100, MemoryMiB: 64, FDs: 32, QueueBytes: 4096})
+	raw, err := spec.Canonical()
+	must(err)
+	dir := t.TempDir()
+	must(os.Chmod(dir, 0700))
+	store, err := moduleloader.Open(dir, "probe", trust)
+	must(err)
+	must(store.Install(raw, image, ed25519.Sign(key, raw)))
+	must(store.Close())
+	d := modulehost.Desired{Profile: "home", Generation: 1, Enabled: true, ManifestSHA256: sha256.Sum256(raw)}
+	must(modulehost.CommitDesired(dir, 0, d))
+	s, err := modulehost.NewTrustSupervisor(1, trust)
+	must(err)
+	defer s.Close()
+	install := func() modulehost.Credential {
+		base := t.TempDir()
+		must(os.Chmod(base, 0700))
+		c, err := modulehost.InstallCredential(base, d.Profile)
+		must(err)
+		return c
+	}
+	c := install()
+	cfg := modulehost.ServiceConfig{
+		Supervisor: s, Directory: dir, Profile: d.Profile, Credential: c,
+		Call:   lifecycle.Call{ModuleID: "probe", OperationID: "boot", CorrelationID: "runtime"},
+		Policy: lifecycle.Policy{CallTimeout: 3 * time.Second, InitialBackoff: time.Second, MaxBackoff: time.Minute, MaxRestarts: 2},
+		Allow:  func(_ rpc.Method, profile, id string) bool { return profile == d.Profile && id == "probe" },
+	}
+	var events []kernel.State
+	run := func(revoke bool) error {
+		events = nil
+		svc, err := modulehost.NewPilotService(cfg)
+		must(err)
+		work, stop := context.WithTimeout(ctx, 12*time.Second)
+		defer stop()
+		return runtimehost.Run(work, root, svc, func(event runtimehost.Event) error {
+			events = append(events, event.State)
+			if event.State == kernel.Ready {
+				if _, err := modulehost.LoadDesired(dir); err == nil {
+					return errors.New("ready before the probe acquired the slot")
+				}
+				if revoke {
+					return os.Chmod(filepath.Join(cfg.Credential.Dir, "probe.key"), 0640)
+				}
+				stop()
+			}
+			return nil
+		})
+	}
+	cfg.Credential.SHA256[0] ^= 1
+	if err := run(false); !errors.Is(err, rpc.Denied) || len(events) != 0 {
+		t.Fatal("ready without the installation credential", err, events)
+	}
+	cfg.Credential = c
+	for range 2 {
+		must(run(false))
+		state, err := modulehost.LoadDesired(dir)
+		must(err)
+		if state.Running || state.Failures != 0 || !slices.Equal(events, []kernel.State{kernel.Ready, kernel.Stopped}) {
+			t.Fatal("unclean release", state, events)
+		}
+	}
+	rotated := install()
+	cfg.Credential.Dir = rotated.Dir
+	if err := run(false); !errors.Is(err, rpc.Denied) || len(events) != 0 {
+		t.Fatal("substituted credential accepted", err, events)
+	}
+	cfg.Credential = rotated
+	if err := run(true); !errors.Is(err, rpc.Denied) || !slices.Equal(events, []kernel.State{kernel.Ready}) {
+		t.Fatal("revocation not reported", err, events)
+	}
+	state, err := modulehost.LoadDesired(dir)
+	must(err)
+	if state.Running || state.Failures != 1 {
+		t.Fatal("unclean shutdown not recorded", state)
+	}
+	secret, err := os.ReadFile(filepath.Join(rotated.Dir, "probe.key"))
+	must(err)
+	intent, err := os.ReadFile(filepath.Join(dir, "desired.v1"))
+	must(err)
+	if bytes.Contains(intent, secret) {
+		t.Fatal("credential leaked into recovery state")
+	}
+}

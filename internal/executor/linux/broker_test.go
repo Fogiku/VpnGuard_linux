@@ -1,0 +1,143 @@
+package linux
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"vpnguard/internal/netapi"
+)
+
+type fakeTable struct {
+	present, foreign, lose bool
+	writes                 int
+}
+
+func (b *fakeTable) observe(ctx context.Context, _ Program) (bool, error) {
+	if b.foreign {
+		return false, netapi.ErrConflict
+	}
+	return b.present, ctx.Err()
+}
+func (b *fakeTable) change(_ context.Context, _ Program, phase netapi.Phase) error {
+	b.writes++
+	b.present = phase == netapi.Apply
+	if b.lose {
+		return errors.New("lost reply")
+	}
+	return nil
+}
+
+func rule() Entry {
+	return Entry{Ingress: "vglan", Source: netip.MustParseAddr("10.1.0.2"), Destination: netip.MustParseAddr("198.51.100.10"), Protocol: "udp", Port: 18080, Path: ExitA}
+}
+func TestBoundSelectors(t *testing.T) {
+	compile := func(rules ...Entry) (Program, error) {
+		return Compile([32]byte{1}, 1, 2, netapi.Window{From: 1, Until: 2}, rules)
+	}
+	a, b := rule(), rule()
+	b.Path = ExitB
+	if _, err := compile(a, b); err != netapi.ErrConflict {
+		t.Fatal(err)
+	}
+	b.Protocol = "tcp"
+	p, err := compile(b, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reversed, err := compile(a, b)
+	if err != nil || p != reversed {
+		t.Fatal("unstable plan", err)
+	}
+	b.Path = Block
+	different, err := compile(b, a)
+	if err != nil || different.apply == p.apply || !strings.Contains(different.script, "tcp dport 18080 drop") {
+		t.Fatal("unbound decisions", err)
+	}
+	for _, change := range []func(*Entry){
+		func(e *Entry) { e.Source = netip.MustParseAddr("::1") }, func(e *Entry) { e.Ingress = "lo" }, func(e *Entry) { e.Protocol = "tcp drop" }, func(e *Entry) { e.Port = 0 }, func(e *Entry) { e.Path = 3 },
+	} {
+		v := a
+		change(&v)
+		if _, err := compile(v); err != netapi.ErrInvalid {
+			t.Fatal(v, err)
+		}
+	}
+}
+
+func lab(t *testing.T) (*Executor, *fakeTable, netapi.Command, netapi.Command) {
+	t.Helper()
+	now := time.Now().Unix()
+	p, err := Compile([32]byte{3}, 1, 2, netapi.Window{From: now, Until: now + 60}, []Entry{rule()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := netapi.Authority{OperationID: "op", CorrelationID: "session", Enabled: true, Peer: netapi.Owner, Epoch: 1, Generation: 2, Supported: netapi.Linux | netapi.IPv4 | netapi.NAT | netapi.Conntrack}
+	b := &fakeTable{}
+	cmd := func(plan netapi.Plan) netapi.Command {
+		q, err := plan.Command(a.OperationID, a.CorrelationID, time.Unix(now+60, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	return &Executor{program: p, authority: a, backend: b}, b, cmd(p.apply), cmd(p.undo)
+}
+func TestIndeterminateAndInverse(t *testing.T) {
+	ctx := t.Context()
+	e, b, q, u := lab(t)
+	if _, err := e.Execute(ctx, u); err != netapi.ErrConflict {
+		t.Fatal(err)
+	}
+	b.lose = true
+	r, err := e.Execute(ctx, q)
+	if err == nil || r.Status != "unknown" || r.Validate(q) != nil {
+		t.Fatal(r, err)
+	}
+	if _, err := e.Execute(ctx, u); err != netapi.ErrConflict {
+		t.Fatal("undo before readback", err)
+	}
+	b.lose = false
+	if r, err = e.Inspect(ctx, q.OperationID, q.Phase); err != nil || r.Status != "executed" {
+		t.Fatal(r, err)
+	}
+	b.foreign = true
+	if _, err = e.Execute(ctx, u); err != netapi.ErrConflict || b.writes != 1 {
+		t.Fatal("foreign table modified", err)
+	}
+	b.foreign = false
+	for i := 0; i < 2; i++ {
+		if r, err = e.Execute(ctx, u); err != nil || r.Status != "executed" || r.Validate(u) != nil {
+			t.Fatal(r, err)
+		}
+	}
+	if _, err = e.Execute(ctx, q); err != netapi.ErrConflict || b.writes != 2 || b.present {
+		t.Fatal(err)
+	}
+}
+func TestSerializedAndFenced(t *testing.T) {
+	e, b, q, u := lab(t)
+	changed := q
+	changed.OperationID = "other"
+	if _, err := e.Execute(t.Context(), changed); err != netapi.ErrDenied || b.writes != 0 {
+		t.Fatal(err)
+	}
+	var group sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		group.Go(func() {
+			r, err := e.Execute(t.Context(), q)
+			if err != nil || r.Validate(q) != nil || r.Status != "executed" {
+				t.Error(err, r)
+			}
+		})
+	}
+	group.Wait()
+	e.Revoke()
+	if _, err := e.Execute(t.Context(), u); err != netapi.ErrDenied || b.writes != 1 {
+		t.Fatal(err, b.writes)
+	}
+}
