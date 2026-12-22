@@ -160,11 +160,15 @@ func (a AuditReceiver) publish(ctx context.Context, s *Store, previous AuditChec
 	if err != nil {
 		return AuditCheckpoint{}, err
 	}
+	return a.save(ctx, s.path, previous, head)
+}
+
+func (a AuditReceiver) save(ctx context.Context, database string, previous, head AuditCheckpoint) (AuditCheckpoint, error) {
 	data, err := a.encode(head)
 	if err != nil {
 		return AuditCheckpoint{}, err
 	}
-	d, err := a.lock(ctx, s.path)
+	d, err := a.lock(ctx, database)
 	if err != nil {
 		return AuditCheckpoint{}, err
 	}
