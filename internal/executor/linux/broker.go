@@ -19,10 +19,14 @@ type attempt struct {
 }
 
 // Executor serializes a single lab operation and its inverse. Attempt history
-// is deliberately scoped to this disposable namespace, not to an installation.
-// Destroy the namespace on worker loss, never adopt an existing ruleset.
+// belongs to a private operation directory for this disposable namespace.
 type Executor struct {
-	mu          sync.Mutex
+	mu      sync.Mutex
+	journal interface {
+		save(attempt, attempt, bool) error
+		Close() error
+	}
+	closed      bool
 	backend     backend
 	program     Program
 	authority   netapi.Authority
@@ -33,10 +37,37 @@ var _ netapi.Broker = (*Executor)(nil)
 
 // Revoke fences subsequent writes, including retries, at the same lock as
 // Execute. The lab owner destroys the namespace if recovery is no longer allowed.
-func (e *Executor) Revoke() {
+func (e *Executor) Revoke() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.authority.Enabled = false
+	return e.persist()
+}
+
+func (e *Executor) persist() error {
+	if e.closed {
+		return netapi.ErrDenied
+	}
+	if e.journal != nil {
+		if err := e.journal.save(e.apply, e.undo, !e.authority.Enabled); err != nil {
+			e.authority.Enabled = false
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Executor) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.closed {
+		e.closed = true
+		e.authority.Enabled = false
+		if e.journal != nil {
+			return e.journal.Close()
+		}
+	}
+	return nil
 }
 
 func reply(q netapi.Command, status, code string) netapi.Receipt {
@@ -44,6 +75,16 @@ func reply(q netapi.Command, status, code string) netapi.Receipt {
 }
 
 func (e *Executor) Execute(ctx context.Context, q netapi.Command) (netapi.Receipt, error) {
+	return e.execute(ctx, q, false)
+}
+
+// Recover can resume an interrupted attempt only with the original unexpired
+// command and freshly supplied authority. Ordinary retries only read back.
+func (e *Executor) Recover(ctx context.Context, q netapi.Command) (netapi.Receipt, error) {
+	return e.execute(ctx, q, true)
+}
+
+func (e *Executor) execute(ctx context.Context, q netapi.Command, recovering bool) (netapi.Receipt, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -68,11 +109,18 @@ func (e *Executor) Execute(ctx context.Context, q netapi.Command) (netapi.Receip
 	} else if e.undo.q.Kind != "" {
 		return refused(q, netapi.ErrConflict)
 	}
+	if recovering && (e.journal == nil || a.q != q) {
+		return refused(q, netapi.ErrConflict)
+	}
 	if a.q.Kind != "" {
 		if a.q != q {
 			return refused(q, netapi.ErrConflict)
 		}
-		return e.inspect(ctx, a)
+		if !recovering || a.done {
+			return e.inspect(ctx, a)
+		}
+		// change itself reads back every resource before resuming the prefix.
+		return e.change(ctx, a)
 	}
 	present, err := e.backend.observe(ctx, e.program)
 	if err != nil {
@@ -88,7 +136,15 @@ func (e *Executor) Execute(ctx context.Context, q netapi.Command) (netapi.Receip
 		return refused(q, err)
 	}
 	a.q = q
-	if err = e.backend.change(ctx, e.program, q.Phase); err != nil {
+	if err = e.persist(); err != nil {
+		return reply(q, "unknown", "unavailable"), err
+	}
+	return e.change(ctx, a)
+}
+
+func (e *Executor) change(ctx context.Context, a *attempt) (netapi.Receipt, error) {
+	q := a.q
+	if err := e.backend.change(ctx, e.program, q.Phase); err != nil {
 		return reply(q, "unknown", "unavailable"), err
 	}
 	return e.inspect(ctx, a)
@@ -118,6 +174,9 @@ func (e *Executor) Inspect(ctx context.Context, id string, phase netapi.Phase) (
 	if phase == netapi.Compensate {
 		a = &e.undo
 	}
+	if e.closed {
+		return netapi.Receipt{}, netapi.ErrDenied
+	}
 	if id == "" || a.q.OperationID != id || a.q.Phase != phase {
 		return netapi.Receipt{}, netapi.ErrConflict
 	}
@@ -136,6 +195,12 @@ func (e *Executor) inspect(ctx context.Context, a *attempt) (netapi.Receipt, err
 	if present != (a.q.Phase == netapi.Apply) {
 		return reply(a.q, "unknown", "conflict"), netapi.ErrConflict
 	}
-	a.done = true
+	if !a.done {
+		a.done = true
+		if err := e.persist(); err != nil {
+			a.done = false
+			return reply(a.q, "unknown", "unavailable"), err
+		}
+	}
 	return reply(a.q, "executed", ""), nil
 }

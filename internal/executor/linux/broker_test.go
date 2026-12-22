@@ -76,7 +76,7 @@ func lab(t *testing.T) (*Executor, *fakeTable, netapi.Command, netapi.Command) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := netapi.Authority{OperationID: "op", CorrelationID: "session", Enabled: true, Peer: netapi.Owner, Epoch: 1, Generation: 2, Supported: netapi.Linux | netapi.IPv4}
+	a := netapi.Authority{OperationID: "op", CorrelationID: "session", Enabled: true, Peer: netapi.Owner, Epoch: 1, Generation: 2, Supported: netapi.Linux | netapi.IPv4 | netapi.NAT | netapi.Conntrack}
 	b := &fakeTable{}
 	cmd := func(plan netapi.Plan) netapi.Command {
 		q, err := plan.Command(a.OperationID, a.CorrelationID, time.Unix(now+60, 0))

@@ -48,6 +48,20 @@ jobs:
             echo "::error::${failures//%/%25}"
             exit 1
           }
+      - name: Build and exercise the isolated Core pilot with SQLite
+        env:
+          CGO_ENABLED: '0'
+          GOPROXY: 'off'
+          GOWORK: 'off'
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/pilot-tests.log"
+          go build -buildvcs=false -mod=readonly -tags corepilot -o "$RUNNER_TEMP/core-pilot" ./cmd/vpnguard-core
+          go test -mod=readonly -count=1 -tags corepilot ./cmd/vpnguard-core ./internal/core/runtimehost ./internal/core/integration -run '^Test(Runtime|Managed)' 2>&1 | tee "$log" || {
+            detail=$(tail -c 1700 "$log" | tr '\r\n' '  ')
+            echo "::error::${detail//%/%25}"
+            exit 1
+          }
       - name: Check signed probe placement in a disposable delegated cgroup
         if: "!cancelled() && matrix.arch == 'amd64'"
         timeout-minutes: 5
@@ -280,12 +294,14 @@ jobs:
         run: |
           set -o pipefail
           go test -buildvcs=false -mod=readonly -c -o "$RUNNER_TEMP/network.test" ./internal/core/integration
+          go test -buildvcs=false -mod=readonly -c -o "$RUNNER_TEMP/recovery.test" ./internal/executor/linux
           log="$RUNNER_TEMP/network-packets.log"
-          sudo -n unshare --net /usr/bin/python3 -I tools/corecheck/check_network_executor.py "$RUNNER_TEMP/network.test" 2>&1 | tee "$log" || {
-            failures=$(tail -c 3100 "$log" | tr '\r\n' '  ')
+          sudo -n unshare --net /usr/bin/python3 -I tools/corecheck/check_network_executor.py "$RUNNER_TEMP/network.test" "$RUNNER_TEMP/recovery.test" 2>&1 | tee "$log" || {
+            failures=$(tail -c 6800 "$log" | tr '\r\n' '  ')
             echo "::error::${failures//%/%25}"
             exit 1
           }
+          grep -q '^--- PASS: TestLabInterrupted ' "$log"
           grep -q '^--- PASS: TestIsolatedPolicyPackets ' "$log"
       - name: Verify client tuple on an isolated Linux kernel network stack
         shell: bash

@@ -18,11 +18,11 @@ import (
 
 // The harness assigns one home profile to LAN and WG, then moves WG
 // to a second independent profile with its own tcp/udp and DNS decisions.
-func labPolicy(t *testing.T, split bool) (*linux.Executor, netapi.Command, netapi.Command) {
+func labPolicy(t *testing.T, split bool) (func() *linux.Executor, netapi.Command, netapi.Command) {
 	t.Helper()
 	now := time.Now().Unix()
 	members := []routing.Member{{Client: "one", Ingress: "lan"}, {Client: "two", Ingress: "wg"}}
-	dst := netip.MustParseAddr("198.51.100.10")
+	destinations := []netip.Addr{netip.MustParseAddr("198.51.100.10"), netip.MustParseAddr("2001:db8:100::10")}
 	var candidates []routing.Candidate
 	home := routing.Fence{Scope: "home", Base: 1, Generation: 2, Epoch: 1}
 	other := home
@@ -33,18 +33,25 @@ func labPolicy(t *testing.T, split bool) (*linux.Executor, netapi.Command, netap
 	}
 	profile := func(f routing.Fence, ms []routing.Member, exit string) routing.Candidate {
 		c := routing.Candidate{Fence: f, Members: ms, Default: routing.Target{Action: routing.Block}}
-		web := routing.Rule{ID: "web", Source: "manual", Priority: 1, Domain: "lab.example", Protocol: "tcp", Direction: "out", Src: netip.MustParsePrefix("0.0.0.0/0"), Dst: netip.PrefixFrom(dst, 32), FirstPort: 18080, LastPort: 18080, Target: routing.Target{Action: routing.Route, Exit: exit}}
-		c.Rules = append(c.Rules, web)
-		for _, m := range ms {
-			c.Answers = append(c.Answers, routing.Answer{Scope: f.Scope, Member: m, Generation: f.Generation, Producer: "dns", Name: "lab.example", Address: dst, Observed: now, Expires: now + 60})
-		}
-		if f == home {
-			udp := web
-			udp.ID = "voice"
-			udp.Protocol = "udp"
-			udp.Domain = ""
-			udp.Target.Exit = "a"
-			c.Rules = append(c.Rules, udp)
+		for i, dst := range destinations {
+			suffix := strconv.Itoa(i)
+			src := netip.IPv4Unspecified()
+			if i == 1 {
+				src = netip.IPv6Unspecified()
+			}
+			web := routing.Rule{ID: "web" + suffix, Source: "manual", Priority: 1, Domain: "lab.example", Protocol: "tcp", Direction: "out", Src: netip.PrefixFrom(src, 0), Dst: netip.PrefixFrom(dst, dst.BitLen()), FirstPort: 18080, LastPort: 18080, Target: routing.Target{Action: routing.Route, Exit: exit}}
+			c.Rules = append(c.Rules, web)
+			for _, m := range ms {
+				c.Answers = append(c.Answers, routing.Answer{Scope: f.Scope, Member: m, Generation: f.Generation, Producer: "dns", Name: "lab.example", Address: dst, Observed: now, Expires: now + 60})
+			}
+			if f == home {
+				udp := web
+				udp.ID = "voice" + suffix
+				udp.Protocol = "udp"
+				udp.Domain = ""
+				udp.Target.Exit = "a"
+				c.Rules = append(c.Rules, udp)
+			}
 		}
 		return c
 	}
@@ -67,27 +74,35 @@ func labPolicy(t *testing.T, split bool) (*linux.Executor, netapi.Command, netap
 		sum := p.Digest()
 		digests = append(digests, sum[:]...)
 		for _, m := range c.Members {
-			for _, proto := range []string{"tcp", "udp"} {
-				src := netip.MustParseAddr("10.1.0.2")
-				if m.Ingress == "wg" {
-					src = netip.MustParseAddr("10.2.0.2")
+			for _, dst := range destinations {
+				for _, proto := range []string{"tcp", "udp"} {
+					src := netip.MustParseAddr("10.1.0.2")
+					if m.Ingress == "wg" {
+						src = netip.MustParseAddr("10.2.0.2")
+					}
+					if dst.Is6() {
+						src = netip.MustParseAddr("fd00:1::2")
+						if m.Ingress == "wg" {
+							src = netip.MustParseAddr("fd00:2::2")
+						}
+					}
+					f := routing.Flow{Member: m, Direction: "out", Protocol: proto, Src: src, Dst: dst, DstPort: 18080}
+					d, err := profiles.PreviewAt(c.Fence, f, map[string]bool{"a": true, "b": true}, now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					path := linux.Block
+					switch {
+					case d.Action == routing.Block:
+					case d.Action == routing.Route && d.Exit == "a":
+						path = linux.ExitA
+					case d.Action == routing.Route && d.Exit == "b":
+						path = linux.ExitB
+					default:
+						t.Fatal("unsupported decision", d)
+					}
+					entries = append(entries, linux.Entry{Ingress: "vg" + m.Ingress, Source: src, Destination: dst, Protocol: proto, Port: f.DstPort, Path: path})
 				}
-				f := routing.Flow{Member: m, Direction: "out", Protocol: proto, Src: src, Dst: dst, DstPort: 18080}
-				d, err := profiles.PreviewAt(c.Fence, f, map[string]bool{"a": true, "b": true}, now)
-				if err != nil {
-					t.Fatal(err)
-				}
-				path := linux.Block
-				switch {
-				case d.Action == routing.Block:
-				case d.Action == routing.Route && d.Exit == "a":
-					path = linux.ExitA
-				case d.Action == routing.Route && d.Exit == "b":
-					path = linux.ExitB
-				default:
-					t.Fatal("unsupported decision", d)
-				}
-				entries = append(entries, linux.Entry{Ingress: "vg" + m.Ingress, Source: src, Destination: dst, Protocol: proto, Port: f.DstPort, Path: path})
 			}
 		}
 	}
@@ -96,10 +111,18 @@ func labPolicy(t *testing.T, split bool) (*linux.Executor, netapi.Command, netap
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := netapi.Authority{Enabled: true, Peer: netapi.Owner, Supported: netapi.Linux | netapi.IPv4, OperationID: "packet-" + strconv.FormatUint(home.Generation, 10), CorrelationID: "session", Epoch: home.Epoch, Generation: home.Generation}
-	e, err := linux.OpenLab(p, a)
-	if err != nil {
+	a := netapi.Authority{Enabled: true, Peer: netapi.Owner, Supported: netapi.Linux | netapi.IPv4 | netapi.IPv6 | netapi.Conntrack | netapi.NAT, OperationID: "packet-" + strconv.FormatUint(home.Generation, 10), CorrelationID: "session", Epoch: home.Epoch, Generation: home.Generation}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
+	}
+	open := func() *linux.Executor {
+		e, err := linux.OpenLab(p, a, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { e.Close() })
+		return e
 	}
 	command := func(phase netapi.Phase) netapi.Command {
 		q, err := p.Plan(phase).Command(a.OperationID, a.CorrelationID, time.Unix(w.Until, 0))
@@ -108,20 +131,30 @@ func labPolicy(t *testing.T, split bool) (*linux.Executor, netapi.Command, netap
 		}
 		return q
 	}
-	return e, command(netapi.Apply), command(netapi.Compensate)
+	return open, command(netapi.Apply), command(netapi.Compensate)
 }
 
 const sendPacket = `
 import socket, sys
-with socket.socket(type=socket.SOCK_STREAM if sys.argv[1]=="tcp" else socket.SOCK_DGRAM) as sock:
+family,addr=(socket.AF_INET,"198.51.100.10") if sys.argv[3]=="4" else (socket.AF_INET6,"2001:db8:100::10")
+with socket.socket(family,type=socket.SOCK_STREAM if sys.argv[1]=="tcp" else socket.SOCK_DGRAM) as sock:
     sock.settimeout(float(sys.argv[2]))
     try:
-        sock.connect(("198.51.100.10",18080))
+        sock.connect((addr,18080))
         sock.sendall(b"probe")
         print(sock.recv(32).decode())
     except TimeoutError:
         print("blocked")
 `
+
+func TestLabProjection(t *testing.T) {
+	for _, split := range []bool{false, true} {
+		_, apply, undo := labPolicy(t, split)
+		if apply.Validate() != nil || undo.Validate() != nil || apply.PlanDigest == undo.PlanDigest {
+			t.Fatal("unstaged lab policy")
+		}
+	}
+}
 
 func TestIsolatedPolicyPackets(t *testing.T) {
 	lan, wg := os.Getenv("VG_LAB_LAN"), os.Getenv("VG_LAB_WG")
@@ -134,21 +167,51 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 		}
 	}
 	ctx := t.Context()
-	probe := func(pid, proto, want string) {
+	probe := func(pid, proto, label string, nat bool) {
 		t.Helper()
 		timeout := "4"
-		if want == "blocked" {
+		if label == "blocked" {
 			timeout = "0.8"
 		}
-		out, err := exec.CommandContext(ctx, "/usr/bin/nsenter", "-t", pid, "-n", "/usr/bin/python3", "-I", "-c", sendPacket, proto, timeout).CombinedOutput()
-		if err != nil || strings.TrimSpace(string(out)) != want {
-			t.Fatalf("pid=%s %s want %s, got %q %v", pid, proto, want, out, err)
+		for _, family := range []string{"4", "6"} {
+			want := label
+			if label != "blocked" {
+				subnet := "1"
+				if pid == wg {
+					subnet = "2"
+				}
+				peer := "fd00:" + subnet + "::2"
+				if family == "4" {
+					if nat {
+						subnet = map[string]string{"A": "3", "B": "4"}[label]
+					}
+					peer = "10." + subnet + ".0.2"
+					if nat {
+						peer = "10." + subnet + ".0.1"
+					}
+				}
+				want += "probe@" + peer
+			}
+			out, err := exec.CommandContext(ctx, "/usr/bin/nsenter", "-t", pid, "-n", "/usr/bin/python3", "-I", "-c", sendPacket, proto, timeout, family).CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != want {
+				t.Fatalf("pid=%s ipv%s %s want %s, got %q %v", pid, family, proto, want, out, err)
+			}
+		}
+	}
+	// Read only. Never flush connection state, even on compensation.
+	checkMark := func(family, source, reply string) {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, "/usr/sbin/conntrack", "-L", "-f", family, "-p", "tcp", "--mark", "102", "--orig-src", source, "--dport", "18080").CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "dst="+reply+" ") || !strings.Contains(string(out), "mark=102 ") {
+			t.Fatalf("conntrack %s %s: %v %.400s", family, source, err, out)
 		}
 	}
 	route := func(verb string) {
-		out, err := exec.CommandContext(ctx, "/usr/sbin/ip", "route", verb, "table", "102", "198.51.100.10/32", "via", "10.4.0.2").CombinedOutput()
-		if err != nil {
-			t.Fatal(err, string(out))
+		for _, f := range []struct{ family, via string }{{"-4", "10.4.0.2"}, {"-6", "fd00:4::2"}} {
+			out, err := exec.CommandContext(ctx, "/usr/sbin/ip", f.family, "route", verb, "table", "102", "default", "via", f.via, "dev", "vgoutb").CombinedOutput()
+			if err != nil {
+				t.Fatal(err, string(out))
+			}
 		}
 	}
 	run := func(e *linux.Executor, q netapi.Command) {
@@ -162,10 +225,11 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 		}
 	}
 	for _, split := range []bool{false, true} {
-		e, apply, undo := labPolicy(t, split)
+		open, apply, undo := labPolicy(t, split)
+		e := open()
 		for _, pid := range []string{lan, wg} {
-			probe(pid, "tcp", "Aprobe")
-			probe(pid, "udp", "Aprobe")
+			probe(pid, "tcp", "A", false)
+			probe(pid, "udp", "A", false)
 		}
 		stale := apply
 		stale.Epoch++
@@ -173,24 +237,33 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 			t.Fatal("stale epoch", err)
 		}
 		run(e, apply)
+		if err := e.Close(); err != nil {
+			t.Fatal(err)
+		}
+		e = open()
 		run(e, apply)
-		probe(lan, "tcp", "Bprobe")
-		probe(lan, "udp", "Aprobe")
+		probe(lan, "tcp", "B", true)
+		checkMark("ipv4", "10.1.0.2", "10.4.0.1")
+		checkMark("ipv6", "fd00:1::2", "fd00:1::2")
+		probe(lan, "udp", "A", true)
 		if split {
-			probe(wg, "tcp", "Aprobe")
-			probe(wg, "udp", "blocked")
+			probe(wg, "tcp", "A", true)
+			probe(wg, "udp", "blocked", true)
 		} else {
-			probe(wg, "tcp", "Bprobe")
-			probe(wg, "udp", "Aprobe")
+			probe(wg, "tcp", "B", true)
+			probe(wg, "udp", "A", true)
 		}
 		route("del")
-		probe(lan, "tcp", "blocked")
+		if _, err := e.Execute(ctx, undo); err == nil {
+			t.Fatal("compensated drift")
+		}
+		probe(lan, "tcp", "blocked", true)
 		route("add")
-		probe(lan, "tcp", "Bprobe")
+		probe(lan, "tcp", "B", true)
 		run(e, undo)
-		probe(lan, "tcp", "Aprobe")
-		probe(wg, "tcp", "Aprobe")
-		probe(wg, "udp", "Aprobe")
+		probe(lan, "tcp", "A", false)
+		probe(wg, "tcp", "A", false)
+		probe(wg, "udp", "A", false)
 		if _, err := e.Execute(ctx, apply); err != netapi.ErrConflict {
 			t.Fatal("replayed after undo", err)
 		}

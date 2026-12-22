@@ -28,7 +28,9 @@ var edges = map[string][]string{
 	"internal/core/authn":         {"contracts", "internal/core/pilot", "internal/core/store"},
 	"internal/core/disklimit":     {"internal/core/multirecovery", "internal/core/operation"},
 	"internal/core/remoteaudit":   {"internal/core/store", "internal/core/operation"},
-	"internal/core/integration":   {"internal/core/disklimit", "internal/core/remoteaudit", "internal/executor/linux", "internal/core/routing", "internal/netapi", "internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/runtimehost":   {"internal/core/config", "internal/core/kernel", "internal/core/pilot", "internal/core/simulator", "internal/core/state", "internal/core/store", "internal/core/workflow", "internal/core/profile", "internal/core/operation"},
+	"internal/core/update":        {"internal/core/store"},
+	"internal/core/integration":   {"internal/core/runtimehost", "internal/core/update", "internal/core/disklimit", "internal/core/remoteaudit", "internal/executor/linux", "internal/core/routing", "internal/netapi", "internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
 	"internal/core/lifecycle":     {"contracts"},
 	"internal/core/multirecovery": {"internal/core/recovery", "internal/core/operation"},
 	"internal/core/moduleloader":  {"contracts"},
@@ -51,7 +53,7 @@ var edges = map[string][]string{
 	"internal/netapi":             {"contracts"},
 	"internal/executor/broker":    {"internal/netapi", "contracts"},
 	"internal/executor/linux":     {"internal/netapi", "contracts"},
-	"cmd/vpnguard-core":           {"contracts", "internal/core/kernel", "internal/core/routing", "internal/core/store", "internal/core/management", "internal/netapi"},
+	"cmd/vpnguard-core":           {"internal/core/runtimehost", "contracts", "internal/core/kernel", "internal/core/routing", "internal/core/store", "internal/core/management", "internal/netapi"},
 	"cmd/vpnguard-net":            {"internal/netapi", "internal/executor/broker", "internal/executor/linux"},
 }
 
@@ -93,7 +95,7 @@ func allowed(dir, target string) bool {
 			}
 		}
 		pure := from == "internal/core/multirecovery" || from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
-		if from == "internal/core/simulator" || from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
+		if from == "internal/core/update" || from == "internal/core/runtimehost" || from == "internal/core/simulator" || from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
 				return false
@@ -277,6 +279,12 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/kernel", "vpnguard/adapters/legacy", false},
 		{"internal/core/unknown", "fmt", false},
 		{"cmd/vpnguard-core", "vpnguard/internal/core/store", true},
+		{"cmd/vpnguard-core", "vpnguard/internal/core/runtimehost", true},
+		{"internal/core/runtimehost", "vpnguard/internal/executor/linux", false},
+		{"internal/core/runtimehost", "os/exec", false},
+		{"internal/core/runtimehost", "net", false},
+		{"internal/core/update", "net/http", false},
+		{"internal/core/update", "os/exec", false},
 		{"cmd/vpnguard-core", "vpnguard", false},
 		{"cmd/vpnguard-core", "vpnguard/internal/provider/meduza", false},
 		{"cmd/vpnguard-core", "vpnguard/modules/zapret", false},

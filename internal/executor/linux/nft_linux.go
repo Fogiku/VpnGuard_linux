@@ -18,7 +18,7 @@ type nft struct{ namespace string }
 // OpenLab is restricted to the test topology inside an empty network
 // namespace created by the harness. Caller owns the namespace exclusively
 // until teardown. Never enter another namespace on any executor thread.
-func OpenLab(p Program, a netapi.Authority) (*Executor, error) {
+func OpenLab(p Program, a netapi.Authority, dir string) (*Executor, error) {
 	if p.script == "" {
 		return nil, netapi.ErrInvalid
 	}
@@ -30,7 +30,11 @@ func OpenLab(p Program, a netapi.Authority) (*Executor, error) {
 	if err = b.isolated(); err != nil {
 		return nil, err
 	}
-	return &Executor{backend: b, program: p, authority: a}, nil
+	e := &Executor{backend: b, program: p, authority: a}
+	if err = e.openJournal(dir, ns); err != nil {
+		return nil, err
+	}
+	return e, nil
 }
 
 func (n nft) isolated() error {
@@ -57,53 +61,151 @@ func (n nft) isolated() error {
 	return nil
 }
 
-func (n nft) run(ctx context.Context, input string, args ...string) (string, error) {
+func (n nft) run(ctx context.Context, tool, input string, args ...string) (string, error) {
 	if err := n.isolated(); err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/sbin/nft", args...)
+	cmd := exec.CommandContext(ctx, "/usr/sbin/"+tool, args...)
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("lab nft: %w: %.300s", err, out)
+		return "", fmt.Errorf("lab %s: %w: %.300s", tool, err, out)
 	}
 	return string(out), nil
 }
 
-func (n nft) observe(ctx context.Context, p Program) (bool, error) {
-	list, err := n.run(ctx, "", "list", "tables")
+type tableState uint8
+
+const (
+	absent tableState = iota
+	guarded
+	active
+)
+
+func (n nft) tableState(ctx context.Context, p Program) (tableState, error) {
+	list, err := n.run(ctx, "nft", "", "list", "tables")
 	if err != nil {
-		return false, err
+		return absent, err
 	}
 	if strings.TrimSpace(list) == "" {
-		return false, nil
+		return absent, nil
 	}
 	if strings.TrimSpace(list) != "table inet "+table {
-		return false, netapi.ErrConflict
+		return absent, netapi.ErrConflict
 	}
-	text, err := n.run(ctx, "", "-nn", "-y", "-s", "list", "table", "inet", table)
+	text, err := n.run(ctx, "nft", "", "-nn", "-y", "-s", "list", "table", "inet", table)
 	if err != nil {
-		return false, err
+		return absent, err
 	}
-	if !slices.Equal(strings.Fields(text), strings.Fields(p.expected)) {
-		return false, netapi.ErrConflict
+	_, guard := render(nil)
+	got := strings.Fields(text)
+	if slices.Equal(got, strings.Fields(guard)) {
+		return guarded, nil
 	}
-	return true, nil
+	want := strings.Fields(p.expected)
+	if slices.Equal(got, want) {
+		return active, nil
+	}
+	for i := 0; i < min(len(got), len(want)); i++ {
+		if got[i] != want[i] {
+			return absent, fmt.Errorf("%w: nft token %d got %q expected %q", netapi.ErrConflict, i, got[i], want[i])
+		}
+	}
+	return absent, netapi.ErrConflict
 }
 
+func (n nft) state(ctx context.Context, p Program, ops []routeOp) (tableState, int, error) {
+	s, err := n.tableState(ctx, p)
+	if err != nil {
+		return absent, 0, err
+	}
+	lists := map[string]string{}
+	for _, o := range ops {
+		key := o.Family + o.Kind
+		if _, ok := lists[key]; ok {
+			continue
+		}
+		args := []string{"-" + o.Family, "-o", o.Kind, "show"}
+		if o.Kind == "route" {
+			args = append(args, "table", "all")
+		}
+		lists[key], err = n.run(ctx, "ip", "", args...)
+		if err != nil {
+			return absent, 0, err
+		}
+	}
+	k, err := routePrefix(ops, lists)
+	if err != nil {
+		return absent, 0, err
+	}
+	if s == absent && k != 0 || s == active && k != len(ops) {
+		return absent, 0, netapi.ErrConflict
+	}
+	return s, k, nil
+}
+func (n nft) observe(ctx context.Context, p Program) (bool, error) {
+	s, _, err := n.state(ctx, p, operations(p.features))
+	if s == guarded {
+		return false, netapi.ErrConflict
+	}
+	return s == active, err
+}
+
+// A temporary forward guard surrounds the non-atomic iproute2 steps in
+// both directions. After interruption, resume only an exact prefix under
+// that guard. Caller holds the exclusive lab lease and durable intent.
 func (n nft) change(ctx context.Context, p Program, phase netapi.Phase) error {
-	var batch string
-	switch phase {
-	case netapi.Apply:
-		batch = p.script
-	case netapi.Compensate:
-		batch = "delete table inet " + table + "\n"
-	default:
+	ops := operations(p.features)
+	s, k, err := n.state(ctx, p, ops)
+	if err != nil {
+		return err
+	}
+	if phase != netapi.Apply && phase != netapi.Compensate {
 		return netapi.ErrInvalid
 	}
-	_, err := n.run(ctx, batch, "-f", "-")
+	forward := phase == netapi.Apply
+	if forward && s == active || !forward && s == absent {
+		return nil
+	}
+	const remove = "delete table inet " + table + "\n"
+	if s != guarded {
+		guard, _ := render(nil)
+		if s == active {
+			guard = remove + guard
+		}
+		if _, err = n.run(ctx, "nft", guard, "-f", "-"); err != nil {
+			return err
+		}
+	}
+	for forward && k < len(ops) || !forward && k > 0 {
+		verb := "add"
+		if !forward {
+			verb = "del"
+			k--
+		}
+		o := ops[k]
+		args := append([]string{"-" + o.Family, o.Kind, verb}, strings.Fields(o.Args)...)
+		if _, err = n.run(ctx, "ip", "", args...); err != nil {
+			return err
+		}
+		if forward {
+			k++
+		}
+	}
+	state, count, err := n.state(ctx, p, ops)
+	if err != nil {
+		return err
+	}
+	if state != guarded || count != k {
+		return netapi.ErrConflict
+	}
+	batch := remove
+	if forward {
+		batch += p.script
+	}
+	_, err = n.run(ctx, "nft", batch, "-f", "-")
 	return err
 }
