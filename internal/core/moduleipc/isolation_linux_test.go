@@ -137,8 +137,13 @@ func TestIsolationLauncherRejectsUnsealedFile(t *testing.T) {
 }
 
 func TestStrictNamespaces(t *testing.T) {
-	p := probe(t)
-	p.isolation = Isolation{RequireNamespaces: true}
+	checkStrictNamespaces(t, probe(t))
+}
+
+func checkStrictNamespaces(t *testing.T, p *Process) {
+	t.Helper()
+	baseline := p.isolation
+	p.isolation.RequireNamespaces = true
 	cmd, err := p.command()
 	must(t, err)
 	want := uintptr(unix.CLONE_NEWUSER | unix.CLONE_NEWNET | unix.CLONE_NEWPID | unix.CLONE_NEWIPC)
@@ -181,7 +186,7 @@ func TestStrictNamespaces(t *testing.T) {
 			// Some kernels allow the namespace clone but deny exec in it.
 			// Verify that the exact same image works in the control test.
 			// Never dispatch an RPC to the control process.
-			control, e := New(p.installed, time.Second)
+			control, e := NewWithIsolation(p.installed, time.Second, baseline)
 			must(t, e)
 			defer control.Close()
 			base, e := control.command()

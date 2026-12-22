@@ -19,32 +19,9 @@ func TestDelegatedProbe(t *testing.T) {
 	if unit == "" {
 		t.Skip("requires a dedicated delegated systemd service")
 	}
-	if os.Geteuid() == 0 || !strings.HasPrefix(unit, "vpnguard-ci-") || !strings.HasSuffix(unit, ".service") || filepath.Base(unit) != unit {
-		t.Fatal("invalid delegation")
-	}
-	membership, err := os.ReadFile("/proc/self/cgroup")
-	must(t, err)
-	want := "/system.slice/" + unit + "/harness"
-	if strings.TrimSpace(string(membership)) != "0::"+want {
-		t.Fatalf("expected dedicated test service %s, got %q", want, membership)
-	}
-	parent := filepath.Join("/sys/fs/cgroup/system.slice", unit)
-	must(t, os.WriteFile(filepath.Join(parent, "cgroup.subtree_control"), []byte("+cpu +memory +pids"), 0600))
-	group := filepath.Join(parent, "probe")
-	must(t, os.Mkdir(group, 0700))
-	t.Cleanup(func() { must(t, os.Remove(group)) })
-	write := func(name, value string) { must(t, os.WriteFile(filepath.Join(group, name), []byte(value), 0600)) }
-	read := func(name string) string {
-		data, err := os.ReadFile(filepath.Join(group, name))
-		must(t, err)
-		return strings.TrimSpace(string(data))
-	}
-	write("cpu.max", "10000 100000")
-	write("memory.max", "67108864")
-	write("pids.max", "32")
-	f, err := os.Open(group)
-	must(t, err)
-	t.Cleanup(func() { f.Close() })
+	f := delegateProbeGroup(t, unit)
+	read := func(name string) string { return readProbeControl(t, f, name) }
+	write := func(name, value string) { must(t, os.WriteFile(filepath.Join(f.Name(), name), []byte(value), 0600)) }
 	p, err := NewWithIsolation(probe(t).installed, 10*time.Second, Isolation{Cgroup: f, RequireCgroup: true})
 	must(t, err)
 	t.Cleanup(func() { p.Close() })
@@ -67,4 +44,37 @@ func TestDelegatedProbe(t *testing.T) {
 	if _, err = p.Start(ctx, r); err != rpc.Unavailable || p.child != nil || read("cgroup.procs") != "" {
 		t.Fatalf("weakened limits accepted: %v", err)
 	}
+}
+
+func delegateProbeGroup(t *testing.T, unit string) *os.File {
+	t.Helper()
+	if os.Geteuid() == 0 || !strings.HasPrefix(unit, "vpnguard-ci-") || !strings.HasSuffix(unit, ".service") || filepath.Base(unit) != unit {
+		t.Fatal("invalid delegation")
+	}
+	membership, err := os.ReadFile("/proc/self/cgroup")
+	must(t, err)
+	want := "/system.slice/" + unit + "/harness"
+	if strings.TrimSpace(string(membership)) != "0::"+want {
+		t.Fatalf("expected dedicated test service %s, got %q", want, membership)
+	}
+	parent := filepath.Join("/sys/fs/cgroup/system.slice", unit)
+	must(t, os.WriteFile(filepath.Join(parent, "cgroup.subtree_control"), []byte("+cpu +memory +pids"), 0600))
+	group := filepath.Join(parent, "probe")
+	must(t, os.Mkdir(group, 0700))
+	t.Cleanup(func() { must(t, os.Remove(group)) })
+	write := func(name, value string) { must(t, os.WriteFile(filepath.Join(group, name), []byte(value), 0600)) }
+	write("cpu.max", "10000 100000")
+	write("memory.max", "67108864")
+	write("pids.max", "32")
+	f, err := os.Open(group)
+	must(t, err)
+	t.Cleanup(func() { f.Close() })
+	return f
+}
+
+func readProbeControl(t *testing.T, dir *os.File, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir.Name(), name))
+	must(t, err)
+	return strings.TrimSpace(string(data))
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"syscall"
 
@@ -31,6 +32,7 @@ func main() {
 		os.Exit(44)
 	}
 	if err = v1.NewSession("probe").ServePipe(os.Stdin, os.Stdout, "1.0.9"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
