@@ -76,6 +76,8 @@ Linux и хранилище метаданных могут прерваться
 | `internal/core/moduleloader` | `contracts` и Linux API из `golang.org/x/sys/unix`. Только адаптер запечатанного дескриптора и тест реестра могут импортировать os/exec |
 | `internal/core/moduleipc` | `contracts`, `internal/core/moduleloader`. Создание процесса с каналами без сетевых импортов, ограничения Linux через `golang.org/x/sys/unix` |
 | `internal/core/modulehost` | `internal/core/store`, `contracts`, `internal/core/lifecycle`, `internal/core/moduleloader`, `internal/core/moduleipc` |
+| `internal/core/disklimit` | `internal/core/multirecovery`, `internal/core/operation` и Linux API из `golang.org/x/sys/unix` |
+| `internal/core/remoteaudit` | `internal/core/store`, `internal/core/operation`. Соединения с взаимной проверкой сертификатов |
 | `internal/core/multirecovery` | `internal/core/operation`, `internal/core/recovery` |
 | `internal/core/reconcile` | `internal/core/state` |
 | `internal/core/recovery` | `internal/core/operation`, `internal/core/kernel`. Доступ к журналу через интерфейс чтения и подтверждения |
@@ -84,7 +86,7 @@ Linux и хранилище метаданных могут прерваться
 | `internal/core/authn` | `contracts`, `internal/core/pilot`, `internal/core/store` и `golang.org/x/sys/unix`. Только принятые локальные соединения |
 | `internal/core/pilot` | `contracts`, `internal/core/multirecovery`, `internal/core/kernel`, `internal/core/workflow`, `internal/core/config`, `internal/core/state`, `internal/core/profile`, `internal/core/reconcile`, `internal/core/operation`, `internal/core/recovery`, `internal/core/store`. Исполнитель передаётся через интерфейс |
 | `internal/core/simulator` | `internal/core/pilot`, `internal/core/config`, `internal/core/recovery`, `internal/core/operation`. Сохраняет отдельную квитанцию без доступа к БД Core и сети |
-| `internal/core/integration` | Только тестовые файлы. Разрешены `internal/core/routing`, `internal/netapi`, `contracts`, `internal/core/authn`, `internal/core/modulehost`, `internal/core/moduleloader`, `internal/core/lifecycle`, `internal/core/multirecovery`, `internal/core/pilot`, `internal/core/simulator`, `internal/core/workflow`, `internal/core/kernel`, `internal/core/recovery`, `internal/core/operation`, `internal/core/store`, `internal/core/profile`, `internal/core/config`, `internal/core/state`, `internal/core/reconcile` |
+| `internal/core/integration` | Только тестовые файлы. Разрешены `internal/core/disklimit`, `internal/core/remoteaudit`, `internal/executor/linux`, `internal/core/routing`, `internal/netapi`, `contracts`, `internal/core/authn`, `internal/core/modulehost`, `internal/core/moduleloader`, `internal/core/lifecycle`, `internal/core/multirecovery`, `internal/core/pilot`, `internal/core/simulator`, `internal/core/workflow`, `internal/core/kernel`, `internal/core/recovery`, `internal/core/operation`, `internal/core/store`, `internal/core/profile`, `internal/core/config`, `internal/core/state`, `internal/core/reconcile` |
 | `internal/core/operation` | Только стандартная библиотека |
 | `internal/core/store` | `contracts`, `internal/core/kernel`, `internal/core/operation`. Только корневому пакету хранилища доступен драйвер `github.com/ncruces/go-sqlite3/driver` |
 | `internal/core/management` | `contracts`, `internal/core/kernel` |
