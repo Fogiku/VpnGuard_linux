@@ -26,7 +26,9 @@ var edges = map[string][]string{
 	"internal/core/pilot":         {"internal/core/multirecovery", "contracts", "internal/core/workflow", "internal/core/kernel", "internal/core/config", "internal/core/state", "internal/core/profile", "internal/core/reconcile", "internal/core/operation", "internal/core/recovery", "internal/core/store"},
 	"internal/core/simulator":     {"internal/core/pilot", "internal/core/config", "internal/core/recovery", "internal/core/operation"},
 	"internal/core/authn":         {"contracts", "internal/core/pilot", "internal/core/store"},
-	"internal/core/integration":   {"internal/core/routing", "internal/netapi", "internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/disklimit":     {"internal/core/multirecovery", "internal/core/operation"},
+	"internal/core/remoteaudit":   {"internal/core/store", "internal/core/operation"},
+	"internal/core/integration":   {"internal/core/disklimit", "internal/core/remoteaudit", "internal/executor/linux", "internal/core/routing", "internal/netapi", "internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
 	"internal/core/lifecycle":     {"contracts"},
 	"internal/core/multirecovery": {"internal/core/recovery", "internal/core/operation"},
 	"internal/core/moduleloader":  {"contracts"},
@@ -79,7 +81,7 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		if (dir == "internal/core/moduleloader" || dir == "internal/core/moduleipc" || dir == "internal/core/authn") && target == "golang.org/x/sys/unix" {
+		if (dir == "internal/core/moduleloader" || dir == "internal/core/moduleipc" || dir == "internal/core/authn" || dir == "internal/core/disklimit") && target == "golang.org/x/sys/unix" {
 			return true
 		}
 		if from == "internal/core/authn" && (target == "os/exec" || target == "plugin" || strings.HasPrefix(target, "net/")) {
@@ -267,6 +269,10 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/state", "net/http", false},
 		{"internal/core/state", "os", false},
 		{"internal/core/kernel", "vpnguard/internal/core/state", false},
+		{"internal/core/multirecovery", "vpnguard/internal/core/disklimit", false},
+		{"internal/core/store", "vpnguard/internal/core/remoteaudit", false},
+		{"internal/executor/linux", "vpnguard/internal/core/routing", false},
+		{"internal/core/disklimit", "golang.org/x/sys/unix", true},
 		{"internal/core/kernel", "vpnguard", false},
 		{"internal/core/kernel", "vpnguard/adapters/legacy", false},
 		{"internal/core/unknown", "fmt", false},
