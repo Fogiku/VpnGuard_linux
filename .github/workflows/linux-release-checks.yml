@@ -162,7 +162,14 @@ jobs:
       - name: Restore SQLite on an independent Ubuntu runner
         env:
           FIXTURE_PIN: ${{ needs.core-runtime.outputs.fixture_pin }}
-        run: bash tools/corecheck/transfer_snapshot.sh restore
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/transfer-restore.log"
+          bash tools/corecheck/transfer_snapshot.sh restore 2>&1 | tee "$log" || {
+            failures=$(tail -c 1200 "$log" | tr '\r\n' '  ')
+            echo "::error::${failures//%/%25}"
+            exit 1
+          }
   core-contracts:
     runs-on: ubuntu-24.04
     steps:

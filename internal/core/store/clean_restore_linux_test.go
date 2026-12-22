@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -205,6 +206,39 @@ func restoreCleanBackup(t *testing.T, b BackupSchedule) {
 		t.Fatal(got.ID, created, err)
 	}
 	count(t, s, "SELECT count(*) FROM reservations", 0)
-	receiveEvent(t, s, subscriber("reader"), subscriberPosition(Event{first.ID, "home", 1}), batch.Events[0], true)
+	// Cross-machine transfer can outlast the replay window. Freeze just
+	// the delivery clock so the assertion and reader use the same instant.
+	q := subscriber("reader")
+	at := s.now()
+	s.now = func() time.Time { return at }
+	after := subscriberPosition(Event{first.ID, "home", 1})
+	if second.Updated.After(at) || second.Updated.Before(at.Add(-q.Limits.MaxAge)) {
+		receiveRecoveredSnapshot(t, s, q, after, second)
+	} else {
+		receiveEvent(t, s, q, after, batch.Events[0], true)
+	}
+	count(t, s, "SELECT watermark FROM streams WHERE stream='subscriber.policy:home:reader'", 2)
+	// Also exercise a delayed receiver on fast runners, with no sleeps
+	// or changes to the original subscription limit.
+	at = second.Updated.Add(2 * q.Limits.MaxAge)
+	receiveRecoveredSnapshot(t, s, subscriber("late"), events.Position{ProfileID: "home"}, second)
+	count(t, s, "SELECT watermark FROM streams WHERE stream='subscriber.policy:home:late'", 2)
 	t.Logf("SQLITE_RTO audited_open_us=%d ready_us=%d restored_commits=2 lost_commits=1 resolved_pending=1", opened.Microseconds(), time.Since(start).Microseconds())
+}
+
+func receiveRecoveredSnapshot(t *testing.T, s *Store, q Subscription, after events.Position, second op.Record) {
+	t.Helper()
+	want := events.Position{ProfileID: "home", Sequence: 2, EventID: second.ID}
+	ok, err := s.DeliverNext(t.Context(), q, after, func(_ context.Context, d Delivery) (events.Position, error) {
+		if d.Event != nil || d.Reason != AgeLimit || d.Snapshot == nil || d.Position() != want ||
+			d.Snapshot.Generation != second.Plan.Generation || !d.Snapshot.CommittedAt.Equal(second.Updated) ||
+			string(d.Snapshot.Target) != "target2" || string(d.Snapshot.Candidate) != "settings2" {
+			t.Fatal("unexpected restored snapshot", q.Consumer, d.Reason, d.Position())
+		}
+		return want, nil
+	})
+	if err != nil || !ok {
+		t.Fatal("snapshot acknowledgement", err)
+	}
+	t.Logf("restored %s from snapshot at sequence %d after replay window", q.Consumer, want.Sequence)
 }
