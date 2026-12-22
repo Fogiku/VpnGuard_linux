@@ -140,16 +140,32 @@ func (c scheduleCatalog) save(ctx context.Context, d *os.File) error {
 // Initialize takes the first verified snapshot. Never initialize implicitly
 // after a missing, malformed or unreadable catalog.
 func (b BackupSchedule) Initialize(ctx context.Context, s *Store, now time.Time) (BackupRun, error) {
-	return b.tick(ctx, s, now, true)
+	return b.tick(ctx, s, now, firstSnapshot)
 }
 
 // RunDue makes at most one snapshot after a missed interval. A failed
 // publication can leave an unmanaged file. Never infer trust from its name.
 func (b BackupSchedule) RunDue(ctx context.Context, s *Store, now time.Time) (BackupRun, error) {
-	return b.tick(ctx, s, now, false)
+	return b.tick(ctx, s, now, scheduledSnapshot)
 }
 
-func (b BackupSchedule) tick(ctx context.Context, s *Store, now time.Time, initialize bool) (BackupRun, error) {
+// Snapshot takes a fresh recovery point even between scheduled runs.
+// Quiesce all writers first for an offline update. This moves the next
+// scheduled deadline and consumes a catalog slot under the same retention
+// policy. Never discard protected snapshots to accommodate a burst.
+func (b BackupSchedule) Snapshot(ctx context.Context, s *Store, now time.Time) (BackupRun, error) {
+	return b.tick(ctx, s, now, forcedSnapshot)
+}
+
+type snapshotMode int
+
+const (
+	firstSnapshot snapshotMode = iota
+	scheduledSnapshot
+	forcedSnapshot
+)
+
+func (b BackupSchedule) tick(ctx context.Context, s *Store, now time.Time, mode snapshotMode) (BackupRun, error) {
 	var run BackupRun
 	p := b.Retention
 	// Reserve a slot for a new snapshot before any old one can be pruned.
@@ -163,7 +179,7 @@ func (b BackupSchedule) tick(ctx context.Context, s *Store, now time.Time, initi
 	}
 	defer d.Close()
 	c, err := b.read(d)
-	if initialize {
+	if mode == firstSnapshot {
 		if err == nil {
 			return run, os.ErrExist
 		}
@@ -177,10 +193,10 @@ func (b BackupSchedule) tick(ctx context.Context, s *Store, now time.Time, initi
 		}
 		run.Latest = c.Points[len(c.Points)-1]
 		run.Next = run.Latest.SavedAt.Add(b.Interval)
-		if now.Before(run.Latest.SavedAt) {
+		if now.Before(run.Latest.SavedAt) || mode == forcedSnapshot && now.Equal(run.Latest.SavedAt) {
 			return run, ErrIntegrity
 		}
-		if now.Before(run.Next) {
+		if mode == scheduledSnapshot && now.Before(run.Next) {
 			return run, nil
 		}
 		if len(c.Points) >= MaxBatch {
