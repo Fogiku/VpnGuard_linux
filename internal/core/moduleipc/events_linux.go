@@ -31,7 +31,15 @@ func (p *Process) Deliver(parent context.Context, d rpc.Delivery) (rpc.Ack, erro
 	}
 	deadline, _ := ctx.Deadline()
 	call.DeadlineUnixNano = deadline.UnixNano()
+	if !p.stillIsolated() {
+		p.discard()
+		return rpc.Ack{}, rpc.Unavailable
+	}
 	reply, err := p.child.exchange(ctx, call, p.version)
+	if err == nil && !p.stillIsolated() {
+		p.discard()
+		return rpc.Ack{}, rpc.Unavailable
+	}
 	if err != nil {
 		p.discard()
 		return rpc.Ack{}, err

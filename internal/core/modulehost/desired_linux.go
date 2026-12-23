@@ -54,13 +54,20 @@ func (s State) valid() bool {
 		return false
 	}
 	if !s.Desired.Enabled || s.Policy == (lifecycle.Policy{}) {
-		return s == (State{Desired: s.Desired, FilesystemUID: s.FilesystemUID, FilesystemGID: s.FilesystemGID, PermanentName: s.PermanentName})
+		return s == s.resetAttempts()
 	}
 	p := s.Policy
 	max := uint16(p.MaxRestarts) + 1
 	return p.CallTimeout > 0 && p.InitialBackoff > 0 && p.MaxBackoff >= p.InitialBackoff &&
 		s.Failures <= max && s.Exhausted == (s.Failures == max) && !(s.Running && s.Exhausted) &&
 		(s.RetryAfter.IsZero() || !s.Running && s.Failures > 0 && !s.Exhausted)
+}
+
+// Disabling or replacing the package resets crash accounting only. Never
+// let an ordinary generation change remove any of the host's isolation pins.
+func (s State) resetAttempts() State {
+	return State{Desired: s.Desired, RequireCgroup: s.RequireCgroup, RequireNamespaces: s.RequireNamespaces,
+		FilesystemUID: s.FilesystemUID, FilesystemGID: s.FilesystemGID, PermanentName: s.PermanentName}
 }
 
 // The intent lock is independent of the loader lock, so it remains held
@@ -221,8 +228,7 @@ func CommitDesired(dir string, previous uint64, want Desired) error {
 		return rpc.Conflict
 	}
 	if !want.Enabled {
-		// An update or rollback resets retries, never the pinned account.
-		s = State{FilesystemUID: s.FilesystemUID, FilesystemGID: s.FilesystemGID, PermanentName: s.PermanentName}
+		s = s.resetAttempts()
 	}
 	s.Desired = want
 	return l.write(s)
