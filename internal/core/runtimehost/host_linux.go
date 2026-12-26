@@ -55,7 +55,7 @@ type FleetEvent struct {
 
 // The inventory, SQLite lock, recovery barrier and workers are shared by
 // both offline commands and the long-running supervisor.
-func withProfiles(ctx context.Context, root string, fleet bool, use func(context.Context, []string, []*pilot.Owner) error) error {
+func withProfiles(ctx context.Context, root string, fleet bool, policy pilot.Maintenance, use func(context.Context, []string, []*pilot.Owner) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -79,7 +79,7 @@ func withProfiles(ctx context.Context, root string, fleet bool, use func(context
 			return err
 		}
 	}
-	return pilot.WithFleet(ctx, func(work context.Context) error { return use(work, names, owners) }, owners...)
+	return pilot.WithMaintenance(ctx, policy, func(work context.Context) error { return use(work, names, owners) }, owners...)
 }
 
 // Run retains the original directory layout and v1 event schema.
@@ -95,7 +95,7 @@ func Run(ctx context.Context, root string, service Service, notify func(Event) e
 			return notify(Event{Schema: "vpnguard.core-pilot.v1", State: event.State, Revision: p.Revision, Generation: p.Generation})
 		}
 	}
-	return run(ctx, root, false, deps, emit)
+	return run(ctx, root, false, deps, pilot.Maintenance{}, emit)
 }
 
 // RunFleet starts required services in the caller's dependency order. A
@@ -104,7 +104,13 @@ func Run(ctx context.Context, root string, service Service, notify func(Event) e
 // Stop and Close run in reverse order while the directory remains locked.
 // At most MaxServices handles are accepted. Callers retain oversized lists.
 func RunFleet(ctx context.Context, root string, services []Service, notify func(FleetEvent) error) error {
-	return run(ctx, root, true, services, notify)
+	return run(ctx, root, true, services, pilot.Maintenance{}, notify)
+}
+
+// RunMaintainedFleet keeps the existing fleet protocol and adds an
+// independent, trusted reporting hook and optional backup schedule.
+func RunMaintainedFleet(ctx context.Context, root string, services []Service, policy pilot.Maintenance, notify func(FleetEvent) error) error {
+	return run(ctx, root, true, services, policy, notify)
 }
 
 const MaxServices = 64
@@ -136,7 +142,7 @@ func serviceList(input []Service) ([]Service, error) {
 	return services, err
 }
 
-func run(ctx context.Context, root string, fleet bool, input []Service, notify func(FleetEvent) error) (err error) {
+func run(ctx context.Context, root string, fleet bool, input []Service, policy pilot.Maintenance, notify func(FleetEvent) error) (err error) {
 	services, err := serviceList(input)
 	started := 0
 	shutdown := func() error {
@@ -163,7 +169,7 @@ func run(ctx context.Context, root string, fleet bool, input []Service, notify f
 	}
 	var event FleetEvent
 	consumed := false
-	err = withProfiles(ctx, root, fleet, func(ctx context.Context, names []string, owners []*pilot.Owner) (err error) {
+	err = withProfiles(ctx, root, fleet, policy, func(ctx context.Context, names []string, owners []*pilot.Owner) (err error) {
 		consumed = true
 		defer func() { err = errors.Join(err, shutdown()) }()
 		// Preflight all bindings before the first Start. A valid installation
@@ -258,7 +264,7 @@ func SetProfile(ctx context.Context, root, scope string, base uint64, parallel u
 }
 
 func set(ctx context.Context, root string, fleet bool, scope string, base uint64, parallel uint16, timeoutMS uint32, token string) error {
-	return withProfiles(ctx, root, fleet, func(ctx context.Context, names []string, owners []*pilot.Owner) error {
+	return withProfiles(ctx, root, fleet, pilot.Maintenance{}, func(ctx context.Context, names []string, owners []*pilot.Owner) error {
 		i, ok := slices.BinarySearch(names, scope)
 		if !ok {
 			return operation.ErrInvalid

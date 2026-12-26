@@ -137,3 +137,53 @@ func checkCopySpace(available func(string) (int64, error), path string, size int
 	}
 	return nil
 }
+
+// WALReport describes one bounded pass. Before and After are samples, not
+// reservations. A held reader can prevent checkpointing or truncation.
+// Admission still checks the current budget inside every write transaction.
+type WALReport struct {
+	Before, After       StorageStatus
+	Passive             CheckpointResult
+	Deferred, Truncated bool
+}
+
+// MaintainWAL periodically makes progress even if all new writes are blocked
+// by the physical WAL size. Do not wait for a pinned reader to drain when
+// the passive checkpoint is incomplete. A later pass retries from SQLite's
+// current state. Never unlink sidecars or delete history to recover space.
+func (s *Store) MaintainWAL(ctx context.Context) (WALReport, error) {
+	var r WALReport
+	var err error
+	r.Before, err = s.Storage(ctx)
+	if err != nil {
+		return r, err
+	}
+	u := r.Before
+	r.After = u
+	if u.WALBytes == 0 {
+		return r, nil
+	}
+	// SQLite can grow the main file during a checkpoint. Preserve a
+	// recovery margin even when a long-lived reader left a very large WAL.
+	if u.AvailableBytes >= 0 && u.AvailableBytes-u.WALBytes <= u.RecoveryPages*u.PageBytes {
+		r.Deferred = true
+		return r, nil
+	}
+	r.Passive, err = s.Checkpoint(ctx, false)
+	if err != nil {
+		return r, err
+	}
+	r.Deferred = r.Passive.Busy || r.Passive.Frames > r.Passive.Checkpointed
+	// Below the stop threshold SQLite reuses frames. Avoid a blocking
+	// TRUNCATE (and growing a new journal) on the normal write path.
+	if !r.Deferred && u.WALBytes >= u.WALThreshold {
+		result, err := s.Checkpoint(ctx, true)
+		if err != nil {
+			return r, err
+		}
+		r.Deferred = result.Busy
+		r.Truncated = !result.Busy && result.Frames == 0
+	}
+	r.After, err = s.Storage(ctx)
+	return r, err
+}

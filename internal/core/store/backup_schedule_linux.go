@@ -167,12 +167,10 @@ const (
 
 func (b BackupSchedule) tick(ctx context.Context, s *Store, now time.Time, mode snapshotMode) (BackupRun, error) {
 	var run BackupRun
-	p := b.Retention
-	// Reserve a slot for a new snapshot before any old one can be pruned.
-	if s == nil || now.IsZero() || b.Interval <= 0 || p.Keep < 1 || p.Keep >= MaxBatch || p.MinAge <= 0 ||
-		(p.MinAge-1)/b.Interval >= MaxBatch-1 || p.Limit < 1 || p.Limit > MaxBatch {
+	if !b.valid(s, now) {
 		return run, ErrIntegrity
 	}
+	p := b.Retention
 	d, err := b.lock(ctx, s.path)
 	if err != nil {
 		return run, err
@@ -360,4 +358,70 @@ func (b BackupSchedule) RestoreLatest(ctx context.Context, dst string) (*Store, 
 		return nil, zero, err
 	}
 	return s, point, nil
+}
+
+func (b BackupSchedule) valid(s *Store, now time.Time) bool {
+	p := b.Retention
+	// Reserve a slot for a new snapshot before any old one can be pruned.
+	return s != nil && !now.IsZero() && b.Interval > 0 && p.Keep >= 1 && p.Keep < MaxBatch && p.MinAge > 0 &&
+		(p.MinAge-1)/b.Interval < MaxBatch-1 && p.Limit >= 1 && p.Limit <= MaxBatch
+}
+
+// VerifyLive is a startup fence for a host with required backups. The
+// active store is exclusively owned and workers have not started yet.
+// Even between deadlines, reject an older journal or a regressed subscriber
+// cursor before recovery can change a resource. Do not select any slot.
+func (b BackupSchedule) VerifyLive(ctx context.Context, s *Store, now time.Time) error {
+	if !b.valid(s, now) {
+		return ErrIntegrity
+	}
+	d, err := b.lock(ctx, s.path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	c, err := b.read(d)
+	if err != nil {
+		return err
+	}
+	latest := c.Points[len(c.Points)-1]
+	if now.Before(latest.SavedAt) {
+		return ErrIntegrity
+	}
+	archive, err := lockArchive(b.Archive)
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	prefix := archivePrefix{head: c.Head, cursors: make(map[string]int64)}
+	report, err := rehearse(ctx, b.Archive, latest, c.Head, &prefix)
+	if err != nil {
+		return err
+	}
+	var schema int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil {
+		return err
+	}
+	if report.Head != c.Head || schema != report.Schema {
+		return ErrDiverged
+	}
+	if _, err := s.NextAuditCheckpoint(ctx, c.Head); err != nil {
+		return err
+	}
+	if err := prefix.checkStreams(ctx, s); err != nil {
+		return err
+	}
+	// Pin the receiver while validating the active database. Another host
+	// cannot move the required prefix between loading it and checking it.
+	receiver, err := b.Receiver.lock(ctx, s.path)
+	if err != nil {
+		return err
+	}
+	defer receiver.Close()
+	anchor, err := b.Receiver.read(receiver)
+	if err != nil {
+		return err
+	}
+	_, err = s.NextAuditCheckpoint(ctx, anchor)
+	return err
 }
