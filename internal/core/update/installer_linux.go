@@ -159,6 +159,20 @@ func (i Installer) Apply(ctx context.Context, b Bundle, timeout time.Duration, p
 // Recover never runs a candidate. Repeated recovery returns the same
 // selection. A failed integrity check leaves the installer closed.
 func (i Installer) Recover(ctx context.Context) (Slot, error) {
+	return i.recover(ctx, nil)
+}
+
+// RecoverChecked keeps the exclusive lock while the host proves the selected
+// image can boot. Never run the interrupted candidate, even if a probe took
+// place just before the crash. Failure leaves the recovery marker intact.
+func (i Installer) RecoverChecked(ctx context.Context, check func(context.Context, Slot, []byte) error) (Slot, error) {
+	if check == nil {
+		return Slot{}, store.ErrIntegrity
+	}
+	return i.recover(ctx, check)
+}
+
+func (i Installer) recover(ctx context.Context, check func(context.Context, Slot, []byte) error) (Slot, error) {
 	d, err := i.lock(ctx)
 	if err != nil {
 		return Slot{}, err
@@ -168,8 +182,25 @@ func (i Installer) Recover(ctx context.Context) (Slot, error) {
 	if err != nil {
 		return Slot{}, err
 	}
-	if r.Trial != nil {
+	if r.Trial != nil && check == nil {
 		return i.selectSlot(ctx, d, r)
+	}
+	if check != nil {
+		b, err := i.readImage(r.Active)
+		if err != nil {
+			return Slot{}, err
+		}
+		if r.Trial != nil {
+			if err = i.checkSlot(ctx, r); err != nil {
+				return Slot{}, err
+			}
+		}
+		if err = check(ctx, i.slot(r.Active, r.Highest), b.Core); err != nil {
+			return Slot{}, err
+		}
+		if r.Trial != nil {
+			return i.selectSlot(ctx, d, r)
+		}
 	}
 	if _, err = i.readImage(r.Active); err != nil {
 		return Slot{}, err

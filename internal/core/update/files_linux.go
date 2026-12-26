@@ -162,7 +162,11 @@ func (i Installer) readImage(img image) (Bundle, error) {
 		return Bundle{}, err
 	}
 	defer d.Close()
-	b := Bundle{Manifest: img.Manifest, Signature: img.Signature}
+	return i.Trust.loadPayload(dir, Bundle{Manifest: img.Manifest, Signature: img.Signature})
+}
+
+func (t Trust) loadPayload(dir string, b Bundle) (Bundle, error) {
+	var err error
 	if b.Core, err = read(filepath.Join(dir, "core"), maxCore); err != nil {
 		return Bundle{}, err
 	}
@@ -172,7 +176,7 @@ func (i Installer) readImage(img image) (Bundle, error) {
 	if b.Provenance, err = read(filepath.Join(dir, "provenance"), maxDocument); err != nil {
 		return Bundle{}, err
 	}
-	return b, i.Trust.Verify(b)
+	return b, t.Verify(b)
 }
 
 // No writes are allowed until commit, including changes to subscriber cursors
