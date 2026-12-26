@@ -37,7 +37,14 @@ func Apply(ctx context.Context, i update.Installer, release update.Bundle, timeo
 		if err != nil {
 			return err
 		}
-		return boot(trial, i.Directory, payload, slot.Manifest)
+		image, err := boot(trial, i.Directory, payload, slot.Manifest)
+		if err != nil {
+			return err
+		}
+		defer image.Close()
+		return i.RehearseTrial(trial, slot, func(path, expected string) error {
+			return verifyCopy(trial, image, path, expected)
+		})
 	})
 }
 
@@ -53,20 +60,62 @@ func Recover(ctx context.Context, i update.Installer, timeout time.Duration) (up
 	return i.RecoverChecked(ctx, func(ctx context.Context, slot update.Slot, payload []byte) error {
 		trial, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		return boot(trial, i.Directory, payload, slot.Manifest)
+		// A previous released pilot can predate the optional copy command.
+		// Its sealed fallback data is verified by the installer itself.
+		image, err := boot(trial, i.Directory, payload, slot.Manifest)
+		if err != nil {
+			return err
+		}
+		return image.Close()
 	})
 }
 
-func boot(ctx context.Context, dir string, payload []byte, manifest update.Manifest) error {
+func boot(ctx context.Context, dir string, payload []byte, manifest update.Manifest) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	image, err := pin(payload, manifest)
 	if err != nil {
+		return nil, err
+	}
+	if err = exercise(ctx, image, dir); err != nil {
+		return nil, errors.Join(err, image.Close())
+	}
+	return image, nil
+}
+
+func command(ctx context.Context, image *os.File, work string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "/proc/self/fd/3", args...)
+	cmd.Dir = work
+	cmd.Env = []string{}
+	cmd.ExtraFiles = []*os.File{image}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: true}
+	return cmd
+}
+
+var ErrData = errors.New("Core pilot did not verify the staged database")
+
+func verifyCopy(ctx context.Context, image *os.File, path, expected string) error {
+	cmd := command(ctx, image, filepath.Dir(path), "--pilot-check-copy", path)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
 		return err
 	}
-	defer image.Close()
-	return exercise(ctx, image, dir)
+	if err := cmd.Start(); err != nil {
+		return errors.Join(ErrData, err)
+	}
+	detach := context.AfterFunc(ctx, func() { out.Close() })
+	defer detach()
+	// One extra byte proves that the result is not the expected record.
+	got, readErr := io.ReadAll(io.LimitReader(out, int64(len(expected)+1)))
+	if readErr != nil || string(got) != expected {
+		_ = cmd.Process.Kill()
+	}
+	exit := cmd.Wait()
+	if readErr != nil || string(got) != expected || exit != nil || ctx.Err() != nil {
+		return errors.Join(ErrData, readErr, exit, ctx.Err())
+	}
+	return nil
 }
 
 // Require a self-contained executable. A path-based exec of the staged
@@ -129,20 +178,12 @@ func exercise(ctx context.Context, image *os.File, directory string) (err error)
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(work)) }()
 	root := filepath.Join(work, "test")
-	command := func(args ...string) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, "/proc/self/fd/3", args...)
-		cmd.Dir = work
-		cmd.Env = []string{}
-		cmd.ExtraFiles = []*os.File{image}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: true}
-		return cmd
-	}
 	for _, args := range [][]string{{"--pilot-init", root}, {"--pilot-set", root, "0", "4", "120", "trial"}} {
-		if err := command(args...).Run(); err != nil {
+		if err := command(ctx, image, work, args...).Run(); err != nil {
 			return fmt.Errorf("%s: %w", args[0], errors.Join(ErrHealth, ctx.Err(), err))
 		}
 	}
-	return observe(ctx, command("--pilot", root))
+	return observe(ctx, command(ctx, image, work, "--pilot", root))
 }
 
 // Each record has fixed, canonical v1 fields. Refuse extra bytes, unbounded

@@ -99,12 +99,31 @@ func TestIndependentUpdateSupervisor(t *testing.T) {
 	}
 	t.Run("signed candidate", func(t *testing.T) {
 		u := updateFixture(t)
-		u.install(t)
+		old := u.install(t)
+		s := u.db(t, old)
+		batch, err := s.PolicyBatch(ctx, "audit-0", 1)
+		if err != nil || len(batch.Events) != 1 {
+			t.Fatal(batch, err)
+		}
+		if err = errors.Join(s.Acknowledge(ctx, batch.Events[0]), s.Close()); err != nil {
+			t.Fatal(err)
+		}
 		b := u.program(t, 2, core)
 		policy, dir := prepareTrial(t, u, b)
 		got := trial(t, u, "apply", policy, dir)
 		if got.Manifest != b.Manifest || got.Highest != 2 {
 			t.Fatal(got)
+		}
+		s = u.db(t, got)
+		batch, err = s.PolicyBatch(ctx, "audit-0", 1)
+		if err != nil || batch.Cursor != 1 || len(batch.Events) != 0 {
+			t.Fatal(batch, err)
+		}
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if left, err := filepath.Glob(filepath.Join(u.Directory, ".copy-*")); err != nil || len(left) != 0 {
+			t.Fatal(left, err)
 		}
 		if left, err := filepath.Glob(filepath.Join(u.Directory, ".pilot-*")); err != nil || len(left) != 0 {
 			t.Fatal(left, err)
@@ -148,7 +167,7 @@ func TestIndependentUpdateSupervisor(t *testing.T) {
 		}
 	})
 	hung := fixture("timeout")
-	for _, failure := range []string{"silent", "wrong", "timeout", "crash", "not-elf"} {
+	for _, failure := range []string{"silent", "wrong", "timeout", "crash", "bad-copy", "not-elf"} {
 		t.Run(failure, func(t *testing.T) {
 			u := updateFixture(t)
 			old := u.install(t)
@@ -160,6 +179,9 @@ func TestIndependentUpdateSupervisor(t *testing.T) {
 				b = u.program(t, 2, hung)
 				limit = time.Second
 				reason = context.DeadlineExceeded
+			case "bad-copy":
+				reason = updatesupervisor.ErrData
+				b = u.program(t, 2, fixture(failure))
 			case "not-elf":
 				reason = update.ErrRelease
 			default:
