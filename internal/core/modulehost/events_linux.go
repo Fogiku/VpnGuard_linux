@@ -46,7 +46,7 @@ func (i *Instance) DeliverNext(ctx context.Context, source PolicySource, limits 
 		limits.MaxBytes = int(spec.Limits.QueueBytes)
 	}
 	profile := i.position.ProfileID
-	consumer := "module_" + i.id
+	consumer := i.consumer
 	q := store.Subscription{Consumer: consumer, Profile: profile, Limits: limits,
 		Allowed: func(ctx context.Context, sub, scope string, snapshot bool) bool {
 			if sub != consumer || scope != profile || ctx.Err() != nil || i.stopped.Load() || i.Status().Health != lifecycle.Ready {

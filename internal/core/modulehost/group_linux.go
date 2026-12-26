@@ -28,6 +28,11 @@ type installation struct {
 	dependencies []int
 	want         Desired
 	live         *Service
+
+	// Published together under reportMu after a lifecycle transition.
+	active    *Service
+	replaced  chan struct{}
+	following bool
 }
 
 // Group implements runtimehost.ProfileService. Calls are serialized, but
@@ -61,6 +66,7 @@ func (g *Group) set(index int, apply func(*Report)) {
 func (g *Group) Start(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	defer g.publishSessions()
 	if g.closed || g.started || len(g.slots) == 0 {
 		return rpc.Conflict
 	}
@@ -100,6 +106,7 @@ func (g *Group) start(ctx context.Context, i int) error {
 		svc.expected = &slot.want
 		g.set(i, func(r *Report) { r.Health = lifecycle.Starting })
 		if err = svc.Start(ctx); err == nil {
+			svc.handle.instance.consumer = slot.consumerID()
 			slot.live = svc
 			status := svc.handle.Status()
 			g.set(i, func(r *Report) {
@@ -180,6 +187,7 @@ func (g *Group) retry(ctx context.Context, i int, cause error) error {
 func (g *Group) Check(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	defer g.publishSessions()
 	if !g.started || g.closed {
 		return rpc.Unavailable
 	}
@@ -228,6 +236,7 @@ func (g *Group) Check(ctx context.Context) error {
 func (g *Group) Stop(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	defer g.publishSessions()
 	return g.stop(ctx, nil)
 }
 
@@ -262,6 +271,7 @@ func (g *Group) stop(ctx context.Context, selected []bool) error {
 func (g *Group) Close() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	defer g.publishSessions()
 	g.closed = true
 	var result error
 	for i := len(g.slots) - 1; i >= 0; i-- {

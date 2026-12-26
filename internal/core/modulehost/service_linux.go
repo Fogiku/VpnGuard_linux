@@ -30,6 +30,7 @@ type Service struct {
 	expected        *Desired
 	handle          *Managed
 	started, closed bool
+	streamFailure   rpc.Code
 }
 
 // NewService requires the full isolation policy. It never retries with
@@ -100,6 +101,11 @@ func (s *Service) Check(ctx context.Context) error {
 	defer s.mu.Unlock()
 	if err := s.authorized(); err != nil {
 		return err
+	}
+	// A transport failure may have discarded the child. Even if a
+	// later health reply succeeds, the lost delivery requires recovery.
+	if s.streamFailure != "" {
+		return errors.Join(s.streamFailure, s.handle.Close())
 	}
 	if err := s.handle.Check(ctx, s.config.Call); err != nil {
 		return errors.Join(err, s.handle.Close())
