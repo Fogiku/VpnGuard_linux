@@ -68,7 +68,7 @@ func (n nft) run(ctx context.Context, tool, input string, args ...string) (strin
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/sbin/"+tool, args...)
-	cmd.Env = []string{"LC_ALL=C"}
+	cmd.Env = []string{"LC_ALL=C", "TZ=UTC0"}
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -112,7 +112,7 @@ func (n nft) tableState(ctx context.Context, p Program) (tableState, error) {
 	if err != nil {
 		return absent, err
 	}
-	_, guard := render(nil)
+	_, guard := render(nil, netapi.Window{})
 	got := nftFields(text)
 	if slices.Equal(got, strings.Fields(guard)) {
 		return guarded, nil
@@ -184,7 +184,7 @@ func (n nft) change(ctx context.Context, p Program, phase netapi.Phase) error {
 	}
 	const remove = "delete table inet " + table + "\n"
 	if s != guarded {
-		guard, _ := render(nil)
+		guard, _ := render(nil, netapi.Window{})
 		if s == active {
 			guard = remove + guard
 		}

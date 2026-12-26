@@ -100,7 +100,7 @@ func TestJournalFence(t *testing.T) {
 type interruptedLab struct{ nft }
 
 func (b interruptedLab) change(ctx context.Context, p Program, phase netapi.Phase) error {
-	guard, _ := render(nil)
+	guard, _ := render(nil, netapi.Window{})
 	if phase == netapi.Compensate {
 		guard = "delete table inet " + table + "\n" + guard
 	}

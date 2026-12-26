@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"vpnguard/internal/netapi"
 )
@@ -30,6 +31,9 @@ type Entry struct {
 	Source, Destination netip.Addr
 	Port                uint16
 	Path                Path
+	// Optional earlier deadline, e.g. a DNS binding or classification lease.
+	// Zero inherits the program deadline. Never extend the program window.
+	Until int64
 }
 
 type Program struct {
@@ -54,6 +58,11 @@ func (p Program) Plan(phase netapi.Phase) netapi.Plan {
 // Compile binds both the original policy and its exact projection to the
 // digest, including every managed route, rule and nft statement.
 func Compile(policy [32]byte, epoch, generation uint64, w netapi.Window, entries []Entry) (Program, error) {
+	// Kernel packet timestamps are nanoseconds. Refuse unrepresentable
+	// dates instead of wrapping a permit into another time interval.
+	if w.From <= 0 || w.Until <= w.From || w.Until > (1<<63-1)/1_000_000_000 {
+		return Program{}, netapi.ErrInvalid
+	}
 	if policy == [32]byte{} || len(entries) == 0 || len(entries) > 256 {
 		return Program{}, netapi.ErrInvalid
 	}
@@ -63,6 +72,9 @@ func Compile(policy [32]byte, epoch, generation uint64, w netapi.Window, entries
 	})
 	features := netapi.Linux | netapi.Conntrack
 	for i, e := range rows {
+		if e.Until != 0 && (e.Until <= w.From || e.Until > w.Until || e.Path == Block) {
+			return Program{}, netapi.ErrInvalid
+		}
 		if (e.Ingress != "vglan" && e.Ingress != "vgwg") || (e.Protocol != "tcp" && e.Protocol != "udp") || e.Source.BitLen() != e.Destination.BitLen() || e.Source.Is4In6() || e.Destination.Is4In6() || e.Source.Zone() != "" || e.Destination.Zone() != "" || !e.Source.IsGlobalUnicast() || !e.Destination.IsGlobalUnicast() || e.Port == 0 || e.Path > ExitB {
 			return Program{}, netapi.ErrInvalid
 		}
@@ -79,10 +91,10 @@ func Compile(policy [32]byte, epoch, generation uint64, w netapi.Window, entries
 			}
 		}
 	}
-	script, expected := render(rows)
+	script, expected := render(rows, w)
 	ops := operations(features)
-	guard, _ := render(nil)
-	body, err := json.Marshal([]any{"isolated-dual/v3", policy, rows, script, guard, ops})
+	guard, _ := render(nil, netapi.Window{})
+	body, err := json.Marshal([]any{"isolated-dual/v4", policy, rows, script, guard, ops})
 	if err != nil {
 		return Program{}, netapi.ErrInvalid
 	}
@@ -108,7 +120,7 @@ func Compile(policy [32]byte, epoch, generation uint64, w netapi.Window, entries
 
 // Build the atomic batch and the expected stateless 'nft -nn -y' listing
 // together. Never flush an existing table, even on a retry.
-func render(rows []Entry) (string, string) {
+func render(rows []Entry, window netapi.Window) (string, string) {
 	var batch, listing strings.Builder
 	fmt.Fprintf(&batch, "create table inet %s\n", table)
 	fmt.Fprintf(&listing, "table inet %s {\n", table)
@@ -124,9 +136,14 @@ func render(rows []Entry) (string, string) {
 	}
 	// Clear untrusted marks, but leave local traffic (including NDP) alone.
 	var selectPath, guard, nat []string
+	stamp := func(sec int64) string { return time.Unix(sec, 0).UTC().Format(time.DateTime) }
 	for _, ingress := range []string{"vglan", "vgwg"} {
 		selectPath = append(selectPath, fmt.Sprintf("iifname %q meta mark set 0x00000000", ingress))
 		if len(rows) > 0 {
+			// Enforce the lease on every forwarded packet, even when the
+			// controller is down. Keep the final per-ingress drop in place.
+			guard = append(guard, fmt.Sprintf("iifname %q meta time < %q drop", ingress, stamp(window.From)),
+				fmt.Sprintf("iifname %q meta time >= %q drop", ingress, stamp(window.Until)))
 			for i, out := range []string{"vgouta", "vgoutb"} {
 				guard = append(guard, fmt.Sprintf("iifname %q oifname %q meta mark 0x%08x accept", ingress, out, 101+i))
 			}
@@ -141,6 +158,9 @@ func render(rows []Entry) (string, string) {
 			has4 = true
 		}
 		match := fmt.Sprintf("iifname %q %s saddr %s %s daddr %s %s dport %d", e.Ingress, family, e.Source, family, e.Destination, e.Protocol, e.Port)
+		if e.Until != 0 {
+			selectPath = append(selectPath, fmt.Sprintf("%s meta time >= %q drop", match, stamp(e.Until)))
+		}
 		if e.Path != Block {
 			// Keep an established connection only on its original approved
 			// path. Rewriting its ct mark would silently move the packet

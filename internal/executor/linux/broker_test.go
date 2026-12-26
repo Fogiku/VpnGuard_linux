@@ -153,7 +153,7 @@ func TestPreserveConnectionMarks(t *testing.T) {
 			}
 			for _, path := range []Path{Block, ExitA, ExitB} {
 				e.Path = path
-				script, expected := render([]Entry{e})
+				script, expected := render([]Entry{e}, netapi.Window{From: 1, Until: 2})
 				for _, body := range []string{script, expected} {
 					if path == Block {
 						if strings.Contains(body, "ct mark") {
@@ -175,5 +175,45 @@ func TestPreserveConnectionMarks(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestPacketDeadlines(t *testing.T) {
+	w := netapi.Window{From: 1704067200, Until: 1704067260}
+	e := rule()
+	e.Until = w.From + 15
+	build := func() (Program, error) { return Compile([32]byte{1}, 1, 2, w, []Entry{e}) }
+	p, err := build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{p.script, p.expected} {
+		expiry := strings.Index(text, `udp dport 18080 meta time >= "2024-01-01 00:00:15" drop`)
+		if expiry < 0 || expiry >= strings.Index(text, "ct mark 0x00000065") {
+			t.Fatal(text)
+		}
+		for _, lan := range []string{"vglan", "vgwg"} {
+			prefix := `iifname "` + lan + `" `
+			start := strings.Index(text, prefix+`meta time < "2024-01-01 00:00:00" drop`)
+			end := strings.Index(text, prefix+`meta time >= "2024-01-01 00:01:00" drop`)
+			pass := strings.Index(text, prefix+`oifname "vgouta"`)
+			if start < 0 || end <= start || pass <= end {
+				t.Fatal(text)
+			}
+		}
+	}
+	e.Until++
+	if q, err := build(); err != nil || p.apply == q.apply {
+		t.Fatal("deadline not bound", err)
+	}
+	for _, e.Until = range []int64{-1, w.From, w.Until + 1} {
+		if _, err := build(); err != netapi.ErrInvalid {
+			t.Fatal(e.Until, err)
+		}
+	}
+	e.Until = 0
+	w.Until = 1<<53 - 1
+	if _, err := build(); err != netapi.ErrInvalid {
+		t.Fatal("overflow", err)
 	}
 }

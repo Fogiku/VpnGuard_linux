@@ -122,3 +122,24 @@ func (p Plan) NextDNSChange(now int64) int64 {
 	}
 	return next
 }
+
+// NextFlowChange bounds a projected selector by DNS evidence for this
+// member and address. A UDP rule without a domain must not inherit the
+// expiration of an unrelated TCP decision on the same host.
+func (p Plan) NextFlowChange(f Flow, now int64) int64 {
+	for _, r := range p.policy.Rules {
+		if r.Domain == "" || !r.matches(f) || (r.Class != "" && f.Class != "" && r.Class != f.Class) {
+			continue
+		}
+		var next int64
+		for _, a := range p.dns[dnsKey{f.Member, f.Dst}] {
+			for _, at := range [...]int64{a.Observed, a.Expires} {
+				if at > now && (next == 0 || at < next) {
+					next = at
+				}
+			}
+		}
+		return next
+	}
+	return 0
+}
