@@ -11,13 +11,21 @@ import (
 	"vpnguard/internal/core/runtimehost"
 )
 
-const pilotUsage = " | --pilot-init DIR | --pilot DIR | --pilot-set DIR BASE PARALLEL TIMEOUT_MS TOKEN"
+const pilotUsage = " | --pilot-init DIR | --pilot DIR | --pilot-set DIR BASE PARALLEL TIMEOUT_MS TOKEN | --pilot-fleet-init DIR PROFILE... | --pilot-fleet DIR | --pilot-fleet-set DIR PROFILE BASE PARALLEL TIMEOUT_MS TOKEN"
 
 func parsePilot(args []string) func(context.Context) error {
+	if len(args) >= 3 && args[0] == "--pilot-fleet-init" {
+		return func(ctx context.Context) error { return runtimehost.InitFleet(ctx, args[1], args[2:]) }
+	}
 	if len(args) == 2 {
 		switch args[0] {
 		case "--pilot-init":
 			return func(ctx context.Context) error { return runtimehost.Init(ctx, args[1]) }
+		case "--pilot-fleet":
+			return func(ctx context.Context) error {
+				out := json.NewEncoder(os.Stdout)
+				return runtimehost.RunFleet(ctx, args[1], nil, func(e runtimehost.FleetEvent) error { return out.Encode(e) })
+			}
 		case "--pilot":
 			return func(ctx context.Context) error {
 				out := json.NewEncoder(os.Stdout)
@@ -25,22 +33,27 @@ func parsePilot(args []string) func(context.Context) error {
 			}
 		}
 	}
-	if len(args) != 6 || args[0] != "--pilot-set" {
+	fleet := len(args) == 7 && args[0] == "--pilot-fleet-set"
+	if !fleet && (len(args) != 6 || args[0] != "--pilot-set") {
 		return nil
 	}
-	base, err := strconv.ParseUint(args[2], 10, 53)
+	numbers := args[len(args)-4:]
+	base, err := strconv.ParseUint(numbers[0], 10, 53)
 	if err != nil {
 		return nil
 	}
-	parallel, err := strconv.ParseUint(args[3], 10, 16)
+	parallel, err := strconv.ParseUint(numbers[1], 10, 16)
 	if err != nil {
 		return nil
 	}
-	timeoutMS, err := strconv.ParseUint(args[4], 10, 32)
+	timeoutMS, err := strconv.ParseUint(numbers[2], 10, 32)
 	if err != nil {
 		return nil
 	}
 	return func(ctx context.Context) error {
-		return runtimehost.Set(ctx, args[1], base, uint16(parallel), uint32(timeoutMS), args[5])
+		if fleet {
+			return runtimehost.SetProfile(ctx, args[1], args[2], base, uint16(parallel), uint32(timeoutMS), numbers[3])
+		}
+		return runtimehost.Set(ctx, args[1], base, uint16(parallel), uint32(timeoutMS), numbers[3])
 	}
 }
