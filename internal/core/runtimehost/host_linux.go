@@ -26,6 +26,13 @@ type Service interface {
 	Close() error
 }
 
+// ProfileService is a dependency bound to one managed scope. Services
+// without a profile (for example shared local infrastructure) are global.
+type ProfileService interface {
+	Service
+	RequiredProfile() string
+}
+
 type Event struct {
 	Schema     string       `json:"schema"`
 	State      kernel.State `json:"state"`
@@ -159,6 +166,13 @@ func run(ctx context.Context, root string, fleet bool, input []Service, notify f
 	err = withProfiles(ctx, root, fleet, func(ctx context.Context, names []string, owners []*pilot.Owner) (err error) {
 		consumed = true
 		defer func() { err = errors.Join(err, shutdown()) }()
+		// Preflight all bindings before the first Start. A valid installation
+		// credential alone does not grant ownership of a foreign profile.
+		for i, service := range services {
+			if bound, ok := service.(ProfileService); ok && !slices.Contains(names, bound.RequiredProfile()) {
+				return fmt.Errorf("service %d outside inventory: %w", i, operation.ErrInvalid)
+			}
+		}
 		profiles := make([]ProfileState, len(owners))
 		check := func(call context.Context) error {
 			for i, s := range services {

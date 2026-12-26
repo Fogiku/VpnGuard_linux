@@ -51,6 +51,10 @@ func NewPilotService(c ServiceConfig) (*Service, error) {
 	return &Service{config: c}, nil
 }
 
+// RequiredProfile binds the provisioned module to a profile owned by the
+// runtime. The host checks membership before starting any dependencies.
+func (s *Service) RequiredProfile() string { return s.config.Profile }
+
 func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

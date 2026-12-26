@@ -19,7 +19,9 @@ import (
 	"vpnguard/internal/core/lifecycle"
 	"vpnguard/internal/core/modulehost"
 	"vpnguard/internal/core/moduleloader"
+	"vpnguard/internal/core/operation"
 	"vpnguard/internal/core/runtimehost"
+	"vpnguard/internal/core/store"
 )
 
 // The executable entry point remains module-free. Exercise the opt-in host
@@ -108,6 +110,9 @@ func TestManagedRuntime(t *testing.T) {
 			t.Fatal("unclean release", state, events)
 		}
 	}
+	t.Run("fleet", func(t *testing.T) {
+		testManagedFleet(t, cfg)
+	})
 	rotated := install()
 	cfg.Credential.Dir = rotated.Dir
 	if err := run(false); !errors.Is(err, rpc.Denied) || len(events) != 0 {
@@ -128,5 +133,62 @@ func TestManagedRuntime(t *testing.T) {
 	must(err)
 	if bytes.Contains(intent, secret) {
 		t.Fatal("credential leaked into recovery state")
+	}
+}
+
+// Use the same signed executable and persisted restart slot as single-profile
+// startup. No credentials or module-owned data are copied between scopes.
+func testManagedFleet(t *testing.T, cfg modulehost.ServiceConfig) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	fleet := filepath.Join(t.TempDir(), "fleet")
+	other := filepath.Join(t.TempDir(), "other")
+	if err := runtimehost.InitFleet(ctx, other, []string{"office"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtimehost.InitFleet(ctx, fleet, []string{"office", "home"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtimehost.SetProfile(ctx, fleet, "office", 0, 4, 120, "edit"); err != nil {
+		t.Fatal(err)
+	}
+	run := func(dir string) ([]kernel.State, error) {
+		svc, err := modulehost.NewPilotService(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var states []kernel.State
+		work, stop := context.WithCancel(ctx)
+		defer stop()
+		err = runtimehost.RunFleet(work, dir, []runtimehost.Service{svc}, func(e runtimehost.FleetEvent) error {
+			states = append(states, e.State)
+			want := []runtimehost.ProfileState{{Scope: "home", Generation: 1}, {Scope: "office", Revision: 1, Generation: 2}}
+			if !slices.Equal(e.Profiles, want) {
+				return errors.New("profile isolation lost")
+			}
+			if e.State == kernel.Ready {
+				if _, err := modulehost.LoadDesired(cfg.Directory); err == nil {
+					return errors.New("probe not running at fleet readiness")
+				}
+				if err := runtimehost.SetProfile(ctx, fleet, "office", 1, 5, 120, "racing"); !errors.Is(err, store.ErrBusy) {
+					return errors.New("second writer was not fenced")
+				}
+				stop()
+			}
+			return nil
+		})
+		return states, err
+	}
+	if states, err := run(other); !errors.Is(err, operation.ErrInvalid) || len(states) != 0 {
+		t.Fatal("foreign profile", states, err)
+	}
+	for range 2 {
+		if states, err := run(fleet); err != nil || !slices.Equal(states, []kernel.State{kernel.Ready, kernel.Stopped}) {
+			t.Fatal("fleet readiness", states, err)
+		}
+		state, err := modulehost.LoadDesired(cfg.Directory)
+		if err != nil || state.Running || state.Failures != 0 {
+			t.Fatal("fleet release", state, err)
+		}
 	}
 }
