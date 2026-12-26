@@ -127,7 +127,15 @@ func (p *Process) call(parent context.Context, method rpc.Method, r rpc.Request)
 	}
 	deadline, _ := ctx.Deadline()
 	call := rpc.Invocation{Method: method, Request: r, DeadlineUnixNano: deadline.UnixNano()}
+	if !p.stillIsolated() {
+		p.discard()
+		return rpc.Ready{}, rpc.Unavailable
+	}
 	reply, err := p.child.exchange(ctx, call, p.version)
+	if err == nil && method != rpc.Stop && !p.stillIsolated() {
+		p.discard()
+		return rpc.Ready{}, rpc.Unavailable
+	}
 	if err != nil || (method == rpc.Stop && reply.Error == "") {
 		p.discard()
 	}

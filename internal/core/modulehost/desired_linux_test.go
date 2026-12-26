@@ -317,3 +317,68 @@ func TestFilesystemAccountSurvivesUpgrade(t *testing.T) {
 		t.Fatal("accepted incomplete account pin", err)
 	}
 }
+
+func TestIsolationPinsSurviveDisableAndUpgrade(t *testing.T) {
+	for _, flags := range []struct{ cgroup, namespaces bool }{{true, false}, {false, true}, {true, true}} {
+		dir, d, p, call := testIntent(t)
+		s := State{Desired: d, Policy: p, Failures: 1, RequireCgroup: flags.cgroup, RequireNamespaces: flags.namespaces}
+		l, err := lockIntent(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(l.write(s), l.Close()); err != nil {
+			t.Fatal(err)
+		}
+		for _, enabled := range []bool{false, true} {
+			d.Enabled = enabled
+			d.Generation++
+			if enabled {
+				d.ManifestSHA256[0]++
+			}
+			if err := CommitDesired(dir, d.Generation-1, d); err != nil {
+				t.Fatal(err)
+			}
+			want := State{Desired: d, RequireCgroup: flags.cgroup, RequireNamespaces: flags.namespaces}
+			if got := mustState(t, dir); got != want {
+				t.Fatalf("isolation pins changed: %+v", got)
+			}
+		}
+		if m, err := Resume(t.Context(), dir, nil, d.Profile, p, permitProbe, call); m != nil || !errors.Is(err, rpc.Denied) {
+			t.Fatalf("weakened resume: %v", err)
+		}
+	}
+}
+
+func TestStrictServiceRequiresEveryControl(t *testing.T) {
+	dir, d, p, call := testIntent(t)
+	s, err := NewTrustSupervisor(1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	base := moduleipc.Isolation{RequireFilesystem: true, FilesystemUID: 938, FilesystemGID: 938, PermanentName: "vgprobe-1", RequireNamespaces: true, RequireCgroup: true, Cgroup: f}
+	for name, omit := range map[string]func(*moduleipc.Isolation){
+		"filesystem":        func(i *moduleipc.Isolation) { i.RequireFilesystem = false },
+		"uid":               func(i *moduleipc.Isolation) { i.FilesystemUID = 0 },
+		"gid":               func(i *moduleipc.Isolation) { i.FilesystemGID++ },
+		"permanent account": func(i *moduleipc.Isolation) { i.PermanentName = "" },
+		"temporary account": func(i *moduleipc.Isolation) { i.FilesystemUID = 61184; i.FilesystemGID = 61184 },
+		"namespace":         func(i *moduleipc.Isolation) { i.RequireNamespaces = false },
+		"cgroup":            func(i *moduleipc.Isolation) { i.RequireCgroup = false },
+		"descriptor":        func(i *moduleipc.Isolation) { i.Cgroup = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			test := base
+			omit(&test)
+			svc, err := NewService(ServiceConfig{Supervisor: s, Directory: dir, Profile: d.Profile, Policy: p, Allow: permitProbe, Call: call, Isolation: test})
+			if svc != nil || !errors.Is(err, rpc.Denied) {
+				t.Fatal("admitted missing control", err)
+			}
+		})
+	}
+}

@@ -66,6 +66,29 @@ func (i Isolation) valid(limits manifest.Limits) bool {
 	return groupLimits(limits, controller(fd, "memory.max"), controller(fd, "cpu.max"), controller(fd, "pids.max"))
 }
 
+// Resource ceilings and account bindings can change after startup. Recheck
+// before sending each request and before accepting its response. The
+// delegated directory descriptor is the authority for membership.
+func (p *Process) stillIsolated() bool {
+	i := p.isolation
+	if i == (Isolation{}) {
+		return true
+	}
+	if !i.valid(p.installed.Verified().Manifest().Limits) {
+		return false
+	}
+	if i.Cgroup == nil {
+		return true
+	}
+	want := strconv.Itoa(p.child.cmd.Process.Pid)
+	for member := range strings.Lines(controller(int(i.Cgroup.Fd()), "cgroup.procs")) {
+		if strings.TrimSpace(member) == want {
+			return true
+		}
+	}
+	return false
+}
+
 func controller(fd int, name string) string {
 	n, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {

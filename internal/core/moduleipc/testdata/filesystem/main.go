@@ -36,6 +36,16 @@ func main() {
 	if !errors.Is(err, syscall.EACCES) {
 		os.Exit(44)
 	}
+	// The combined fixture attests limits in the child, where the parent
+	// need not have ptrace access across user namespaces.
+	for resource, limit := range map[int]uint64{
+		syscall.RLIMIT_NOFILE: 32, syscall.RLIMIT_CORE: 0, syscall.RLIMIT_FSIZE: 0,
+	} {
+		var got syscall.Rlimit
+		if syscall.Getrlimit(resource, &got) != nil || got.Cur != limit || got.Max != limit {
+			os.Exit(46)
+		}
+	}
 	if exercise == "pressure" {
 		// A short CPU burst followed by one bounded allocation just over
 		// memory.max. Touch each page, even when the runtime lazily maps it.

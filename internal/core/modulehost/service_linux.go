@@ -62,7 +62,12 @@ func (s *Service) Start(ctx context.Context) error {
 	if err := c.Credential.check(c.Directory, c.Profile); err != nil {
 		return err
 	}
-	m, err := c.Supervisor.ResumeWithIsolation(ctx, c.Directory, c.Profile, c.Policy, c.Allow, c.Call, c.Isolation)
+	// Recheck after the external authorization callback, which may race
+	// with revocation while the package or health response is in flight.
+	allow := func(method rpc.Method, profile, id string) bool {
+		return c.Allow(method, profile, id) && c.Credential.check(c.Directory, c.Profile) == nil
+	}
+	m, err := c.Supervisor.ResumeWithIsolation(ctx, c.Directory, c.Profile, c.Policy, allow, c.Call, c.Isolation)
 	if err != nil {
 		return err
 	}
@@ -70,7 +75,7 @@ func (s *Service) Start(ctx context.Context) error {
 	if m.Status().Health != lifecycle.Ready {
 		return errors.Join(rpc.Unavailable, m.Close())
 	}
-	return nil
+	return s.authorized()
 }
 
 func (s *Service) authorized() error {
@@ -91,7 +96,10 @@ func (s *Service) Check(ctx context.Context) error {
 	if err := s.authorized(); err != nil {
 		return err
 	}
-	return s.handle.Check(ctx, s.config.Call)
+	if err := s.handle.Check(ctx, s.config.Call); err != nil {
+		return errors.Join(err, s.handle.Close())
+	}
+	return s.authorized()
 }
 
 func (s *Service) Stop(ctx context.Context) error {
@@ -100,7 +108,10 @@ func (s *Service) Stop(ctx context.Context) error {
 	if err := s.authorized(); err != nil {
 		return err
 	}
-	return s.handle.Stop(ctx, s.config.Call)
+	if err := s.handle.Stop(ctx, s.config.Call); err != nil {
+		return errors.Join(err, s.handle.Close())
+	}
+	return nil
 }
 
 func (s *Service) Close() error {

@@ -216,3 +216,19 @@ func checkStrictNamespaces(t *testing.T, p *Process) {
 	}
 	must(t, p.Stop(t.Context(), request()))
 }
+
+// Exercise drift even on machines without delegated controllers. Substitute
+// an invalid descriptor only after the real child completed the handshake.
+func TestRejectIsolationDriftDuringIPC(t *testing.T) {
+	p := probe(t)
+	_, err := p.Start(t.Context(), request())
+	must(t, err)
+	child := p.child
+	group, err := os.Open(t.TempDir())
+	must(t, err)
+	defer group.Close()
+	p.isolation = Isolation{RequireCgroup: true, Cgroup: group}
+	if _, err := p.Health(t.Context(), request()); err != rpc.Unavailable || p.child != nil || child.cmd.ProcessState == nil {
+		t.Fatalf("health accepted drift or failed to reap child: %v", err)
+	}
+}

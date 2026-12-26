@@ -78,3 +78,30 @@ func readProbeControl(t *testing.T, dir *os.File, name string) string {
 	must(t, err)
 	return strings.TrimSpace(string(data))
 }
+
+// An independent check of kernel policy for the disposable CI service.
+// Always require a working control process with the same account, Landlock,
+// limits and sealed test image before classifying a namespace rejection.
+func TestCombinedPreflight(t *testing.T) {
+	unit := os.Getenv("VPNGUARD_COMBINED_UNIT")
+	if unit == "" {
+		t.Skip("requires check_probe_combined.sh")
+	}
+	group := delegateProbeGroup(t, unit)
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	base := Isolation{RequireFilesystem: true, FilesystemUID: uid, FilesystemGID: gid,
+		PermanentName: os.Getenv("VPNGUARD_COMBINED_ACCOUNT"), RequireCgroup: true, Cgroup: group}
+	if !ValidPermanentAccount(base.PermanentName, uid, gid) {
+		t.Fatal("not the pinned service account")
+	}
+	p := signedProbe(t, os.Getenv("VPNGUARD_LANDLOCK_PROBE"), "1.0.9")
+	p.isolation = base
+	_, err := p.Start(t.Context(), request())
+	must(t, err)
+	must(t, p.Stop(t.Context(), request()))
+	// The separate strict Service is never started with this weaker policy.
+	checkStrictNamespaces(t, p)
+	if readProbeControl(t, group, "cgroup.procs") != "" {
+		t.Fatal("leaked process")
+	}
+}
