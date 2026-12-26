@@ -181,6 +181,8 @@ func TestDualFeatures(t *testing.T) {
 
 func TestNumericStateReadback(t *testing.T) {
 	for actual, expected := range map[string]string{
+		"ct state 0x2 ct mark 0x2": "ct state established ct mark 0x2",
+		"ct state 0xa":             "ct state 0xa",
 		"ct state 0x8 ct mark 0x8": "ct state new ct mark 0x8",
 		"ct state new":             "ct state new",
 		"ct state 0xc":             "ct state 0xc",

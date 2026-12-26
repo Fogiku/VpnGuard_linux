@@ -30,6 +30,7 @@ type Frame struct {
 // for forwarding, and only before Next. A Reset invalidates the entire set.
 // The consumer must enforce expiry independently even if the watch stalls.
 type ReviewBatch struct {
+	Digest   [32]byte // immutable policy, absent on reset
 	Fence    Fence
 	Sequence uint64
 	Changes  []Transition
@@ -110,6 +111,12 @@ func (m *monitor) accept(f Frame, now int64) (ReviewBatch, error) {
 			t.Next, t.Cause = f.Policies.Track(a.Fence, c, o.Actual, o.Exit, a.Up, now, a.Until)
 			if t.Cause == nil {
 				t.Change, t.Target = Keep, t.Next.decision
+			} else if t.Cause == ErrConflict {
+				// Preserve the reason for an initial denial (e.g. unknown
+				// classification), without publishing a different permit.
+				if d, err := f.Policies.PreviewAt(a.Fence, c.Flow, a.Up, now); err == nil && d.Action == Block {
+					t.Target = d
+				}
 			}
 		}
 		if t.Change == Keep {
@@ -139,7 +146,7 @@ func (m *monitor) batch(now int64, changes []Transition) ReviewBatch {
 		}
 	}
 	slices.SortFunc(changes, func(a, b Transition) int { return cmp.Compare(a.ID, b.ID) })
-	return ReviewBatch{Fence: m.fence, Sequence: m.sequence, Changes: changes, Next: m.next}
+	return ReviewBatch{Digest: m.policies.plans[m.fence.Scope].Digest(), Fence: m.fence, Sequence: m.sequence, Changes: changes, Next: m.next}
 }
 
 // Re-evaluate the *same* observations at a DNS transition or expiry. Do
@@ -166,7 +173,14 @@ func (m *monitor) tick(now int64) ReviewBatch {
 // Start a new watch on ownership transfer. The synchronous consumer must
 // honor context cancellation and replace the entire set atomically.
 func Watch(ctx context.Context, owner Fence, input <-chan Frame, publish func(context.Context, ReviewBatch) error) (err error) {
-	if !owner.valid() || input == nil || publish == nil {
+	return WatchPrepared(ctx, owner, input, func(f Frame, _ int64) (Frame, error) { return f, nil }, publish)
+}
+
+// WatchPrepared serializes host validation with review. A failed conversion
+// revokes the previous set through the same shutdown path as a stale frame.
+// The converter receives the trusted watch clock and must not block.
+func WatchPrepared[T any](ctx context.Context, owner Fence, input <-chan T, prepare func(T, int64) (Frame, error), publish func(context.Context, ReviewBatch) error) (err error) {
+	if !owner.valid() || input == nil || prepare == nil || publish == nil {
 		return ErrInvalid
 	}
 	m := monitor{fence: owner}
@@ -212,7 +226,7 @@ func Watch(ctx context.Context, owner Fence, input <-chan Frame, publish func(co
 			return ctx.Err()
 		case <-wake:
 			continue
-		case frame, open := <-input:
+		case raw, open := <-input:
 			if !open {
 				return nil
 			}
@@ -226,6 +240,10 @@ func Watch(ctx context.Context, owner Fence, input <-chan Frame, publish func(co
 					return err
 				}
 				now = time.Now().Unix()
+			}
+			frame, err := prepare(raw, now)
+			if err != nil {
+				return err
 			}
 			batch, err := m.accept(frame, now)
 			if err != nil {

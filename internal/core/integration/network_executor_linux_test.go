@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"vpnguard/internal/core/routebridge"
 	"vpnguard/internal/core/routing"
 	"vpnguard/internal/executor/linux"
 	"vpnguard/internal/netapi"
@@ -119,6 +120,12 @@ func labPolicy(t *testing.T, split bool, tcpDeadline int64) (func() *linux.Execu
 	if err != nil {
 		t.Fatal(err)
 	}
+	open, apply, undo := labCommands(t, p, home, w.Until)
+	return open, apply, undo, routing.Frame{Sequence: 1, Policies: profiles, Active: routing.ActivePolicy{Fence: home, From: w.From, Until: w.Until, Up: map[string]bool{"a": true, "b": true}}}
+}
+
+func labCommands(t *testing.T, p linux.Program, home routing.Fence, deadline int64) (func() *linux.Executor, netapi.Command, netapi.Command) {
+	t.Helper()
 	a := netapi.Authority{Enabled: true, Peer: netapi.Owner, Supported: netapi.Linux | netapi.IPv4 | netapi.IPv6 | netapi.Conntrack | netapi.NAT, OperationID: "packet-" + strconv.FormatUint(home.Generation, 10), CorrelationID: "session", Epoch: home.Epoch, Generation: home.Generation}
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -133,13 +140,13 @@ func labPolicy(t *testing.T, split bool, tcpDeadline int64) (func() *linux.Execu
 		return e
 	}
 	command := func(phase netapi.Phase) netapi.Command {
-		q, err := p.Plan(phase).Command(a.OperationID, a.CorrelationID, time.Unix(w.Until, 0))
+		q, err := p.Plan(phase).Command(a.OperationID, a.CorrelationID, time.Unix(deadline, 0))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return q
 	}
-	return open, command(netapi.Apply), command(netapi.Compensate), routing.Frame{Sequence: 1, Policies: profiles, Active: routing.ActivePolicy{Fence: home, From: w.From, Until: w.Until, Up: map[string]bool{"a": true, "b": true}}}
+	return open, command(netapi.Apply), command(netapi.Compensate)
 }
 
 const sendPacket = `
@@ -233,8 +240,9 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 		}
 	}
 	var keepLAN, retireWG func(string) []routing.Sample
+	var observed routing.Frame
 	for _, split := range []bool{false, true} {
-		open, apply, undo, _ := labPolicy(t, split, 0)
+		open, apply, undo, active := labPolicy(t, split, 0)
 		e := open()
 		for _, pid := range []string{lan, wg} {
 			probe(pid, "tcp", "A", false)
@@ -278,6 +286,10 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 		probe(lan, "tcp", "blocked", true)
 		route("add")
 		probe(lan, "tcp", "B", true)
+		if split {
+			observed = active
+			observed.Samples = keepLAN("BABA")
+		}
 		run(e, undo)
 		probe(lan, "tcp", "A", false)
 		probe(wg, "tcp", "A", false)
@@ -286,6 +298,18 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 			t.Fatal("replayed after undo", err)
 		}
 	}
+	// Replay the tracker snapshot against the same profile. No static
+	// wildcard selectors: only the four observed sockets can still pass.
+	observedLab(t, observed, func(p linux.Program) {
+		open, apply, undo := labCommands(t, p, observed.Active.Fence, observed.Active.Until)
+		e := open()
+		run(e, apply)
+		keepLAN("BABA")
+		probe(lan, "tcp", "blocked", true)
+		probe(lan, "udp", "blocked", true)
+		keepLAN("BABA")
+		run(e, undo)
+	})
 	// Revoke only TCP without any intervention by the host. A surviving
 	// UDP socket proves the timeout wasn't caused by a broken lab.
 	until := time.Now().Unix() + 5
@@ -301,4 +325,49 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 	probe(lan, "tcp", "blocked", true)
 	probe(lan, "udp", "A", true)
 	run(e, undo)
+}
+
+func observedLab(t *testing.T, frame routing.Frame, check func(linux.Program)) {
+	t.Helper()
+	m := routing.Member{Client: "one", Ingress: "lan"}
+	bindings := []routebridge.Binding{{Member: m, Source: netip.MustParseAddr("10.1.0.2")}, {Member: m, Source: netip.MustParseAddr("fd00:1::2")}}
+	in := routebridge.Input{Frame: frame}
+	for _, s := range frame.Samples {
+		o := s.Observation
+		c := o.Connection
+		c.Flow.Class = "media"
+		in.Classes = append(in.Classes, routebridge.Evidence{Producer: "classifier", Fence: frame.Active.Fence, Serial: s.Serial, Connection: c, Seen: o.Seen, Until: o.Until})
+	}
+	input := make(chan routebridge.Input, 1)
+	input <- in
+	close(input)
+	var issued, reset bool
+	err := routebridge.Run(t.Context(), frame.Active.Fence, "classifier", bindings, input, func(_ context.Context, u routebridge.Update) error {
+		if u.Review.Reset {
+			reset = u.DenyAll
+			return nil
+		}
+		if issued || u.DenyAll || len(u.Review.Changes) != len(frame.Samples) {
+			t.Fatal("invalid observed projection")
+		}
+		issued = true
+		check(u.Program)
+		return nil
+	})
+	if err != nil || !issued || !reset {
+		t.Fatal("observed projection", issued, reset, err)
+	}
+}
+
+func TestObservedLabProjection(t *testing.T) {
+	_, _, _, frame := labPolicy(t, true, 0)
+	flow := routing.Flow{Member: routing.Member{Client: "one", Ingress: "lan"}, Direction: "out", Protocol: "tcp", Src: netip.MustParseAddr("10.1.0.2"), Dst: netip.MustParseAddr("198.51.100.10"), DstPort: 18080}
+	o := routing.ConnectionObservation{Connection: routing.Connection{ID: "first", SrcPort: 45000, Flow: flow}, Actual: routing.Route, Exit: "b", Seen: frame.Active.From, Until: frame.Active.Until}
+	frame.Samples = []routing.Sample{{Serial: 1, Observation: o}}
+	observedLab(t, frame, func(p linux.Program) {
+		_, apply, undo := labCommands(t, p, frame.Active.Fence, frame.Active.Until)
+		if apply.Validate() != nil || undo.Validate() != nil || apply.PlanDigest == undo.PlanDigest {
+			t.Fatal("invalid observed plan")
+		}
+	})
 }
