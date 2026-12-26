@@ -12,6 +12,10 @@ import (
 var failure string
 
 func main() {
+	if os.Args[1] == "--pilot-check-copy" && failure == "bad-copy" {
+		fmt.Println("unverified")
+		return
+	}
 	if os.Args[1] != "--pilot" {
 		return
 	}
@@ -21,12 +25,14 @@ func main() {
 		time.Sleep(time.Minute)
 	case "wrong":
 		fmt.Println(`{"schema":"vpnguard.core-pilot.v1","state":"ready","revision":0,"generation":1}`)
-	case "crash":
+	case "crash", "bad-copy":
 		done := make(chan os.Signal, 1)
 		signal.Notify(done, syscall.SIGTERM)
 		fmt.Println(`{"schema":"vpnguard.core-pilot.v1","state":"ready","revision":1,"generation":2}`)
 		<-done
 		fmt.Println(`{"schema":"vpnguard.core-pilot.v1","state":"stopped","revision":1,"generation":2}`)
-		os.Exit(23)
+		if failure == "crash" {
+			os.Exit(23)
+		}
 	}
 }

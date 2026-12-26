@@ -191,7 +191,7 @@ func (i Installer) recover(ctx context.Context, check func(context.Context, Slot
 			return Slot{}, err
 		}
 		if r.Trial != nil {
-			if err = i.checkSlot(ctx, r); err != nil {
+			if err = i.ensureFallback(ctx, &r, b); err != nil {
 				return Slot{}, err
 			}
 		}
