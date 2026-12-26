@@ -27,6 +27,7 @@ type ServiceConfig struct {
 type Service struct {
 	mu              sync.Mutex
 	config          ServiceConfig
+	expected        *Desired
 	handle          *Managed
 	started, closed bool
 }
@@ -71,7 +72,7 @@ func (s *Service) Start(ctx context.Context) error {
 	allow := func(method rpc.Method, profile, id string) bool {
 		return c.Allow(method, profile, id) && c.Credential.check(c.Directory, c.Profile) == nil
 	}
-	m, err := c.Supervisor.ResumeWithIsolation(ctx, c.Directory, c.Profile, c.Policy, allow, c.Call, c.Isolation)
+	m, err := c.Supervisor.resumeExpected(ctx, c.Directory, c.Profile, c.Policy, allow, c.Call, c.Isolation, s.expected)
 	if err != nil {
 		return err
 	}

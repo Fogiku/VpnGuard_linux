@@ -59,6 +59,10 @@ func (s *TrustSupervisor) Resume(ctx context.Context, dir, profile string, polic
 }
 
 func (s *TrustSupervisor) ResumeWithIsolation(ctx context.Context, dir, profile string, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call, isolation moduleipc.Isolation) (*Managed, error) {
+	return s.resumeExpected(ctx, dir, profile, policy, allow, call, isolation, nil)
+}
+
+func (s *TrustSupervisor) resumeExpected(ctx context.Context, dir, profile string, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call, isolation moduleipc.Isolation, expected *Desired) (*Managed, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -76,7 +80,7 @@ func (s *TrustSupervisor) ResumeWithIsolation(ctx context.Context, dir, profile 
 	s.starting.Add(1)
 	s.mu.Unlock()
 	defer s.starting.Done()
-	return resume(ctx, dir, keys, profile, policy, allow, call, isolation, s)
+	return resume(ctx, dir, keys, profile, policy, allow, call, isolation, s, expected)
 }
 
 // Loading and authorization may race an update. Recheck the sealed image
