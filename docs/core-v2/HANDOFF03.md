@@ -1,6 +1,6 @@
 # Передача этапов 03–07 следующему разработчику
 
-**Актуальная локальная ветка — `core/next-integrated`.** [Результаты, ограничения и следующие задачи после b9a1825](../engineering/NEXT_INTEGRATION.md).
+**Актуальная локальная ветка — `core/wave-integrated`.** [Изменения после 3d538d7, проверки и ограничения](../engineering/WAVE_INTEGRATION.md).
 
 22 декабря 2026 года · [PR №28](https://github.com/Fogiku/VpnGuard_linux/pull/28) · [Состояние K01–K06](STAGE03.md#оставшаяся-работа) · [Протокол](../engineering/TEST_REPORT.md) · [План](PLAN.md)
 

@@ -1,6 +1,6 @@
 # Platform Core · ход работ по этапам 01–07
 
-**Актуальная локальная ветка — `core/next-integrated`.** [Результаты, ограничения и следующие задачи после b9a1825](NEXT_INTEGRATION.md).
+**Актуальная локальная ветка — `core/wave-integrated`.** [Изменения после 3d538d7, проверки и ограничения](WAVE_INTEGRATION.md).
 
 22 декабря 2026 года · [Проверки](TEST_REPORT.md) · [46 требований](REQUIREMENTS_MATRIX.md) · [Риски](RISK_REGISTER.md)
 
