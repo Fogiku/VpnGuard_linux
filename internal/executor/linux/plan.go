@@ -82,7 +82,7 @@ func Compile(policy [32]byte, epoch, generation uint64, w netapi.Window, entries
 	script, expected := render(rows)
 	ops := operations(features)
 	guard, _ := render(nil)
-	body, err := json.Marshal([]any{"isolated-dual/v2", policy, rows, script, guard, ops})
+	body, err := json.Marshal([]any{"isolated-dual/v3", policy, rows, script, guard, ops})
 	if err != nil {
 		return Program{}, netapi.ErrInvalid
 	}
@@ -135,16 +135,24 @@ func render(rows []Entry) (string, string) {
 	}
 	has4 := false
 	for _, e := range rows {
-		verdict := "drop"
-		if e.Path != Block {
-			verdict = fmt.Sprintf("meta mark set 0x%08x ct mark set meta mark accept", 100+int(e.Path))
-		}
 		family := "ip6"
 		if e.Source.Is4() {
 			family = "ip"
 			has4 = true
 		}
-		selectPath = append(selectPath, fmt.Sprintf("iifname %q %s saddr %s %s daddr %s %s dport %d %s", e.Ingress, family, e.Source, family, e.Destination, e.Protocol, e.Port, verdict))
+		match := fmt.Sprintf("iifname %q %s saddr %s %s daddr %s %s dport %d", e.Ingress, family, e.Source, family, e.Destination, e.Protocol, e.Port)
+		if e.Path != Block {
+			// Keep an established connection only on its original approved
+			// path. Rewriting its ct mark would silently move the packet
+			// while conntrack still holds the old NAT binding.
+			mark := fmt.Sprintf("0x%08x", 100+int(e.Path))
+			selectPath = append(selectPath,
+				match+" ct mark "+mark+" meta mark set "+mark+" accept",
+				match+" ct state new ct mark 0x00000000 meta mark set "+mark+" ct mark set meta mark accept")
+		}
+		// Includes an existing connection with a different mark, a foreign
+		// mark, or an unmarked established tuple. Never flush conntrack.
+		selectPath = append(selectPath, match+" drop")
 	}
 	if len(rows) > 0 {
 		chain("select_path", "filter", "prerouting", -150, selectPath)

@@ -1,0 +1,79 @@
+package integration
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os/exec"
+	"testing"
+	"time"
+)
+
+// Keep the same TCP and UDP sockets for both families through a policy
+// replacement. Do not send traffic in the lab's offline teardown interval.
+// Observe responses on the client so an exit change, reset or routing error
+// cannot masquerade as an intentional timeout.
+const liveSockets = `
+import socket, sys
+peers=[]
+for family,addr in [(socket.AF_INET,"198.51.100.10"),(socket.AF_INET6,"2001:db8:100::10")]:
+    for kind in (socket.SOCK_STREAM,socket.SOCK_DGRAM):
+        s=socket.socket(family,kind)
+        s.settimeout(3)
+        s.connect((addr,18080))
+        peers.append(s)
+for line in sys.stdin:
+    result=[]
+    for i,s in enumerate(peers):
+        s.settimeout(0.7 if line.strip()=="deny" else 3)
+        try:
+            s.sendall(b"stay")
+            body=s.recv(128)
+            if not body.startswith((b"Astay@",b"Bstay@")):
+                raise RuntimeError(body)
+            result.append(body[:1].decode())
+        except TimeoutError:
+            result.append("-")
+    print("".join(result),flush=True)
+`
+
+func holdSockets(t *testing.T, pid string) func(bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 50*time.Second)
+	cmd := exec.CommandContext(ctx, "/usr/bin/nsenter", "-t", pid, "-n", "/usr/bin/python3", "-I", "-u", "-c", liveSockets)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		input.Close()
+		defer cancel()
+		if err := cmd.Wait(); err != nil && !t.Failed() {
+			t.Error("socket peer", err)
+		}
+	})
+	scan := bufio.NewScanner(output)
+	return func(deny bool) {
+		t.Helper()
+		command, want := "read", "BABA"
+		if deny {
+			command, want = "deny", "----"
+		}
+		if _, err := fmt.Fprintln(input, command); err != nil {
+			t.Fatal(err)
+		}
+		if !scan.Scan() || scan.Text() != want {
+			t.Fatalf("established connections of %s: got %q want %q (read %v)", pid, scan.Text(), want, scan.Err())
+		}
+	}
+}

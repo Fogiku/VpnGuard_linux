@@ -178,3 +178,17 @@ func TestDualFeatures(t *testing.T) {
 		t.Fatal(p, err)
 	}
 }
+
+func TestNumericStateReadback(t *testing.T) {
+	for actual, expected := range map[string]string{
+		"ct state 0x8 ct mark 0x8": "ct state new ct mark 0x8",
+		"ct state new":             "ct state new",
+		"ct state 0xc":             "ct state 0xc",
+		"ct state 0x80":            "ct state 0x80",
+		"other state 0x8":          "other state 0x8",
+	} {
+		if got := strings.Join(nftFields(actual), " "); got != expected {
+			t.Fatalf("read-back %q: got %q want %q", actual, got, expected)
+		}
+	}
+}

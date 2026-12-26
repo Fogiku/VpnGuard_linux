@@ -224,6 +224,7 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 			t.Fatal("independent read-back", err)
 		}
 	}
+	var keepLAN, retireWG func(bool)
 	for _, split := range []bool{false, true} {
 		open, apply, undo := labPolicy(t, split)
 		e := open()
@@ -242,6 +243,11 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 		}
 		e = open()
 		run(e, apply)
+		if !split {
+			keepLAN, retireWG = holdSockets(t, lan), holdSockets(t, wg)
+		}
+		keepLAN(false)
+		retireWG(split)
 		probe(lan, "tcp", "B", true)
 		checkMark("ipv4", "10.1.0.2", "10.4.0.1")
 		checkMark("ipv6", "fd00:1::2", "fd00:1::2")

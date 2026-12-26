@@ -141,3 +141,39 @@ func TestSerializedAndFenced(t *testing.T) {
 		t.Fatal(err, b.writes)
 	}
 }
+
+func TestPreserveConnectionMarks(t *testing.T) {
+	for _, proto := range []string{"tcp", "udp"} {
+		for _, v6 := range []bool{false, true} {
+			e := rule()
+			e.Protocol = proto
+			if v6 {
+				e.Source = netip.MustParseAddr("fd00:1::2")
+				e.Destination = netip.MustParseAddr("2001:db8:100::10")
+			}
+			for _, path := range []Path{Block, ExitA, ExitB} {
+				e.Path = path
+				script, expected := render([]Entry{e})
+				for _, body := range []string{script, expected} {
+					if path == Block {
+						if strings.Contains(body, "ct mark") {
+							t.Fatal(body)
+						}
+						continue
+					}
+					mark := "0x00000065"
+					if path == ExitB {
+						mark = "0x00000066"
+					}
+					prefix := proto + " dport 18080 "
+					keep := strings.Index(body, prefix+"ct mark "+mark+" meta mark set "+mark+" accept")
+					admit := strings.Index(body, prefix+"ct state new ct mark 0x00000000 meta mark set "+mark+" ct mark set meta mark accept")
+					drop := strings.Index(body, prefix+"drop")
+					if keep < 0 || admit <= keep || drop <= admit || strings.Count(body, "ct mark set") != 1 {
+						t.Fatal(body)
+					}
+				}
+			}
+		}
+	}
+}
