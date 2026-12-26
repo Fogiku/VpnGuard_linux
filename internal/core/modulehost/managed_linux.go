@@ -38,10 +38,35 @@ func Resume(ctx context.Context, dir string, trust map[string]manifest.Key, prof
 // authorization and the live cgroup handle on each boot. A stored requirement
 // cannot be relaxed by omitting the handle after a crash.
 func ResumeWithIsolation(ctx context.Context, dir string, trust map[string]manifest.Key, profile string, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call, isolation moduleipc.Isolation) (*Managed, error) {
-	return resume(ctx, dir, trust, profile, policy, allow, call, isolation, nil)
+	return resume(ctx, dir, trust, profile, policy, allow, call, isolation, nil, nil)
 }
 
-func resume(ctx context.Context, dir string, trust map[string]manifest.Key, profile string, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call, isolation moduleipc.Isolation, supervisor *TrustSupervisor) (*Managed, error) {
+// Keep discovery and the locked launch check on the same admission policy.
+func (s State) checkLaunch(call lifecycle.Call, allow rpc.Authorize, isolation moduleipc.Isolation) error {
+	req := rpc.Request{APIVersion: 1, ModuleID: call.ModuleID, ProfileID: s.Desired.Profile, OperationID: call.OperationID, CorrelationID: call.CorrelationID, Generation: s.Desired.Generation}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	if !allow(rpc.Start, s.Desired.Profile, call.ModuleID) || !allow(rpc.Health, s.Desired.Profile, call.ModuleID) {
+		return rpc.Denied
+	}
+	if isolation.CheckFilesystem() != nil || s.FilesystemUID != 0 &&
+		(s.FilesystemUID != isolation.FilesystemUID || s.FilesystemGID != isolation.FilesystemGID) {
+		return rpc.Denied
+	}
+	if s.PermanentName != "" && s.PermanentName != isolation.PermanentName {
+		return rpc.Denied
+	}
+	if s.RequireNamespaces && !isolation.RequireNamespaces {
+		return rpc.Denied
+	}
+	if (s.RequireCgroup || isolation.RequireCgroup) && isolation.Cgroup == nil {
+		return rpc.Denied
+	}
+	return nil
+}
+
+func resume(ctx context.Context, dir string, trust map[string]manifest.Key, profile string, policy lifecycle.Policy, allow rpc.Authorize, call lifecycle.Call, isolation moduleipc.Isolation, supervisor *TrustSupervisor, expected *Desired) (*Managed, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -65,30 +90,16 @@ func resume(ctx context.Context, dir string, trust map[string]manifest.Key, prof
 	if err != nil {
 		return nil, err
 	}
-	if s.Desired.Profile != profile {
+	// A discovered dependency graph may only start the exact enrollment
+	// it verified. Compare while holding the intent lock, before reserving
+	// an attempt or launching any executable.
+	if s.Desired.Profile != profile || expected != nil && s.Desired != *expected {
 		return nil, rpc.Conflict
 	}
 	beforeAttempt := s
 	if s.Desired.Enabled {
-		req := rpc.Request{APIVersion: 1, ModuleID: call.ModuleID, ProfileID: profile, OperationID: call.OperationID, CorrelationID: call.CorrelationID, Generation: s.Desired.Generation}
-		if err := req.Validate(); err != nil {
+		if err := s.checkLaunch(call, allow, isolation); err != nil {
 			return nil, err
-		}
-		if !allow(rpc.Start, profile, call.ModuleID) || !allow(rpc.Health, profile, call.ModuleID) {
-			return nil, rpc.Denied
-		}
-		if isolation.CheckFilesystem() != nil || s.FilesystemUID != 0 &&
-			(s.FilesystemUID != isolation.FilesystemUID || s.FilesystemGID != isolation.FilesystemGID) {
-			return nil, rpc.Denied
-		}
-		if s.PermanentName != "" && s.PermanentName != isolation.PermanentName {
-			return nil, rpc.Denied
-		}
-		if s.RequireNamespaces && !isolation.RequireNamespaces {
-			return nil, rpc.Denied
-		}
-		if (s.RequireCgroup || isolation.RequireCgroup) && isolation.Cgroup == nil {
-			return nil, rpc.Denied
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
