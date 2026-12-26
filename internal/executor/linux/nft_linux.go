@@ -85,6 +85,18 @@ const (
 	active
 )
 
+// With -nn, nft may print the single NEW bit as a hexadecimal mask.
+// Only normalize the exact state expression, never a mark or a mixed mask.
+func nftFields(text string) []string {
+	fields := strings.Fields(text)
+	for i := 2; i < len(fields); i++ {
+		if fields[i-2] == "ct" && fields[i-1] == "state" && fields[i] == "0x8" {
+			fields[i] = "new"
+		}
+	}
+	return fields
+}
+
 func (n nft) tableState(ctx context.Context, p Program) (tableState, error) {
 	list, err := n.run(ctx, "nft", "", "list", "tables")
 	if err != nil {
@@ -101,7 +113,7 @@ func (n nft) tableState(ctx context.Context, p Program) (tableState, error) {
 		return absent, err
 	}
 	_, guard := render(nil)
-	got := strings.Fields(text)
+	got := nftFields(text)
 	if slices.Equal(got, strings.Fields(guard)) {
 		return guarded, nil
 	}

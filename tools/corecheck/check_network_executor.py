@@ -79,9 +79,17 @@ while True:
         sock = key.fileobj
         if key.data == socket.SOCK_STREAM:
             conn, peer = sock.accept()
-            with conn:
-                conn.settimeout(3)
-                conn.sendall(sys.argv[1].encode() + conn.recv(32) + b"@" + peer[0].encode())
+            poll.register(conn, selectors.EVENT_READ, peer[0])
+        elif isinstance(key.data, str):
+            try:
+                body = sock.recv(32)
+                if body:
+                    sock.sendall(sys.argv[1].encode() + body + b"@" + key.data.encode())
+                    continue
+            except ConnectionError:
+                pass
+            poll.unregister(sock)
+            sock.close()
         else:
             body, peer = sock.recvfrom(32)
             sock.sendto(sys.argv[1].encode() + body + b"@" + peer[0].encode(), peer)
@@ -102,7 +110,7 @@ def server(pid, label):
             proc.kill()
 
 
-def main(binary, recovery):
+def main(binary, recovery, *, veth_only=False):
     if (os.geteuid() != 0 or os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net")
             or run("ip", "-o", "link", "show").count(b"\n") != 1
             or run("nft", "list", "tables").strip()):
@@ -114,7 +122,11 @@ def main(binary, recovery):
         Path(f"/proc/sys/net/ipv4/conf/{name}/rp_filter").write_text("0")
     with peer() as lan, peer() as wg, peer() as a, peer() as b:
         link(lan, "vglan", 1)
-        wireguard(wg)
+        if veth_only:
+            print("LAB: two veth clients, WireGuard transport NOT tested", flush=True)
+            link(wg, "vgwg", 2)
+        else:
+            wireguard(wg)
         link(a, "vgouta", 3)
         link(b, "vgoutb", 4)
         # Explicit control path. Removing route 102 would otherwise leak to A.
@@ -139,4 +151,6 @@ def main(binary, recovery):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--veth-only"):
+        raise SystemExit("usage: check_network_executor.py INTEGRATION RECOVERY [--veth-only]")
+    main(sys.argv[1], sys.argv[2], veth_only=len(sys.argv) == 4)
