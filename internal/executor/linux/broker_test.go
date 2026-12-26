@@ -217,3 +217,43 @@ func TestPacketDeadlines(t *testing.T) {
 		t.Fatal("overflow", err)
 	}
 }
+
+func TestObservedSelectors(t *testing.T) {
+	compile := func(rows ...Entry) (Program, error) {
+		return Compile([32]byte{1}, 1, 2, netapi.Window{From: 1, Until: 60}, rows)
+	}
+	a, b := rule(), rule()
+	a.Until, b.Until = 30, 40
+	b.Path = ExitB
+	if _, err := compile(a, b); err != netapi.ErrConflict {
+		t.Fatal("different TTLs", err)
+	}
+	a.SourcePort = 50100
+	for _, rows := range [][]Entry{{a, b}, {b, a}} {
+		if _, err := compile(rows...); err != netapi.ErrConflict {
+			t.Fatal("wildcard overlap", err)
+		}
+	}
+	b.SourcePort = a.SourcePort
+	if _, err := compile(a, b); err != netapi.ErrConflict {
+		t.Fatal("same socket", err)
+	}
+	b.SourcePort++
+	p, err := compile(b, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := compile(a, b)
+	if err != nil || p.script != q.script {
+		t.Fatal("noncanonical", err)
+	}
+	for _, text := range []string{p.script, p.expected} {
+		if strings.Contains(text, "ct state new") || strings.Contains(text, "ct mark set") ||
+			!strings.Contains(text, "udp sport 50100 udp dport 18080 ct state established ct mark 0x00000065 meta mark set 0x00000065 accept") ||
+			!strings.Contains(text, "udp sport 50101 udp dport 18080 ct state established ct mark 0x00000066 meta mark set 0x00000066 accept") ||
+			!strings.Contains(text, `udp sport 50100 udp dport 18080 meta time >= "1970-01-01 00:00:30" drop`) ||
+			!strings.Contains(text, "udp sport 50101 udp dport 18080 drop") {
+			t.Fatal("unsafe observation projection", text)
+		}
+	}
+}

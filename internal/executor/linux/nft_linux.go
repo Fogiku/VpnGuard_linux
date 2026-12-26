@@ -85,13 +85,18 @@ const (
 	active
 )
 
-// With -nn, nft may print the single NEW bit as a hexadecimal mask.
+// With -nn, nft may print a single state bit as a hexadecimal mask.
 // Only normalize the exact state expression, never a mark or a mixed mask.
 func nftFields(text string) []string {
 	fields := strings.Fields(text)
 	for i := 2; i < len(fields); i++ {
-		if fields[i-2] == "ct" && fields[i-1] == "state" && fields[i] == "0x8" {
-			fields[i] = "new"
+		if fields[i-2] == "ct" && fields[i-1] == "state" {
+			switch fields[i] {
+			case "0x8":
+				fields[i] = "new"
+			case "0x2":
+				fields[i] = "established"
+			}
 		}
 	}
 	return fields

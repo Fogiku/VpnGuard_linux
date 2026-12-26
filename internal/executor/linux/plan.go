@@ -24,13 +24,16 @@ const (
 	ExitB
 )
 
-// Entry identifies one outbound selector. All source ports are covered.
+// Entry identifies one outbound selector.
 // No identifier, name or address from a wire command is interpolated.
 type Entry struct {
 	Ingress, Protocol   string
 	Source, Destination netip.Addr
 	Port                uint16
 	Path                Path
+	// A nonzero source port restricts this entry to an already established,
+	// marked connection. Zero is the static policy for all source ports.
+	SourcePort uint16 `json:",omitempty"`
 	// Optional earlier deadline, e.g. a DNS binding or classification lease.
 	// Zero inherits the program deadline. Never extend the program window.
 	Until int64
@@ -68,7 +71,7 @@ func Compile(policy [32]byte, epoch, generation uint64, w netapi.Window, entries
 	}
 	rows := slices.Clone(entries)
 	slices.SortFunc(rows, func(a, b Entry) int {
-		return cmp.Or(cmp.Compare(a.Ingress, b.Ingress), a.Source.Compare(b.Source), a.Destination.Compare(b.Destination), cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Port, b.Port))
+		return cmp.Or(cmp.Compare(a.Ingress, b.Ingress), a.Source.Compare(b.Source), a.Destination.Compare(b.Destination), cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Port, b.Port), cmp.Compare(a.SourcePort, b.SourcePort))
 	})
 	features := netapi.Linux | netapi.Conntrack
 	for i, e := range rows {
@@ -85,7 +88,12 @@ func Compile(policy [32]byte, epoch, generation uint64, w netapi.Window, entries
 		}
 		if i > 0 {
 			prev := rows[i-1]
-			prev.Path = e.Path
+			// An earlier deadline is not a disambiguator. For each endpoint
+			// the wildcard sorts first and overlaps every exact source port.
+			prev.Path, prev.Until = e.Path, e.Until
+			if prev.SourcePort == 0 {
+				prev.SourcePort = e.SourcePort
+			}
 			if prev == e {
 				return Program{}, netapi.ErrConflict
 			}
@@ -157,7 +165,11 @@ func render(rows []Entry, window netapi.Window) (string, string) {
 			family = "ip"
 			has4 = true
 		}
-		match := fmt.Sprintf("iifname %q %s saddr %s %s daddr %s %s dport %d", e.Ingress, family, e.Source, family, e.Destination, e.Protocol, e.Port)
+		match := fmt.Sprintf("iifname %q %s saddr %s %s daddr %s", e.Ingress, family, e.Source, family, e.Destination)
+		if e.SourcePort != 0 {
+			match += fmt.Sprintf(" %s sport %d", e.Protocol, e.SourcePort)
+		}
+		match += fmt.Sprintf(" %s dport %d", e.Protocol, e.Port)
 		if e.Until != 0 {
 			selectPath = append(selectPath, fmt.Sprintf("%s meta time >= %q drop", match, stamp(e.Until)))
 		}
@@ -166,9 +178,15 @@ func render(rows []Entry, window netapi.Window) (string, string) {
 			// path. Rewriting its ct mark would silently move the packet
 			// while conntrack still holds the old NAT binding.
 			mark := fmt.Sprintf("0x%08x", 100+int(e.Path))
-			selectPath = append(selectPath,
-				match+" ct mark "+mark+" meta mark set "+mark+" accept",
-				match+" ct state new ct mark 0x00000000 meta mark set "+mark+" ct mark set meta mark accept")
+			if e.SourcePort != 0 {
+				// Observing a socket is not permission to create another,
+				// even on reuse of exactly the same five-tuple.
+				selectPath = append(selectPath, match+" ct state established ct mark "+mark+" meta mark set "+mark+" accept")
+			} else {
+				selectPath = append(selectPath,
+					match+" ct mark "+mark+" meta mark set "+mark+" accept",
+					match+" ct state new ct mark 0x00000000 meta mark set "+mark+" ct mark set meta mark accept")
+			}
 		}
 		// Includes an existing connection with a different mark, a foreign
 		// mark, or an unmarked established tuple. Never flush conntrack.
