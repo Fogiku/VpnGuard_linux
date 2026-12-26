@@ -1,16 +1,19 @@
-// Package runtimehost runs a single isolated probe-pool profile on Linux.
+// Package runtimehost runs isolated probe-pool profiles on Linux.
 // The database and the simulated executor use independent directories.
 package runtimehost
 
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
 	"vpnguard/internal/core/config"
+	"vpnguard/internal/core/operation"
 	"vpnguard/internal/core/pilot"
 	"vpnguard/internal/core/profile"
 	"vpnguard/internal/core/simulator"
@@ -47,14 +50,61 @@ func checkRoot(root string) error {
 // Init only provisions a new directory. Publish the active SQLite slot last.
 // A partial installation is preserved for inspection, never repaired by Run.
 func Init(ctx context.Context, root string) error {
+	return provision(ctx, root, []string{"home"}, false)
+}
+
+// InitFleet provisions a dedicated store with one simulator per scope.
+// It deliberately uses a different layout from the original pilot so
+// that an older binary cannot run a fleet directory as a single profile.
+func InitFleet(ctx context.Context, root string, profiles []string) error {
+	return provision(ctx, root, profiles, true)
+}
+
+func checkedProfiles(names []string) ([]string, error) {
+	if len(names) == 0 || len(names) > pilot.MaxProfiles {
+		return nil, operation.ErrInvalid
+	}
+	names = slices.Clone(names)
+	slices.Sort(names)
+	opts, _ := layout("")
+	for i, name := range names {
+		// The v1 schema only accepts single-component ASCII identifiers.
+		if _, err := config.New(name, config.Revision{Settings: opts.Baseline}); err != nil {
+			return nil, err
+		}
+		if i > 0 && names[i-1] == name {
+			return nil, operation.ErrConflict
+		}
+	}
+	return names, nil
+}
+
+func profileLayout(root, name string, fleet bool) (pilot.Options, simulator.Pool) {
+	opts, pool := layout(root)
+	if fleet {
+		opts.Scope = name
+		pool.Directory = filepath.Join(root, "profiles", name)
+	}
+	return opts, pool
+}
+
+func provision(ctx context.Context, root string, names []string, fleet bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := checkRoot(root); err != nil {
 		return err
 	}
-	opts, pool := layout(root)
-	for _, dir := range []string{root, opts.Directory, pool.Directory} {
+	names, err := checkedProfiles(names)
+	if err != nil {
+		return err
+	}
+	opts, _ := layout(root)
+	dirs := []string{root, opts.Directory}
+	if fleet {
+		dirs = append(dirs, filepath.Join(root, "profiles"))
+	}
+	for _, dir := range dirs {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			return err
 		}
@@ -63,13 +113,66 @@ func Init(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	if err = errors.Join(db.InitScope(ctx, opts.Scope, profile.Normalized(opts.Scope, opts.Baseline)), db.Close()); err != nil {
+	for _, name := range names {
+		o, pool := profileLayout(root, name, fleet)
+		if err = os.Mkdir(pool.Directory, 0700); err != nil {
+			break
+		}
+		if err = db.InitScope(ctx, name, profile.Normalized(name, o.Baseline)); err != nil {
+			break
+		}
+		if err = pool.Init(ctx, name, o.Epoch, o.Baseline); err != nil {
+			break
+		}
+	}
+	if err = errors.Join(err, db.Close()); err != nil {
 		return err
 	}
-	if err = pool.Init(ctx, opts.Scope, opts.Epoch, opts.Baseline); err != nil {
-		return err
+	// The active slot is the last publication. Persist directory entries
+	// for every independent simulator before allowing any worker to run.
+	for _, dir := range []string{dirs[len(dirs)-1], root} {
+		f, err := os.Open(dir)
+		if err != nil {
+			return err
+		}
+		if err = errors.Join(f.Sync(), f.Close()); err != nil {
+			return err
+		}
 	}
 	return store.Select(ctx, opts.Directory, "", store.Original)
+}
+
+func profileNames(root string, fleet bool) ([]string, error) {
+	if err := checkRoot(root); err != nil {
+		return nil, err
+	}
+	if err := private(root, true); err != nil {
+		return nil, err
+	}
+	profiles := filepath.Join(root, "profiles")
+	other := profiles
+	if fleet {
+		other = filepath.Join(root, "simulator")
+	}
+	if _, err := os.Lstat(other); !errors.Is(err, os.ErrNotExist) {
+		return nil, store.ErrIntegrity
+	}
+	if !fleet {
+		return []string{"home"}, nil
+	}
+	if err := private(profiles, true); err != nil {
+		return nil, err
+	}
+	d, err := os.Open(profiles)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	names, err := d.Readdirnames(pilot.MaxProfiles + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return checkedProfiles(names)
 }
 
 func private(path string, directory bool) error {
@@ -117,20 +220,32 @@ func checkLayout(root string, opts pilot.Options, pool simulator.Pool) error {
 	if err := checkRoot(root); err != nil {
 		return err
 	}
-	for _, dir := range []string{root, opts.Directory, pool.Directory} {
+	if err := checkPool(pool); err != nil {
+		return err
+	}
+	return checkDatabase(root, opts.Directory)
+}
+
+func checkPool(pool simulator.Pool) error {
+	if err := private(pool.Directory, true); err != nil {
+		return err
+	}
+	return private(filepath.Join(pool.Directory, "pool.json"), false)
+}
+
+func checkDatabase(root, directory string) error {
+	for _, dir := range []string{root, directory} {
 		if err := private(dir, true); err != nil {
 			return err
 		}
 	}
-	for _, path := range []string{filepath.Join(opts.Directory, "active"), filepath.Join(pool.Directory, "pool.json")} {
-		if err := private(path, false); err != nil {
-			return err
-		}
+	if err := private(filepath.Join(directory, "active"), false); err != nil {
+		return err
 	}
 	// Check SQLite sidecars too. WithActive selects and validates the actual
 	// slot under its directory lock, including after an interrupted write.
 	for _, slot := range []store.Slot{store.Original, store.Restored} {
-		db := filepath.Join(opts.Directory, string(slot))
+		db := filepath.Join(directory, string(slot))
 		if err := private(db, false); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

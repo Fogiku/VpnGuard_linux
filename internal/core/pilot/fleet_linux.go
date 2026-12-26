@@ -21,6 +21,21 @@ const MaxProfiles = 64
 // startup. Each profile has its own queue and single worker. A worker failure
 // stops the whole fleet before the directory can be acquired again.
 func RunFleet(ctx context.Context, owners ...*Owner) error {
+	return runFleet(ctx, nil, owners)
+}
+
+// WithFleet runs one dependent task after all owners in a dedicated store
+// recover. Returning from the task stops the fleet. If a worker exits first
+// the task must honor cancellation. Hold the store lock until both the task
+// and all workers have returned, including on failure.
+func WithFleet(ctx context.Context, use func(context.Context) error, owners ...*Owner) error {
+	if use == nil {
+		return op.ErrInvalid
+	}
+	return runFleet(ctx, use, owners)
+}
+
+func runFleet(ctx context.Context, use func(context.Context) error, owners []*Owner) error {
 	if len(owners) == 0 || len(owners) > MaxProfiles || owners[0] == nil {
 		return op.ErrInvalid
 	}
@@ -41,6 +56,15 @@ func RunFleet(ctx context.Context, owners ...*Owner) error {
 		return err
 	}
 	return store.WithActive(ctx, opts.Directory, func(db *store.Store) error {
+		if use != nil {
+			scopes := make([]string, len(owners))
+			for i, o := range owners {
+				scopes[i] = o.opts.Scope
+			}
+			if err := db.CheckScopes(ctx, scopes); err != nil {
+				return err
+			}
+		}
 		// Check before recovery can contact an executor or change a checkpoint.
 		for _, o := range owners {
 			if err := handoverBarrier(ctx, db, o.opts.Scope); err != nil {
@@ -74,8 +98,9 @@ func RunFleet(ctx context.Context, owners ...*Owner) error {
 		if err != nil {
 			return err
 		}
-		var workers sync.WaitGroup
+		var workers, task sync.WaitGroup
 		var running bool
+		var taskErr error
 		failures := make([]error, len(owners))
 		err = plan.Run(life, opts.Timeout, opts.Timeout, func(boot context.Context, _ []services.Failure) error {
 			// Publish readiness together. A short lease may have expired
@@ -104,6 +129,12 @@ func RunFleet(ctx context.Context, owners ...*Owner) error {
 					}
 				})
 			}
+			if use != nil {
+				task.Go(func() {
+					defer stop()
+					taskErr = use(life)
+				})
+			}
 			return nil
 		})
 		stop()
@@ -111,6 +142,7 @@ func RunFleet(ctx context.Context, owners ...*Owner) error {
 		for _, o := range owners {
 			o.drain()
 		}
+		task.Wait()
 		for _, o := range owners {
 			o.reads.Wait()
 		}
@@ -121,7 +153,7 @@ func RunFleet(ctx context.Context, owners ...*Owner) error {
 			defer cancel()
 			err = errors.Join(err, showPending(poll, db, byScope))
 		}
-		return errors.Join(err, errors.Join(failures...))
+		return errors.Join(err, taskErr, errors.Join(failures...))
 	})
 }
 

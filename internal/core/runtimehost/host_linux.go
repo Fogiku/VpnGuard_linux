@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
+	"slices"
 	"time"
 
 	"vpnguard/internal/core/config"
@@ -31,82 +33,173 @@ type Event struct {
 	Generation uint64       `json:"generation"`
 }
 
-// withOwner uses the same recovery barrier for the long-running service and
-// offline edits. On orderly shutdown stop dependent work before the owner.
-// In the other direction a worker failure cancels and joins dependent work.
-func withOwner(ctx context.Context, root string, use func(context.Context, *pilot.Owner) error) (err error) {
-	if err = ctx.Err(); err != nil {
+// ProfileState names the verified generation and revision of one scope.
+type ProfileState struct {
+	Scope      string `json:"scope"`
+	Revision   uint64 `json:"revision"`
+	Generation uint64 `json:"generation"`
+}
+
+type FleetEvent struct {
+	Schema   string         `json:"schema"`
+	State    kernel.State   `json:"state"`
+	Profiles []ProfileState `json:"profiles"`
+}
+
+// The inventory, SQLite lock, recovery barrier and workers are shared by
+// both offline commands and the long-running supervisor.
+func withProfiles(ctx context.Context, root string, fleet bool, use func(context.Context, []string, []*pilot.Owner) error) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	opts, pool := layout(root)
-	if err = checkLayout(root, opts, pool); err != nil {
-		return err
-	}
-	o, err := pilot.New(opts, pool)
+	names, err := profileNames(root, fleet)
 	if err != nil {
 		return err
 	}
-	life, stop := context.WithCancel(context.WithoutCancel(ctx))
-	work, cancel := context.WithCancel(ctx)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- o.Run(life)
-		cancel()
-	}()
-	defer func() {
-		stop()
-		err = errors.Join(err, <-done)
-	}()
-	select {
-	case <-work.Done():
-		return work.Err()
-	case <-time.After(timeout):
-		return context.DeadlineExceeded
-	case <-o.Ready():
-		if err = work.Err(); err != nil {
+	owners := make([]*pilot.Owner, len(names))
+	for i, name := range names {
+		opts, pool := profileLayout(root, name, fleet)
+		if i == 0 {
+			err = checkLayout(root, opts, pool)
+		} else {
+			err = checkPool(pool)
+		}
+		if err != nil {
 			return err
 		}
-		return use(work, o)
+		owners[i], err = pilot.New(opts, pool)
+		if err != nil {
+			return err
+		}
 	}
+	return pilot.WithFleet(ctx, func(work context.Context) error { return use(work, names, owners) }, owners...)
 }
 
-func bounded(ctx context.Context, hook func(context.Context) error) error {
-	call, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	return errors.Join(hook(call), call.Err())
-}
-
-// Run publishes a verified snapshot at startup. No edits are accepted while
-// the service owns the directory. Stopped acknowledges a clean release.
+// Run retains the original directory layout and v1 event schema.
 func Run(ctx context.Context, root string, service Service, notify func(Event) error) error {
-	var event Event
-	err := withOwner(ctx, root, func(ctx context.Context, o *pilot.Owner) (err error) {
-		if notify == nil {
-			return operation.ErrInvalid
+	var deps []Service
+	if service != nil {
+		deps = []Service{service}
+	}
+	var emit func(FleetEvent) error
+	if notify != nil {
+		emit = func(event FleetEvent) error {
+			p := event.Profiles[0]
+			return notify(Event{Schema: "vpnguard.core-pilot.v1", State: event.State, Revision: p.Revision, Generation: p.Generation})
 		}
-		if service != nil {
-			if err = bounded(ctx, service.Start); err != nil {
+	}
+	return run(ctx, root, false, deps, emit)
+}
+
+// RunFleet starts required services in the caller's dependency order. A
+// successful Start requires Stop, including on a later health failure. Close
+// consumes accepted handles even when the directory fails to open.
+// Stop and Close run in reverse order while the directory remains locked.
+// At most MaxServices handles are accepted. Callers retain oversized lists.
+func RunFleet(ctx context.Context, root string, services []Service, notify func(FleetEvent) error) error {
+	return run(ctx, root, true, services, notify)
+}
+
+const MaxServices = 64
+
+// A nil pointer inside an interface must not be passed to any hook.
+// Reject duplicate service handles without closing the same handle twice.
+func serviceList(input []Service) ([]Service, error) {
+	if len(input) > MaxServices {
+		return nil, operation.ErrInvalid
+	}
+	var err error
+	seen := make(map[Service]bool, len(input))
+	var services []Service
+	for _, s := range input {
+		v := reflect.ValueOf(s)
+		if !v.IsValid() || v.Kind() == reflect.Pointer && v.IsNil() {
+			err = operation.ErrInvalid
+			continue
+		}
+		if v.Kind() == reflect.Pointer {
+			if seen[s] {
+				err = operation.ErrConflict
+				continue
+			}
+			seen[s] = true
+		}
+		services = append(services, s)
+	}
+	return services, err
+}
+
+func run(ctx context.Context, root string, fleet bool, input []Service, notify func(FleetEvent) error) (err error) {
+	services, err := serviceList(input)
+	started := 0
+	shutdown := func() error {
+		stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+		var result error
+		for i := started - 1; i >= 0; i-- {
+			if e := services[i].Stop(stop); e != nil {
+				result = errors.Join(result, fmt.Errorf("stop service %d: %w", i, e))
+			}
+		}
+		for i := len(services) - 1; i >= 0; i-- {
+			if e := services[i].Close(); e != nil {
+				result = errors.Join(result, fmt.Errorf("close service %d: %w", i, e))
+			}
+		}
+		return errors.Join(result, stop.Err())
+	}
+	if err != nil || notify == nil {
+		if err == nil {
+			err = operation.ErrInvalid
+		}
+		return errors.Join(err, shutdown())
+	}
+	var event FleetEvent
+	consumed := false
+	err = withProfiles(ctx, root, fleet, func(ctx context.Context, names []string, owners []*pilot.Owner) (err error) {
+		consumed = true
+		defer func() { err = errors.Join(err, shutdown()) }()
+		profiles := make([]ProfileState, len(owners))
+		check := func(call context.Context) error {
+			for i, s := range services {
+				if e := call.Err(); e != nil {
+					return e
+				}
+				if e := s.Check(call); e != nil {
+					return fmt.Errorf("check service %d: %w", i, e)
+				}
+			}
+			for i, o := range owners {
+				status := o.Status()
+				d, desired := status.Views.Get(state.Desired)
+				v, observed := status.Views.Get(state.Observed)
+				if !status.Ready || !desired || !observed || v.Digest != d.Digest {
+					return fmt.Errorf("%s: %w", names[i], state.ErrUnverified)
+				}
+				profiles[i] = ProfileState{Scope: names[i], Revision: d.Version.Revision, Generation: d.Version.Generation}
+			}
+			return call.Err()
+		}
+		// Each pass has one shared deadline, independent of service count.
+		boot, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		for i, s := range services {
+			if err = boot.Err(); err != nil {
 				return err
 			}
-			defer func() {
-				err = errors.Join(err, bounded(context.WithoutCancel(ctx), service.Stop))
-			}()
-			if err = bounded(ctx, service.Check); err != nil {
-				return err
+			if err = s.Start(boot); err != nil {
+				return fmt.Errorf("start service %d: %w", i, err)
 			}
+			started++
 		}
-		s := o.Status()
-		d, desired := s.Views.Get(state.Desired)
-		v, observed := s.Views.Get(state.Observed)
-		if !s.Ready || !desired || !observed || v.Digest != d.Digest {
-			return state.ErrUnverified
-		}
-		if err = ctx.Err(); err != nil {
+		if err = check(boot); err != nil {
 			return err
 		}
-		event = Event{Schema: "vpnguard.core-pilot.v1", State: kernel.Ready, Revision: d.Version.Revision, Generation: d.Version.Generation}
-		if err = notify(event); err != nil {
+		cancel()
+		event = FleetEvent{Schema: "vpnguard.core-fleet.v1", State: kernel.Ready, Profiles: slices.Clone(profiles)}
+		ready := event
+		ready.Profiles = slices.Clone(event.Profiles)
+		if err = notify(ready); err != nil {
 			return err
 		}
 		tick := time.NewTicker(2 * time.Second)
@@ -116,19 +209,20 @@ func Run(ctx context.Context, root string, service Service, notify func(Event) e
 			case <-ctx.Done():
 				return nil
 			case <-tick.C:
-				if !o.Status().Ready {
-					return pilot.ErrNotReady
+				call, done := context.WithTimeout(ctx, timeout)
+				err = check(call)
+				done()
+				if ctx.Err() != nil {
+					return nil
 				}
-				if service != nil {
-					if err = bounded(ctx, service.Check); err != nil {
-						return err
-					}
+				if err != nil {
+					return err
 				}
 			}
 		}
 	})
-	if service != nil {
-		err = errors.Join(err, service.Close())
+	if !consumed {
+		return errors.Join(err, shutdown())
 	}
 	if err != nil {
 		return err
@@ -140,7 +234,22 @@ func Run(ctx context.Context, root string, service Service, notify func(Event) e
 // Set is a single offline edit by the directory owner. The command key is
 // public idempotency metadata. Neither identity nor epoch comes from the CLI.
 func Set(ctx context.Context, root string, base uint64, parallel uint16, timeoutMS uint32, token string) error {
-	return withOwner(ctx, root, func(ctx context.Context, o *pilot.Owner) error {
+	return set(ctx, root, false, "home", base, parallel, timeoutMS, token)
+}
+
+// SetProfile serializes an offline change with startup and recovery of all
+// scopes. Never apply to a subset when the rest of the inventory is unsafe.
+func SetProfile(ctx context.Context, root, scope string, base uint64, parallel uint16, timeoutMS uint32, token string) error {
+	return set(ctx, root, true, scope, base, parallel, timeoutMS, token)
+}
+
+func set(ctx context.Context, root string, fleet bool, scope string, base uint64, parallel uint16, timeoutMS uint32, token string) error {
+	return withProfiles(ctx, root, fleet, func(ctx context.Context, names []string, owners []*pilot.Owner) error {
+		i, ok := slices.BinarySearch(names, scope)
+		if !ok {
+			return operation.ErrInvalid
+		}
+		o := owners[i]
 		req := config.Request{ExpectedRevision: base, Reason: "adjust simulated pool limits",
 			Settings: config.Settings{Schema: 1, Parallel: parallel, TimeoutMS: timeoutMS}}
 		plan, err := o.Preview(req)
