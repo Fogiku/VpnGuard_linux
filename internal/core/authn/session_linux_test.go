@@ -210,3 +210,41 @@ func TestUnixModuleProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPeerPollInterrupted(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		event    int16
+		want     bool
+		attempts int
+	}{
+		{"signal", nil, 0, true, 2},
+		{"half-closed", nil, unix.POLLRDHUP, false, 2},
+		{"closed", nil, unix.POLLHUP, false, 2},
+		{"invalid", unix.EBADF, 0, false, 2},
+		{"persistent", unix.EINTR, 0, false, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			got := peerConnected(7, func(fds []unix.PollFd, timeout int) (int, error) {
+				calls++
+				if len(fds) != 1 || fds[0] != (unix.PollFd{Fd: 7, Events: unix.POLLRDHUP}) || timeout != 0 {
+					t.Fatal("invalid retry", fds, timeout)
+				}
+				if calls == 1 {
+					fds[0].Revents = unix.POLLERR
+					return -1, unix.EINTR
+				}
+				if tc.event != 0 {
+					fds[0].Revents = tc.event
+					return 1, nil
+				}
+				return 0, tc.err
+			})
+			if got != tc.want || calls != tc.attempts {
+				t.Fatal(got, calls)
+			}
+		})
+	}
+}

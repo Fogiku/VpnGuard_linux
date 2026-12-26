@@ -20,6 +20,20 @@ type Session struct {
 	expires   time.Time
 }
 
+// A signal (including Go scheduler preemption) can interrupt ppoll even
+// with zero timeout. Retry only EINTR while RawConn still pins the same
+// descriptor. Persistent interruption and every socket event fail closed.
+func peerConnected(fd int32, poll func([]unix.PollFd, int) (int, error)) bool {
+	for range 4 {
+		fds := []unix.PollFd{{Fd: fd, Events: unix.POLLRDHUP}}
+		count, err := poll(fds, 0)
+		if err != unix.EINTR {
+			return err == nil && count == 0 && fds[0].Revents == 0
+		}
+	}
+	return false
+}
+
 // peer requires a connected Unix stream. RawConn pins the descriptor while
 // checking the kernel credentials captured at connect. Poll never consumes
 // a request, and treats even a half-closed client as a lost session.
@@ -46,8 +60,7 @@ func peer(conn *net.UnixConn) *unix.Ucred {
 		if err != nil || cred.Pid <= 0 {
 			return
 		}
-		fds := []unix.PollFd{{Fd: int32(n), Events: unix.POLLRDHUP}}
-		if count, err := unix.Poll(fds, 0); err != nil || count != 0 {
+		if !peerConnected(int32(n), unix.Poll) {
 			return
 		}
 		result = cred
