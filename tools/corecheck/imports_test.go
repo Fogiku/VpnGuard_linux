@@ -32,7 +32,7 @@ var edges = map[string][]string{
 	"internal/core/update":           {"internal/core/store"},
 	"internal/core/updatesupervisor": {"internal/core/update"},
 	"cmd/vpnguard-updater":           {"internal/core/update", "internal/core/updatesupervisor"},
-	"internal/core/integration":      {"internal/core/runtimehost", "internal/core/update", "internal/core/updatesupervisor", "internal/core/disklimit", "internal/core/remoteaudit", "internal/executor/linux", "internal/core/routing", "internal/netapi", "internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/integration":      {"internal/core/management", "internal/core/routebridge", "internal/core/runtimehost", "internal/core/update", "internal/core/updatesupervisor", "internal/core/disklimit", "internal/core/remoteaudit", "internal/executor/linux", "internal/core/routing", "internal/netapi", "internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
 	"internal/core/lifecycle":        {"contracts"},
 	"internal/core/multirecovery":    {"internal/core/recovery", "internal/core/operation"},
 	"internal/core/moduleloader":     {"contracts"},
@@ -51,7 +51,10 @@ var edges = map[string][]string{
 	"internal/core/recovery":         {"internal/core/operation", "internal/core/kernel"},
 	"internal/core/reconcile":        {"internal/core/state"},
 	"internal/core/store":            {"contracts", "internal/core/kernel", "internal/core/operation"},
-	"internal/core/management":       {"contracts", "internal/core/kernel"},
+	"internal/core/management":       {"contracts", "internal/core/kernel", "internal/core/pilot", "internal/core/config", "internal/core/state", "internal/core/operation"},
+	"internal/core/routebridge":      {"internal/core/routing", "internal/executor/linux", "internal/netapi"},
+	"internal/gateway":               {"contracts"},
+	"cmd/vpnguard-gateway":           {"internal/gateway"},
 	"internal/netapi":                {"contracts"},
 	"internal/executor/broker":       {"internal/netapi", "contracts"},
 	"internal/executor/linux":        {"internal/netapi", "contracts"},
@@ -100,14 +103,20 @@ func allowed(dir, target string) bool {
 				return false
 			}
 		}
-		pure := from == "internal/core/multirecovery" || from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
+		if (from == "internal/gateway" || from == "cmd/vpnguard-gateway") && (target == "os/exec" || target == "plugin" || target == "syscall" || target == "database/sql") {
+			return false
+		}
+		if from == "internal/gateway" && target == "os" {
+			return false
+		}
+		pure := from == "internal/core/management" || from == "internal/core/multirecovery" || from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
 		if from == "internal/core/update" || from == "internal/core/runtimehost" || from == "internal/core/simulator" || from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
 				return false
 			}
 		}
-		if from == "contracts" || from == "internal/core/routing" || pure {
+		if from == "contracts" || from == "internal/core/routing" || from == "internal/core/routebridge" || pure {
 			switch target {
 			case "os", "os/exec", "syscall", "net", "net/http", "plugin":
 				return false
@@ -208,6 +217,12 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/multirecovery", "os", false},
 		{"cmd/vpnguard-core", "vpnguard/internal/core/updatesupervisor", false},
 		{"cmd/vpnguard-updater", "vpnguard/internal/core/updatesupervisor", true},
+		{"internal/gateway", "vpnguard/internal/core/management", false},
+		{"internal/gateway", "vpnguard/internal/executor/linux", false},
+		{"internal/gateway", "os/exec", false},
+		{"internal/core/management", "net", false},
+		{"internal/core/routebridge", "net", false},
+		{"internal/core/routebridge", "os/exec", false},
 		{"cmd/vpnguard-updater", "os/exec", false},
 		{"internal/core/update", "os/exec", false},
 		{"internal/core/update", "vpnguard/internal/core/updatesupervisor", false},
