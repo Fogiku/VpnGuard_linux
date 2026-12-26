@@ -18,12 +18,16 @@ import (
 
 // The harness assigns one home profile to LAN and WG, then moves WG
 // to a second independent profile with its own tcp/udp and DNS decisions.
-func labPolicy(t *testing.T, split bool) (func() *linux.Executor, netapi.Command, netapi.Command) {
+func labPolicy(t *testing.T, split bool, tcpDeadline int64) (func() *linux.Executor, netapi.Command, netapi.Command, routing.Frame) {
 	t.Helper()
 	now := time.Now().Unix()
 	members := []routing.Member{{Client: "one", Ingress: "lan"}, {Client: "two", Ingress: "wg"}}
 	destinations := []netip.Addr{netip.MustParseAddr("198.51.100.10"), netip.MustParseAddr("2001:db8:100::10")}
 	var candidates []routing.Candidate
+	answerEnd := now + 60
+	if tcpDeadline != 0 {
+		answerEnd = tcpDeadline
+	}
 	home := routing.Fence{Scope: "home", Base: 1, Generation: 2, Epoch: 1}
 	other := home
 	other.Scope = "work"
@@ -42,7 +46,7 @@ func labPolicy(t *testing.T, split bool) (func() *linux.Executor, netapi.Command
 			web := routing.Rule{ID: "web" + suffix, Source: "manual", Priority: 1, Domain: "lab.example", Protocol: "tcp", Direction: "out", Src: netip.PrefixFrom(src, 0), Dst: netip.PrefixFrom(dst, dst.BitLen()), FirstPort: 18080, LastPort: 18080, Target: routing.Target{Action: routing.Route, Exit: exit}}
 			c.Rules = append(c.Rules, web)
 			for _, m := range ms {
-				c.Answers = append(c.Answers, routing.Answer{Scope: f.Scope, Member: m, Generation: f.Generation, Producer: "dns", Name: "lab.example", Address: dst, Observed: now, Expires: now + 60})
+				c.Answers = append(c.Answers, routing.Answer{Scope: f.Scope, Member: m, Generation: f.Generation, Producer: "dns", Name: "lab.example", Address: dst, Observed: now, Expires: answerEnd})
 			}
 			if f == home {
 				udp := web
@@ -101,7 +105,11 @@ func labPolicy(t *testing.T, split bool) (func() *linux.Executor, netapi.Command
 					default:
 						t.Fatal("unsupported decision", d)
 					}
-					entries = append(entries, linux.Entry{Ingress: "vg" + m.Ingress, Source: src, Destination: dst, Protocol: proto, Port: f.DstPort, Path: path})
+					var until int64
+					if path != linux.Block {
+						until = p.NextFlowChange(f, now)
+					}
+					entries = append(entries, linux.Entry{Until: until, Ingress: "vg" + m.Ingress, Source: src, Destination: dst, Protocol: proto, Port: f.DstPort, Path: path})
 				}
 			}
 		}
@@ -131,7 +139,7 @@ func labPolicy(t *testing.T, split bool) (func() *linux.Executor, netapi.Command
 		}
 		return q
 	}
-	return open, command(netapi.Apply), command(netapi.Compensate)
+	return open, command(netapi.Apply), command(netapi.Compensate), routing.Frame{Sequence: 1, Policies: profiles, Active: routing.ActivePolicy{Fence: home, From: w.From, Until: w.Until, Up: map[string]bool{"a": true, "b": true}}}
 }
 
 const sendPacket = `
@@ -149,7 +157,7 @@ with socket.socket(family,type=socket.SOCK_STREAM if sys.argv[1]=="tcp" else soc
 
 func TestLabProjection(t *testing.T) {
 	for _, split := range []bool{false, true} {
-		_, apply, undo := labPolicy(t, split)
+		_, apply, undo, _ := labPolicy(t, split, 0)
 		if apply.Validate() != nil || undo.Validate() != nil || apply.PlanDigest == undo.PlanDigest {
 			t.Fatal("unstaged lab policy")
 		}
@@ -224,9 +232,9 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 			t.Fatal("independent read-back", err)
 		}
 	}
-	var keepLAN, retireWG func(bool)
+	var keepLAN, retireWG func(string) []routing.Sample
 	for _, split := range []bool{false, true} {
-		open, apply, undo := labPolicy(t, split)
+		open, apply, undo, _ := labPolicy(t, split, 0)
 		e := open()
 		for _, pid := range []string{lan, wg} {
 			probe(pid, "tcp", "A", false)
@@ -246,8 +254,12 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 		if !split {
 			keepLAN, retireWG = holdSockets(t, lan), holdSockets(t, wg)
 		}
-		keepLAN(false)
-		retireWG(split)
+		keepLAN("BABA")
+		if split {
+			retireWG("----")
+		} else {
+			retireWG("BABA")
+		}
 		probe(lan, "tcp", "B", true)
 		checkMark("ipv4", "10.1.0.2", "10.4.0.1")
 		checkMark("ipv6", "fd00:1::2", "fd00:1::2")
@@ -274,4 +286,19 @@ func TestIsolatedPolicyPackets(t *testing.T) {
 			t.Fatal("replayed after undo", err)
 		}
 	}
+	// Revoke only TCP without any intervention by the host. A surviving
+	// UDP socket proves the timeout wasn't caused by a broken lab.
+	until := time.Now().Unix() + 5
+	open, apply, undo, frame := labPolicy(t, false, until)
+	e := open()
+	run(e, apply)
+	frame.Samples = keepLAN("BABA")
+	if time.Now().Unix() >= until {
+		t.Fatal("missed pre-expiry measurement")
+	}
+	watchLabTTL(t, frame, until)
+	keepLAN("-A-A")
+	probe(lan, "tcp", "blocked", true)
+	probe(lan, "udp", "A", true)
+	run(e, undo)
 }
