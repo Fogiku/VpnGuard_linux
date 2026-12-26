@@ -39,6 +39,7 @@ type Instance struct {
 	allow     rpc.Authorize
 	delivery  sync.Mutex
 	position  events.Position
+	consumer  string
 }
 
 // Restore takes the directory lock for the lifetime of the instance. The
@@ -79,7 +80,7 @@ func prepare(ctx context.Context, dir string, trust map[string]manifest.Key, wan
 	if err != nil {
 		return nil, err
 	}
-	instance := &Instance{store: s, manager: manager, id: call.ModuleID, allow: allow, position: events.Position{ProfileID: want.Profile}}
+	instance := &Instance{store: s, manager: manager, id: call.ModuleID, consumer: "module_" + call.ModuleID, allow: allow, position: events.Position{ProfileID: want.Profile}}
 	success := false
 	defer func() {
 		if !success {
