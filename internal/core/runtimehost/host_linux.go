@@ -14,7 +14,6 @@ import (
 	"vpnguard/internal/core/operation"
 	"vpnguard/internal/core/pilot"
 	"vpnguard/internal/core/state"
-	"vpnguard/internal/core/workflow"
 )
 
 // Service is an optional, locally provisioned dependency. Hooks must honor
@@ -95,7 +94,7 @@ func Run(ctx context.Context, root string, service Service, notify func(Event) e
 			return notify(Event{Schema: "vpnguard.core-pilot.v1", State: event.State, Revision: p.Revision, Generation: p.Generation})
 		}
 	}
-	return run(ctx, root, false, deps, pilot.Maintenance{}, emit)
+	return run(ctx, root, false, deps, pilot.Maintenance{}, emit, nil)
 }
 
 // RunFleet starts required services in the caller's dependency order. A
@@ -104,13 +103,13 @@ func Run(ctx context.Context, root string, service Service, notify func(Event) e
 // Stop and Close run in reverse order while the directory remains locked.
 // At most MaxServices handles are accepted. Callers retain oversized lists.
 func RunFleet(ctx context.Context, root string, services []Service, notify func(FleetEvent) error) error {
-	return run(ctx, root, true, services, pilot.Maintenance{}, notify)
+	return run(ctx, root, true, services, pilot.Maintenance{}, notify, nil)
 }
 
 // RunMaintainedFleet keeps the existing fleet protocol and adds an
 // independent, trusted reporting hook and optional backup schedule.
 func RunMaintainedFleet(ctx context.Context, root string, services []Service, policy pilot.Maintenance, notify func(FleetEvent) error) error {
-	return run(ctx, root, true, services, policy, notify)
+	return run(ctx, root, true, services, policy, notify, nil)
 }
 
 const MaxServices = 64
@@ -142,7 +141,29 @@ func serviceList(input []Service) ([]Service, error) {
 	return services, err
 }
 
-func run(ctx context.Context, root string, fleet bool, input []Service, policy pilot.Maintenance, notify func(FleetEvent) error) (err error) {
+// RunAuthorizedFleet gives a trusted, authenticated transport a scoped handle
+// only after recovery and mandatory service startup. Neither the inventory nor
+// raw owners are published to the session. Source must be bound by the host,
+// never taken from request fields. The handler must return on cancellation.
+func RunAuthorizedFleet(ctx context.Context, root string, services []Service, policy pilot.Maintenance, source pilot.AccessSource, handle func(context.Context, *pilot.AuthorizedFleet) error) error {
+	if source == nil || handle == nil {
+		return run(ctx, root, true, services, policy, nil, nil)
+	}
+	return run(ctx, root, true, services, policy, func(FleetEvent) error { return nil }, func(ctx context.Context, owners []*pilot.Owner) error {
+		fleet, err := pilot.NewAuthorizedFleet(func(name string) (pilot.Access, bool) {
+			if ctx.Err() != nil {
+				return pilot.Access{}, false
+			}
+			return source(name)
+		}, owners...)
+		if err != nil {
+			return err
+		}
+		return handle(ctx, fleet)
+	})
+}
+
+func run(ctx context.Context, root string, fleet bool, input []Service, policy pilot.Maintenance, notify func(FleetEvent) error, serve func(context.Context, []*pilot.Owner) error) (err error) {
 	services, err := serviceList(input)
 	started := 0
 	shutdown := func() error {
@@ -222,12 +243,29 @@ func run(ctx context.Context, root string, fleet bool, input []Service, policy p
 		if err = notify(ready); err != nil {
 			return err
 		}
+		// Join the session before shutting down dependencies or releasing
+		// the SQLite lock. Health and storage checks continue during requests.
+		var finished chan error
+		if serve != nil {
+			work, stop := context.WithCancel(ctx)
+			result := make(chan error, 1)
+			finished = result
+			go func() { result <- serve(work, owners); close(result) }()
+			defer func() {
+				stop()
+				if e := <-result; e != nil && !errors.Is(e, context.Canceled) {
+					err = errors.Join(err, e)
+				}
+			}()
+		}
 		tick := time.NewTicker(2 * time.Second)
 		defer tick.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return nil
+			case result := <-finished:
+				return result
 			case <-tick.C:
 				call, done := context.WithTimeout(ctx, timeout)
 				err = check(call)
@@ -265,21 +303,30 @@ func SetProfile(ctx context.Context, root, scope string, base uint64, parallel u
 
 func set(ctx context.Context, root string, fleet bool, scope string, base uint64, parallel uint16, timeoutMS uint32, token string) error {
 	return withProfiles(ctx, root, fleet, pilot.Maintenance{}, func(ctx context.Context, names []string, owners []*pilot.Owner) error {
-		i, ok := slices.BinarySearch(names, scope)
+		_, ok := slices.BinarySearch(names, scope)
 		if !ok {
 			return operation.ErrInvalid
 		}
-		o := owners[i]
+		// Private local command: directory ownership has already been
+		// checked. Grant only the requested scope for this one edit.
+		until := time.Now().Add(timeout)
+		local := pilot.Access{Scope: scope, Actor: fmt.Sprintf("uid.%d", os.Geteuid()), Revision: 1, Expires: until, Rights: pilot.ViewProfile | pilot.ApplyPolicy}
+		f, err := pilot.NewAuthorizedFleet(func(name string) (pilot.Access, bool) {
+			return local, name == scope && ctx.Err() == nil
+		}, owners...)
+		if err != nil {
+			return err
+		}
 		req := config.Request{ExpectedRevision: base, Reason: "adjust simulated pool limits",
 			Settings: config.Settings{Schema: 1, Parallel: parallel, TimeoutMS: timeoutMS}}
-		plan, err := o.Preview(req)
+		plan, err := f.Preview(ctx, scope, req)
 		// A retry of an already committed intent has a stale base. Submit
 		// looks up the key first, then rejects all other stale intents.
 		if err != nil && !errors.Is(err, config.ErrConflict) {
 			return err
 		}
-		results, err := o.Submit(ctx, workflow.Command{Actor: fmt.Sprintf("uid.%d", os.Geteuid()), Token: token,
-			Request: req, Digest: plan.Digest, Deadline: time.Now().Add(timeout)})
+		results, err := f.Submit(ctx, scope, pilot.Submission{Token: token,
+			Request: req, Digest: plan.Digest, Deadline: until})
 		if err != nil {
 			return err
 		}

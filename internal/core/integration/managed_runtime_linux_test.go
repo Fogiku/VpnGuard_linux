@@ -15,11 +15,14 @@ import (
 
 	"vpnguard/contracts/manifest"
 	"vpnguard/contracts/rpc"
+	"vpnguard/internal/core/authn"
+	"vpnguard/internal/core/config"
 	"vpnguard/internal/core/kernel"
 	"vpnguard/internal/core/lifecycle"
 	"vpnguard/internal/core/modulehost"
 	"vpnguard/internal/core/moduleloader"
 	"vpnguard/internal/core/operation"
+	"vpnguard/internal/core/pilot"
 	"vpnguard/internal/core/runtimehost"
 	"vpnguard/internal/core/store"
 )
@@ -113,6 +116,7 @@ func TestManagedRuntime(t *testing.T) {
 	t.Run("fleet", func(t *testing.T) {
 		testManagedFleet(t, cfg)
 	})
+	t.Run("authorized", func(t *testing.T) { testAuthorizedGroup(t, cfg) })
 	rotated := install()
 	cfg.Credential.Dir = rotated.Dir
 	if err := run(false); !errors.Is(err, rpc.Denied) || len(events) != 0 {
@@ -153,7 +157,7 @@ func testManagedFleet(t *testing.T, cfg modulehost.ServiceConfig) {
 		t.Fatal(err)
 	}
 	run := func(dir string) ([]kernel.State, error) {
-		svc, err := modulehost.NewPilotService(cfg)
+		svc, err := modulehost.DiscoverPilot(ctx, cfg.Profile, []modulehost.Registration{{ID: "measure", Config: cfg}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,6 +171,10 @@ func testManagedFleet(t *testing.T, cfg modulehost.ServiceConfig) {
 				return errors.New("profile isolation lost")
 			}
 			if e.State == kernel.Ready {
+				status := svc.Status()
+				if len(status) != 1 || status[0].Starts != 1 || status[0].Health != lifecycle.Ready {
+					return errors.New("unverified group reported ready")
+				}
 				if _, err := modulehost.LoadDesired(cfg.Directory); err == nil {
 					return errors.New("probe not running at fleet readiness")
 				}
@@ -190,5 +198,76 @@ func testManagedFleet(t *testing.T, cfg modulehost.ServiceConfig) {
 		if err != nil || state.Running || state.Failures != 0 {
 			t.Fatal("fleet release", state, err)
 		}
+	}
+}
+
+// Exercise the real credential-bound Unix session, signed child, exclusive
+// SQLite owner, scoped operation and in-session revocation in one lifecycle.
+func testAuthorizedGroup(t *testing.T, cfg modulehost.ServiceConfig) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	root := filepath.Join(t.TempDir(), "control")
+	if err := runtimehost.InitFleet(ctx, root, []string{"office", "home"}); err != nil {
+		t.Fatal(err)
+	}
+	grant := authn.Account{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()), Kind: authn.User, Name: "operator", Profiles: map[string]authn.Role{"home": {Rights: pilot.ApplyPolicy | pilot.ViewProfile | pilot.ReadHistory}}}
+	authority, err := authn.New([]authn.Account{grant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := operatorSession(t, authority)
+	group, err := modulehost.DiscoverPilot(ctx, "home", []modulehost.Registration{{ID: "probe", Config: cfg}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved *pilot.AuthorizedFleet
+	err = runtimehost.RunAuthorizedFleet(ctx, root, []runtimehost.Service{group}, pilot.Maintenance{}, session.Access, func(work context.Context, f *pilot.AuthorizedFleet) error {
+		saved = f
+		reports := group.Status()
+		if len(reports) != 1 || reports[0].Health != lifecycle.Ready {
+			return errors.New("served before module readiness")
+		}
+		if _, e := f.Status(work, "office"); !errors.Is(e, pilot.ErrDenied) {
+			return errors.New("unauthorized inventory")
+		}
+		req := config.Request{Reason: "signed service", Settings: pool(4)}
+		plan, e := f.Preview(work, "home", req)
+		if e != nil {
+			return e
+		}
+		sub := pilot.Submission{Request: req, Digest: plan.Digest, Token: "control", Deadline: time.Now().Add(5 * time.Second)}
+		if _, e := f.Submit(work, "office", sub); !errors.Is(e, pilot.ErrDenied) {
+			return errors.New("cross-profile write")
+		}
+		ch, e := f.Submit(work, "home", sub)
+		if e != nil {
+			return e
+		}
+		if result := <-ch; result.Err != nil || result.Phase != operation.Committed {
+			return errors.New("scoped write failed")
+		}
+		page, e := f.History(work, "home", 0, 2)
+		if e != nil || len(page.Entries) != 1 || page.Entries[0].Change.Actor != "user_operator" {
+			return errors.New("wrong operator attribution")
+		}
+		if e = authority.Replace([]authn.Account{grant}); e != nil {
+			return e
+		}
+		if _, e := f.Submit(work, "home", sub); !errors.Is(e, pilot.ErrDenied) {
+			return errors.New("revoked grant replayed")
+		}
+		if _, _, e := f.PreviewRestore(work, "home", 0, 1, "review"); !errors.Is(e, pilot.ErrDenied) {
+			return errors.New("revoked history exposed")
+		}
+		return nil
+	})
+	if err != nil || saved == nil {
+		t.Fatal("session", err)
+	}
+	if _, err := saved.Status(ctx, "home"); !errors.Is(err, pilot.ErrDenied) {
+		t.Fatal("expired handle", err)
+	}
+	if err := runtimehost.SetProfile(ctx, root, "home", 1, 5, 120, "after"); err != nil {
+		t.Fatal(err)
 	}
 }

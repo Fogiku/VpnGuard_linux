@@ -11,7 +11,7 @@ import (
 	"vpnguard/internal/core/runtimehost"
 )
 
-const pilotUsage = " | --pilot-check-copy FILE | --pilot-init DIR | --pilot DIR | --pilot-set DIR BASE PARALLEL TIMEOUT_MS TOKEN | --pilot-fleet-init DIR PROFILE... | --pilot-fleet DIR | --pilot-fleet-set DIR PROFILE BASE PARALLEL TIMEOUT_MS TOKEN"
+const pilotUsage = " | --pilot-check-copy FILE | --pilot-init DIR | --pilot DIR | --pilot-set DIR BASE PARALLEL TIMEOUT_MS TOKEN | --pilot-fleet-init DIR PROFILE... | --pilot-fleet DIR | --pilot-fleet-monitor DIR | --pilot-fleet-set DIR PROFILE BASE PARALLEL TIMEOUT_MS TOKEN"
 
 func parsePilot(args []string) func(context.Context) error {
 	if len(args) >= 3 && args[0] == "--pilot-fleet-init" {
@@ -23,6 +23,11 @@ func parsePilot(args []string) func(context.Context) error {
 			return func(ctx context.Context) error { return checkCopy(ctx, args[1], os.Stdout) }
 		case "--pilot-init":
 			return func(ctx context.Context) error { return runtimehost.Init(ctx, args[1]) }
+		case "--pilot-fleet-monitor":
+			return func(ctx context.Context) error {
+				enc := json.NewEncoder(os.Stdout)
+				return runtimehost.MonitorFleet(ctx, args[1], enc.Encode)
+			}
 		case "--pilot-fleet":
 			return func(ctx context.Context) error {
 				out := json.NewEncoder(os.Stdout)
