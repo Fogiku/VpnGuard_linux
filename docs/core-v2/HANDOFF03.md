@@ -2,6 +2,8 @@
 
 22 декабря 2026 года · [PR №28](https://github.com/Fogiku/VpnGuard_linux/pull/28) · [Состояние K01–K06](STAGE03.md#оставшаяся-работа) · [Протокол](../engineering/TEST_REPORT.md) · [План](PLAN.md)
 
+**Локальное продолжение после c76f1cd.** Ветка `core/four-integrated` содержит [четыре направления работ, проверки и ограничения стенда](../engineering/FOUR_AGENTS.md). Пакет не опубликован в PR №28.
+
 ## Продолжение PR №28
 
 Используйте ветку `core/stage03-foundation` из [PR №28](https://github.com/Fogiku/VpnGuard_linux/pull/28). Она включает наработки из локальной ветки `core/stages03-04-parallel`. База PR остаётся веткой этапа 02 из [PR №27](https://github.com/Fogiku/VpnGuard_linux/pull/27).
