@@ -154,6 +154,9 @@ func TestStorageHeldReaderAndWALRecovery(t *testing.T) {
 	if err = s.Acknowledge(ctx, event); err != nil {
 		t.Fatal(err)
 	}
+	if pass, err := s.MaintainWAL(ctx); err != nil || !pass.Deferred || pass.Truncated || !pass.After.AdmissionBlocked() {
+		t.Fatal("maintenance must defer while pinned", pass, err)
+	}
 	if result, err := s.Checkpoint(ctx, false); err != nil || result.Frames <= result.Checkpointed {
 		t.Fatal(result, err)
 	}
@@ -166,6 +169,9 @@ func TestStorageHeldReaderAndWALRecovery(t *testing.T) {
 	}
 	if err = reader.Rollback(); err != nil {
 		t.Fatal(err)
+	}
+	if pass, err := s.MaintainWAL(ctx); err != nil || pass.Deferred || !pass.Truncated || !pass.Before.AdmissionBlocked() || pass.After.AdmissionBlocked() {
+		t.Fatal("maintenance did not restore admission", pass, err)
 	}
 	if result, err := s.Checkpoint(ctx, true); err != nil || result.Busy || result.Frames != 0 {
 		t.Fatal(result, err)
@@ -183,4 +189,21 @@ func TestStorageHeldReaderAndWALRecovery(t *testing.T) {
 	count(t, s, "SELECT count(*) FROM reservations", 0)
 	count(t, s, "SELECT count(*) FROM outbox", 1)
 	count(t, s, "SELECT watermark FROM streams WHERE stream='ack.policy:other'", 1)
+}
+
+func TestMaintenancePreservesLowSpace(t *testing.T) {
+	ctx := t.Context()
+	s := create(t, filepath.Join(t.TempDir(), "live.db"))
+	emit(t, s, "home", 1)
+	s.available = func(string) (int64, error) { return 0, nil }
+	pass, err := s.MaintainWAL(ctx)
+	if err != nil || !pass.Deferred || pass.Truncated || pass.After != pass.Before || !pass.After.AdmissionBlocked() {
+		t.Fatal(pass, err)
+	}
+	s.available = availableBytes
+	if pass, err := s.MaintainWAL(ctx); err != nil || pass.Deferred || pass.After.AdmissionBlocked() {
+		t.Fatal(pass, err)
+	}
+	count(t, s, "SELECT count(*) FROM operations", 1)
+	count(t, s, "SELECT count(*) FROM outbox", 1)
 }

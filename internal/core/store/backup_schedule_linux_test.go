@@ -178,3 +178,46 @@ func TestBackupScheduleRunCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBackupPreflightRejectsRegressedCursor(t *testing.T) {
+	s, b := testBackupSchedule(t)
+	ctx := t.Context()
+	at := time.Now().UTC()
+	initial, err := b.Initialize(ctx, s, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, _, err := b.RestoreLatest(ctx, filepath.Join(t.TempDir(), "stale.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Close()
+	batch, err := s.PolicyBatch(ctx, "home", 1)
+	if err != nil || len(batch.Events) != 1 {
+		t.Fatal(batch, err)
+	}
+	if err := s.Acknowledge(ctx, batch.Events[0]); err != nil {
+		t.Fatal(err)
+	}
+	next, err := b.RunDue(ctx, s, initial.Next)
+	if err != nil || !next.Created {
+		t.Fatal(next, err)
+	}
+	// No command followed the ACK. Both copies have the same valid audit
+	// head, but only the live one carries the confirmed subscriber position.
+	if err = b.VerifyLive(ctx, stale, initial.Next); !errors.Is(err, ErrDiverged) {
+		t.Fatal(err)
+	}
+	if err = b.VerifyLive(ctx, s, initial.Next); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.VerifyLive(ctx, s, at); !errors.Is(err, ErrIntegrity) {
+		t.Fatal(err)
+	}
+	if err = os.Rename(next.Latest.Path(b.Archive), filepath.Join(b.Archive, "lost")); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.VerifyLive(ctx, s, initial.Next); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}

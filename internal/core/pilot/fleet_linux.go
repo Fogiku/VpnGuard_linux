@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"vpnguard/internal/core/kernel/services"
 	op "vpnguard/internal/core/operation"
@@ -21,7 +22,7 @@ const MaxProfiles = 64
 // startup. Each profile has its own queue and single worker. A worker failure
 // stops the whole fleet before the directory can be acquired again.
 func RunFleet(ctx context.Context, owners ...*Owner) error {
-	return runFleet(ctx, nil, owners)
+	return runFleet(ctx, nil, owners, Maintenance{})
 }
 
 // WithFleet runs one dependent task after all owners in a dedicated store
@@ -32,10 +33,13 @@ func WithFleet(ctx context.Context, use func(context.Context) error, owners ...*
 	if use == nil {
 		return op.ErrInvalid
 	}
-	return runFleet(ctx, use, owners)
+	return runFleet(ctx, use, owners, Maintenance{})
 }
 
-func runFleet(ctx context.Context, use func(context.Context) error, owners []*Owner) error {
+func runFleet(ctx context.Context, use func(context.Context) error, owners []*Owner, maintenance Maintenance) error {
+	if err := maintenance.prepare(); err != nil {
+		return err
+	}
 	if len(owners) == 0 || len(owners) > MaxProfiles || owners[0] == nil {
 		return op.ErrInvalid
 	}
@@ -71,6 +75,14 @@ func runFleet(ctx context.Context, use func(context.Context) error, owners []*Ow
 				return fmt.Errorf("%s: %w", o.opts.Scope, err)
 			}
 		}
+		if maintenance.Backups != nil {
+			check, cancel := context.WithTimeout(ctx, backupTimeout)
+			err := maintenance.Backups.VerifyLive(check, db, time.Now())
+			cancel()
+			if err != nil {
+				return fmt.Errorf("backup preflight: %w", err)
+			}
+		}
 		life, stop := context.WithCancel(ctx)
 		defer stop()
 		gate := recovery.Service(db, func(ctx context.Context, p recovery.Probe) (op.Evidence, error) {
@@ -100,9 +112,12 @@ func runFleet(ctx context.Context, use func(context.Context) error, owners []*Ow
 		}
 		var workers, task sync.WaitGroup
 		var running bool
-		var taskErr error
+		var taskErr, maintenanceErr error
 		failures := make([]error, len(owners))
 		err = plan.Run(life, opts.Timeout, opts.Timeout, func(boot context.Context, _ []services.Failure) error {
+			if err := maintenance.pass(boot, db, true); err != nil {
+				return err
+			}
 			// Publish readiness together. A short lease may have expired
 			// while another profile opened. Use the same order as reserve.
 			for _, o := range owners {
@@ -129,6 +144,10 @@ func runFleet(ctx context.Context, use func(context.Context) error, owners []*Ow
 					}
 				})
 			}
+			workers.Go(func() {
+				defer stop()
+				maintenanceErr = maintenance.loop(life, db, opts.Timeout)
+			})
 			if use != nil {
 				task.Go(func() {
 					defer stop()
@@ -153,7 +172,7 @@ func runFleet(ctx context.Context, use func(context.Context) error, owners []*Ow
 			defer cancel()
 			err = errors.Join(err, showPending(poll, db, byScope))
 		}
-		return errors.Join(err, taskErr, errors.Join(failures...))
+		return errors.Join(err, taskErr, maintenanceErr, errors.Join(failures...))
 	})
 }
 
