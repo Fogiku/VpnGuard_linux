@@ -153,6 +153,7 @@ func (o *Owner) execute(ctx context.Context, cmd workflow.Command) Result {
 		o.progress(cancelled)
 		r = cancelled
 	}
+	var verified Observation
 	next, err := o.c.Check(ctx, r.ID, func(ctx context.Context, p recovery.Probe) (config.Settings, op.Evidence, error) {
 		if repair != nil && !errors.Is(applyErr, ErrPartial) {
 			o.progress(op.Record{ID: p.ID, Phase: op.Verifying})
@@ -164,6 +165,9 @@ func (o *Owner) execute(ctx context.Context, cmd workflow.Command) Result {
 				err = state.ErrUnverified
 			}
 		}
+		if err == nil {
+			verified = v
+		}
 		return v.Actual, f, err
 	})
 	if next.ID == "" {
@@ -171,6 +175,12 @@ func (o *Owner) execute(ctx context.Context, cmd workflow.Command) Result {
 	}
 	if next.Phase == op.Committed {
 		applyErr = nil
+		// Publish the read-back already verified by Check before the
+		// worker wakes subscribers and acknowledges the commit. The next
+		// heartbeat can stall independently and must not gate the reply.
+		if err == nil {
+			err = o.publish(op.Record{}, verified)
+		}
 	}
 	return Result{ID: r.ID, Phase: next.Phase, Err: errors.Join(applyErr, err)}
 }

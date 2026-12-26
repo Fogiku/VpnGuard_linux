@@ -261,19 +261,6 @@ func (o *Owner) loop(ctx context.Context) error {
 			}
 			detach()
 			cancel()
-			// Publish the verified snapshot before waking subscribers or
-			// acknowledging a new commit. Previously the next request
-			// could read the preceding revision after a successful reply.
-			committed := result.ID != "" && !result.Replay && result.Phase == op.Committed
-			var refreshErr error
-			if committed {
-				poll, finish := context.WithTimeout(ctx, o.opts.Timeout)
-				refreshErr = o.refresh(poll)
-				finish()
-				if refreshErr != nil {
-					result.Err = refreshErr
-				}
-			}
 			if result.ID != "" && !result.Replay {
 				o.mu.Lock()
 				o.id, o.phase = result.ID, result.Phase
@@ -290,15 +277,6 @@ func (o *Owner) loop(ctx context.Context) error {
 				}
 			}
 			j.reply <- result
-			if committed {
-				if ctx.Err() != nil {
-					return nil
-				}
-				if refreshErr != nil {
-					return refreshErr
-				}
-				continue
-			}
 		}
 		if ctx.Err() != nil {
 			return nil
