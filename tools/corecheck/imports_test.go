@@ -21,40 +21,42 @@ const module = "vpnguard"
 // Paths below describe roles. A role may depend on its own subpackages.
 // Keep the table in sync with docs/core-v2/DESIGN.md.
 var edges = map[string][]string{
-	"internal/core/profile":       {"internal/core/config", "internal/core/state"},
-	"internal/core/workflow":      {"internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/store", "internal/core/operation", "internal/core/recovery"},
-	"internal/core/pilot":         {"internal/core/multirecovery", "contracts", "internal/core/workflow", "internal/core/kernel", "internal/core/config", "internal/core/state", "internal/core/profile", "internal/core/reconcile", "internal/core/operation", "internal/core/recovery", "internal/core/store"},
-	"internal/core/simulator":     {"internal/core/pilot", "internal/core/config", "internal/core/recovery", "internal/core/operation"},
-	"internal/core/authn":         {"contracts", "internal/core/pilot", "internal/core/store"},
-	"internal/core/disklimit":     {"internal/core/multirecovery", "internal/core/operation"},
-	"internal/core/remoteaudit":   {"internal/core/store", "internal/core/operation"},
-	"internal/core/runtimehost":   {"internal/core/config", "internal/core/kernel", "internal/core/pilot", "internal/core/simulator", "internal/core/state", "internal/core/store", "internal/core/workflow", "internal/core/profile", "internal/core/operation"},
-	"internal/core/update":        {"internal/core/store"},
-	"internal/core/integration":   {"internal/core/runtimehost", "internal/core/update", "internal/core/disklimit", "internal/core/remoteaudit", "internal/executor/linux", "internal/core/routing", "internal/netapi", "internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
-	"internal/core/lifecycle":     {"contracts"},
-	"internal/core/multirecovery": {"internal/core/recovery", "internal/core/operation"},
-	"internal/core/moduleloader":  {"contracts"},
-	"internal/core/moduleipc":     {"contracts", "internal/core/moduleloader"},
-	"internal/core/moduletest":    {"contracts", "sdk", "internal/core/lifecycle", "internal/core/moduleipc", "internal/core/moduleloader", "internal/core/modulehost"},
-	"internal/core/modulehost":    {"internal/core/store", "contracts", "internal/core/lifecycle", "internal/core/moduleipc", "internal/core/moduleloader"},
-	"contracts":                   {},
-	"sdk":                         {"contracts"},
-	"modules":                     {"contracts", "sdk"},
-	"adapters":                    {"contracts", "sdk"},
-	"internal/core/kernel":        {"contracts"},
-	"internal/core/routing":       {"contracts"},
-	"internal/core/state":         {"contracts"},
-	"internal/core/config":        {"contracts"},
-	"internal/core/operation":     {},
-	"internal/core/recovery":      {"internal/core/operation", "internal/core/kernel"},
-	"internal/core/reconcile":     {"internal/core/state"},
-	"internal/core/store":         {"contracts", "internal/core/kernel", "internal/core/operation"},
-	"internal/core/management":    {"contracts", "internal/core/kernel"},
-	"internal/netapi":             {"contracts"},
-	"internal/executor/broker":    {"internal/netapi", "contracts"},
-	"internal/executor/linux":     {"internal/netapi", "contracts"},
-	"cmd/vpnguard-core":           {"internal/core/runtimehost", "contracts", "internal/core/kernel", "internal/core/routing", "internal/core/store", "internal/core/management", "internal/netapi"},
-	"cmd/vpnguard-net":            {"internal/netapi", "internal/executor/broker", "internal/executor/linux"},
+	"internal/core/profile":          {"internal/core/config", "internal/core/state"},
+	"internal/core/workflow":         {"internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/store", "internal/core/operation", "internal/core/recovery"},
+	"internal/core/pilot":            {"internal/core/multirecovery", "contracts", "internal/core/workflow", "internal/core/kernel", "internal/core/config", "internal/core/state", "internal/core/profile", "internal/core/reconcile", "internal/core/operation", "internal/core/recovery", "internal/core/store"},
+	"internal/core/simulator":        {"internal/core/pilot", "internal/core/config", "internal/core/recovery", "internal/core/operation"},
+	"internal/core/authn":            {"contracts", "internal/core/pilot", "internal/core/store"},
+	"internal/core/disklimit":        {"internal/core/multirecovery", "internal/core/operation"},
+	"internal/core/remoteaudit":      {"internal/core/store", "internal/core/operation"},
+	"internal/core/runtimehost":      {"internal/core/config", "internal/core/kernel", "internal/core/pilot", "internal/core/simulator", "internal/core/state", "internal/core/store", "internal/core/workflow", "internal/core/profile", "internal/core/operation"},
+	"internal/core/update":           {"internal/core/store"},
+	"internal/core/updatesupervisor": {"internal/core/update"},
+	"cmd/vpnguard-updater":           {"internal/core/update", "internal/core/updatesupervisor"},
+	"internal/core/integration":      {"internal/core/runtimehost", "internal/core/update", "internal/core/updatesupervisor", "internal/core/disklimit", "internal/core/remoteaudit", "internal/executor/linux", "internal/core/routing", "internal/netapi", "internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/lifecycle":        {"contracts"},
+	"internal/core/multirecovery":    {"internal/core/recovery", "internal/core/operation"},
+	"internal/core/moduleloader":     {"contracts"},
+	"internal/core/moduleipc":        {"contracts", "internal/core/moduleloader"},
+	"internal/core/moduletest":       {"contracts", "sdk", "internal/core/lifecycle", "internal/core/moduleipc", "internal/core/moduleloader", "internal/core/modulehost"},
+	"internal/core/modulehost":       {"internal/core/store", "contracts", "internal/core/lifecycle", "internal/core/moduleipc", "internal/core/moduleloader"},
+	"contracts":                      {},
+	"sdk":                            {"contracts"},
+	"modules":                        {"contracts", "sdk"},
+	"adapters":                       {"contracts", "sdk"},
+	"internal/core/kernel":           {"contracts"},
+	"internal/core/routing":          {"contracts"},
+	"internal/core/state":            {"contracts"},
+	"internal/core/config":           {"contracts"},
+	"internal/core/operation":        {},
+	"internal/core/recovery":         {"internal/core/operation", "internal/core/kernel"},
+	"internal/core/reconcile":        {"internal/core/state"},
+	"internal/core/store":            {"contracts", "internal/core/kernel", "internal/core/operation"},
+	"internal/core/management":       {"contracts", "internal/core/kernel"},
+	"internal/netapi":                {"contracts"},
+	"internal/executor/broker":       {"internal/netapi", "contracts"},
+	"internal/executor/linux":        {"internal/netapi", "contracts"},
+	"cmd/vpnguard-core":              {"internal/core/runtimehost", "contracts", "internal/core/kernel", "internal/core/routing", "internal/core/store", "internal/core/management", "internal/netapi"},
+	"cmd/vpnguard-net":               {"internal/netapi", "internal/executor/broker", "internal/executor/linux"},
 }
 
 func role(dir string) string {
@@ -83,8 +85,12 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		if (dir == "internal/core/moduleloader" || dir == "internal/core/moduleipc" || dir == "internal/core/authn" || dir == "internal/core/disklimit") && target == "golang.org/x/sys/unix" {
+		if (dir == "internal/core/moduleloader" || dir == "internal/core/moduleipc" || dir == "internal/core/authn" || dir == "internal/core/disklimit" || dir == "internal/core/updatesupervisor") && target == "golang.org/x/sys/unix" {
 			return true
+		}
+		if (from == "internal/core/updatesupervisor" || from == "cmd/vpnguard-updater") &&
+			(target == "net" || strings.HasPrefix(target, "net/") || target == "plugin" || target == "os/exec" && from != "internal/core/updatesupervisor") {
+			return false
 		}
 		if from == "internal/core/authn" && (target == "os/exec" || target == "plugin" || strings.HasPrefix(target, "net/")) {
 			return false
@@ -200,6 +206,14 @@ func TestBoundaryFixtures(t *testing.T) {
 		ok       bool
 	}{
 		{"internal/core/multirecovery", "os", false},
+		{"cmd/vpnguard-core", "vpnguard/internal/core/updatesupervisor", false},
+		{"cmd/vpnguard-updater", "vpnguard/internal/core/updatesupervisor", true},
+		{"cmd/vpnguard-updater", "os/exec", false},
+		{"internal/core/update", "os/exec", false},
+		{"internal/core/update", "vpnguard/internal/core/updatesupervisor", false},
+		{"internal/core/updatesupervisor", "os/exec", true},
+		{"internal/core/updatesupervisor", "net/http", false},
+		{"internal/core/updatesupervisor", "vpnguard/internal/core/pilot", false},
 		{"internal/core/moduleipc", "net/http", false},
 		{"internal/core/moduleipc", "unsafe", false},
 		{"internal/core/modulehost", "unsafe", false},
