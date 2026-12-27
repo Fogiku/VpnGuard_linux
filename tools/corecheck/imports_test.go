@@ -111,6 +111,9 @@ func allowed(dir, target string) bool {
 			return false
 		}
 		pure := from == "internal/core/management" || from == "internal/core/multirecovery" || from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
+		if from == "cmd/vpnguard-routepilot" && target == "net/netip" {
+			return true
+		}
 		if from == "cmd/vpnguard-routepilot" || from == "internal/core/update" || from == "internal/core/runtimehost" || from == "internal/core/simulator" || from == "cmd/vpnguard-core" || from == "internal/core/kernel" || pure {
 			// The stage 02 runtime has no process launcher, listeners or plugins.
 			if target == "os/exec" || target == "plugin" || target == "net" || strings.HasPrefix(target, "net/") {
@@ -231,6 +234,7 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/core/routebridge", "net", false},
 		{"cmd/vpnguard-routepilot", "os/exec", false},
 		{"cmd/vpnguard-routepilot", "net", false},
+		{"cmd/vpnguard-routepilot", "net/netip", true},
 		{"cmd/vpnguard-routepilot", "vpnguard/internal/executor/linux", false},
 		{"internal/core/runtimehost", "vpnguard/internal/core/modulehost", true},
 		{"internal/core/routebridge", "os/exec", false},
