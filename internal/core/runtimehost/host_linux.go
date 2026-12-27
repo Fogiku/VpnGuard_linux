@@ -149,7 +149,13 @@ func RunAuthorizedFleet(ctx context.Context, root string, services []Service, po
 	if source == nil || handle == nil {
 		return run(ctx, root, true, services, policy, nil, nil)
 	}
-	return run(ctx, root, true, services, policy, func(FleetEvent) error { return nil }, func(ctx context.Context, owners []*pilot.Owner) error {
+	return run(ctx, root, true, services, policy, func(FleetEvent) error { return nil }, authorizedSession(source, handle))
+}
+
+type fleetSession func(context.Context, []*pilot.Owner) error
+
+func authorizedSession(source pilot.AccessSource, handle func(context.Context, *pilot.AuthorizedFleet) error) fleetSession {
+	return func(ctx context.Context, owners []*pilot.Owner) error {
 		fleet, err := pilot.NewAuthorizedFleet(func(name string) (pilot.Access, bool) {
 			if ctx.Err() != nil {
 				return pilot.Access{}, false
@@ -160,10 +166,10 @@ func RunAuthorizedFleet(ctx context.Context, root string, services []Service, po
 			return err
 		}
 		return handle(ctx, fleet)
-	})
+	}
 }
 
-func run(ctx context.Context, root string, fleet bool, input []Service, policy pilot.Maintenance, notify func(FleetEvent) error, serve func(context.Context, []*pilot.Owner) error) (err error) {
+func run(ctx context.Context, root string, fleet bool, input []Service, policy pilot.Maintenance, notify func(FleetEvent) error, serve fleetSession) (err error) {
 	services, err := serviceList(input)
 	started := 0
 	shutdown := func() error {
@@ -196,8 +202,19 @@ func run(ctx context.Context, root string, fleet bool, input []Service, policy p
 		// Preflight all bindings before the first Start. A valid installation
 		// credential alone does not grant ownership of a foreign profile.
 		for i, service := range services {
-			if bound, ok := service.(ProfileService); ok && !slices.Contains(names, bound.RequiredProfile()) {
+			bound, ok := service.(ProfileService)
+			if !ok {
+				continue
+			}
+			index, found := slices.BinarySearch(names, bound.RequiredProfile())
+			if !found {
 				return fmt.Errorf("service %d outside inventory: %w", i, operation.ErrInvalid)
+			}
+			// Only the private module adapter can consume the read-only
+			// stream of the profile checked above. Never hand a service
+			// the raw owner table or a caller-selected cross-profile handle.
+			if group, ok := service.(*moduleSet); ok {
+				group.source = owners[index]
 			}
 		}
 		profiles := make([]ProfileState, len(owners))
