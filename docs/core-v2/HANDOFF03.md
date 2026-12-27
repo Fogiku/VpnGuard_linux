@@ -2,6 +2,8 @@
 
 **Актуальная локальная ветка — `core/wave-integrated`.** [Изменения после 3d538d7, проверки и ограничения](../engineering/WAVE_INTEGRATION.md).
 
+[Этап 08 после 1b34779 — автономная телеметрия, подтверждения и переподключение](../engineering/GATEWAY_SPOOL.md).
+
 22 декабря 2026 года · [PR №28](https://github.com/Fogiku/VpnGuard_linux/pull/28) · [Состояние K01–K06](STAGE03.md#оставшаяся-работа) · [Протокол](../engineering/TEST_REPORT.md) · [План](PLAN.md)
 
 **Локальное продолжение после c76f1cd.** Ветка `core/four-integrated` содержит [четыре направления работ, проверки и ограничения стенда](../engineering/FOUR_AGENTS.md). Пакет не опубликован в PR №28.
