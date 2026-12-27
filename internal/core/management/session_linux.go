@@ -117,20 +117,27 @@ func handle(ctx context.Context, f *pilot.AuthorizedFleet, q remote.Request) (re
 			}
 		}
 	}
-	info, err := f.Inspect(ctx, q.Scope)
-	if err != nil {
-		return r, err
-	}
-	status := info.Status
+	var status pilot.Status
 	if q.Method == "capabilities" {
+		info, err := f.Inspect(ctx, q.Scope)
+		if err != nil {
+			return r, err
+		}
+		status = info.Status
 		r.Code = "capabilities"
 		r.Capabilities = &remote.Capabilities{SetPool: info.CanSetPool, History: info.CanReadHistory, QueueLimit: info.QueueLimit, Queued: status.Queued, MaxFrame: remote.MaxFrame, MaxDeadlineMS: remote.Idle.Milliseconds()}
+		if m := info.Modules; m != nil {
+			r.Capabilities.Modules = &remote.ModuleSummary{Installed: m.Installed, Enabled: m.Enabled, Subscribers: m.Subscribers, Starts: m.Starts, Deliveries: m.Deliveries, AtMS: m.Observed.UnixMilli()}
+		}
 		if info.CanReadHistory {
 			r.Capabilities.PageSize = remote.PageSize
 		}
-	}
-	if r.History != nil && !info.CanReadHistory {
-		return remote.Reply{}, pilot.ErrDenied
+	} else {
+		var err error
+		status, err = f.Status(ctx, q.Scope)
+		if err != nil {
+			return remote.Reply{}, err
+		}
 	}
 	r.Ready = status.Ready
 	if d, ok := status.Views.Get(state.Desired); ok {

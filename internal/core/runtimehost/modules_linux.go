@@ -170,6 +170,7 @@ type moduleSet struct {
 	failed    chan error
 	last      ModuleEvent
 	delivered atomic.Uint64
+	summary   atomic.Pointer[pilot.ModuleSummary]
 }
 
 // A successful empty read means all outstanding deliveries, including
@@ -288,6 +289,8 @@ func (g *moduleSet) Check(ctx context.Context) error {
 		event.Starts += uint64(s.Starts)
 	}
 	event.Deliveries = g.delivered.Load()
+	// Refresh the timestamp even when the counters have not changed.
+	g.summary.Store(&pilot.ModuleSummary{Scope: event.Scope, Observed: time.Now(), Installed: len(g.observe), Enabled: event.Enabled, Subscribers: event.Subscribers, Starts: event.Starts, Deliveries: event.Deliveries})
 	if event != g.last {
 		if err := g.send(event); err != nil {
 			return err

@@ -10,12 +10,22 @@ const (
 // Capabilities applies to one session and profile. Each operation is
 // separately authorized, including each new page of history.
 type Capabilities struct {
+	Modules                                *ModuleSummary `json:",omitempty"`
 	SetPool, History                       bool
 	QueueLimit, Queued, PageSize, MaxFrame int
 	MaxDeadlineMS                          int64
 }
 
+type ModuleSummary struct {
+	Installed, Enabled, Subscribers int
+	Starts, Deliveries              uint64
+	AtMS                            int64
+}
+
 func (c Capabilities) valid() bool {
+	if m := c.Modules; m != nil && (m.AtMS <= 0 || m.Installed < 1 || m.Installed > 64 || m.Enabled < 0 || m.Enabled > m.Installed || m.Subscribers < 0 || m.Subscribers > m.Enabled) {
+		return false
+	}
 	return c.QueueLimit >= 1 && c.QueueLimit <= 64 && c.Queued >= 0 && c.Queued <= c.QueueLimit &&
 		c.MaxFrame == MaxFrame && c.MaxDeadlineMS == Idle.Milliseconds() &&
 		(c.History && c.PageSize == PageSize || !c.History && c.PageSize == 0)

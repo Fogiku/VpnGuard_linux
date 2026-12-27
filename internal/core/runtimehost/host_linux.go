@@ -152,16 +152,16 @@ func RunAuthorizedFleet(ctx context.Context, root string, services []Service, po
 	return run(ctx, root, true, services, policy, func(FleetEvent) error { return nil }, authorizedSession(source, handle))
 }
 
-type fleetSession func(context.Context, []*pilot.Owner) error
+type fleetSession func(context.Context, []*pilot.Owner, pilot.Inventory) error
 
 func authorizedSession(source pilot.AccessSource, handle func(context.Context, *pilot.AuthorizedFleet) error) fleetSession {
-	return func(ctx context.Context, owners []*pilot.Owner) error {
-		fleet, err := pilot.NewAuthorizedFleet(func(name string) (pilot.Access, bool) {
+	return func(ctx context.Context, owners []*pilot.Owner, inventory pilot.Inventory) error {
+		fleet, err := pilot.NewFleetWithInventory(func(name string) (pilot.Access, bool) {
 			if ctx.Err() != nil {
 				return pilot.Access{}, false
 			}
 			return source(name)
-		}, owners...)
+		}, inventory, owners...)
 		if err != nil {
 			return err
 		}
@@ -267,7 +267,17 @@ func run(ctx context.Context, root string, fleet bool, input []Service, policy p
 			work, stop := context.WithCancel(ctx)
 			result := make(chan error, 1)
 			finished = result
-			go func() { result <- serve(work, owners); close(result) }()
+			inventory := func(scope string) (pilot.ModuleSummary, bool) {
+				for _, service := range services {
+					if group, ok := service.(*moduleSet); ok && group.RequiredProfile() == scope {
+						if summary := group.summary.Load(); summary != nil {
+							return *summary, true
+						}
+					}
+				}
+				return pilot.ModuleSummary{}, false
+			}
+			go func() { result <- serve(work, owners, inventory); close(result) }()
 			defer func() {
 				stop()
 				if e := <-result; e != nil && !errors.Is(e, context.Canceled) {

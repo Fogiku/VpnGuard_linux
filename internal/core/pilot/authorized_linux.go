@@ -45,15 +45,30 @@ type AccessSource func(scope string) (Access, bool)
 // AuthorizedFleet is the only handle the session adapter needs. Keep raw
 // Owners, executor access and the constructor on the trusted side.
 type AuthorizedFleet struct {
-	source AccessSource
-	owners map[string]*Owner
+	inventory Inventory
+	source    AccessSource
+	owners    map[string]*Owner
 }
 
 func NewAuthorizedFleet(source AccessSource, owners ...*Owner) (*AuthorizedFleet, error) {
+	return NewFleetWithInventory(source, nil, owners...)
+}
+
+// ModuleSummary is a trusted host observation. It carries no per-installation
+// identifier, credential, path or access to the child process.
+type ModuleSummary struct {
+	Scope                           string
+	Observed                        time.Time
+	Installed, Enabled, Subscribers int
+	Starts, Deliveries              uint64
+}
+type Inventory func(scope string) (ModuleSummary, bool)
+
+func NewFleetWithInventory(source AccessSource, inventory Inventory, owners ...*Owner) (*AuthorizedFleet, error) {
 	if source == nil || len(owners) == 0 || len(owners) > MaxProfiles {
 		return nil, op.ErrInvalid
 	}
-	f := &AuthorizedFleet{source: source, owners: make(map[string]*Owner, len(owners))}
+	f := &AuthorizedFleet{source: source, inventory: inventory, owners: make(map[string]*Owner, len(owners))}
 	for _, o := range owners {
 		if o == nil || o.ready == nil || o.opts.Directory != owners[0].opts.Directory {
 			return nil, op.ErrInvalid
@@ -123,6 +138,7 @@ func (f *AuthorizedFleet) Submit(ctx context.Context, scope string, in Submissio
 // ProfileInfo exposes only the operations offered by the remote pilot.
 // It is a point-in-time description, never an authorization token.
 type ProfileInfo struct {
+	Modules                    *ModuleSummary
 	Status                     Status
 	QueueLimit                 int
 	CanSetPool, CanReadHistory bool
@@ -134,14 +150,29 @@ func (f *AuthorizedFleet) Inspect(ctx context.Context, scope string) (ProfileInf
 		return ProfileInfo{}, err
 	}
 	v := ProfileInfo{Status: p.owner.Status(), QueueLimit: cap(p.owner.queue), CanSetPool: p.grant.Rights&ApplyPolicy != 0, CanReadHistory: p.grant.Rights&ReadHistory != 0}
+	if f.inventory != nil {
+		if s, ok := f.inventory(scope); ok && s.Scope == scope {
+			age := time.Since(s.Observed)
+			if age >= 0 && age < 6*time.Second {
+				v.Modules = &s
+			}
+		}
+	}
 	if err = p.recheck(); err != nil {
 		return ProfileInfo{}, err
 	}
 	return v, nil
 }
 func (f *AuthorizedFleet) Status(ctx context.Context, scope string) (Status, error) {
-	info, err := f.Inspect(ctx, scope)
-	return info.Status, err
+	p, err := f.authorize(ctx, scope, ViewProfile)
+	if err != nil {
+		return Status{}, err
+	}
+	status := p.owner.Status()
+	if err = p.recheck(); err != nil {
+		return Status{}, err
+	}
+	return status, nil
 }
 
 func (f *AuthorizedFleet) Preview(ctx context.Context, scope string, req config.Request) (config.Plan, error) {

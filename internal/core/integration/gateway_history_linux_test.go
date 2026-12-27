@@ -97,3 +97,49 @@ func TestRemoteHistoryPages(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestScopedInventoryVisibility(t *testing.T) {
+	a, p := lab(t)
+	o, stop, done := startPilot(t, a, p)
+	defer stop()
+	g := pilot.Access{Scope: a.Scope, Actor: "reader", Rights: pilot.ViewProfile, Revision: 8, Expires: time.Now().Add(time.Minute)}
+	source := func(string) (pilot.Access, bool) { return g, true }
+	calls := 0
+	observed := pilot.ModuleSummary{Scope: "office", Observed: time.Now(), Installed: 3, Enabled: 2, Subscribers: 1}
+	revoke := false
+	fleet, err := pilot.NewFleetWithInventory(source, func(scope string) (pilot.ModuleSummary, bool) {
+		calls++
+		if revoke {
+			g.Revision++
+		}
+		return observed, true
+	}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fleet.Inspect(t.Context(), "office"); err != pilot.ErrDenied || calls != 0 {
+		t.Fatal("outside profile", calls, err)
+	}
+	for _, test := range []struct {
+		scope   string
+		age     time.Duration
+		visible bool
+	}{
+		{"office", 0, false}, {a.Scope, time.Minute, false}, {a.Scope, -time.Minute, false}, {a.Scope, 0, true},
+	} {
+		observed.Scope = test.scope
+		observed.Observed = time.Now().Add(-test.age)
+		info, err := fleet.Inspect(t.Context(), a.Scope)
+		if err != nil || (info.Modules != nil) != test.visible {
+			t.Fatal(test, err)
+		}
+	}
+	revoke = true
+	if info, err := fleet.Inspect(t.Context(), a.Scope); err != pilot.ErrDenied || info.Modules != nil {
+		t.Fatal("stale authorization", err)
+	}
+	stop()
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+}
