@@ -88,7 +88,7 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		if (dir == "internal/core/moduleloader" || dir == "internal/core/moduleipc" || dir == "internal/core/authn" || dir == "internal/core/disklimit" || dir == "internal/core/updatesupervisor") && target == "golang.org/x/sys/unix" {
+		if (dir == "internal/gateway/spool" || dir == "internal/core/moduleloader" || dir == "internal/core/moduleipc" || dir == "internal/core/authn" || dir == "internal/core/disklimit" || dir == "internal/core/updatesupervisor") && target == "golang.org/x/sys/unix" {
 			return true
 		}
 		if (from == "internal/core/updatesupervisor" || from == "cmd/vpnguard-updater") &&
@@ -106,7 +106,7 @@ func allowed(dir, target string) bool {
 		if (from == "internal/gateway" || from == "cmd/vpnguard-gateway") && (target == "os/exec" || target == "plugin" || target == "syscall" || target == "database/sql") {
 			return false
 		}
-		if from == "internal/gateway" && target == "os" {
+		if from == "internal/gateway" && dir != "internal/gateway/spool" && target == "os" {
 			return false
 		}
 		pure := from == "internal/core/management" || from == "internal/core/multirecovery" || from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
@@ -220,6 +220,12 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/gateway", "vpnguard/internal/core/management", false},
 		{"internal/gateway", "vpnguard/internal/executor/linux", false},
 		{"internal/gateway", "os/exec", false},
+		{"internal/gateway", "os", false},
+		{"internal/gateway", "golang.org/x/sys/unix", false},
+		{"internal/gateway/spool", "os", true},
+		{"internal/gateway/spool", "golang.org/x/sys/unix", true},
+		{"internal/gateway/spool", "database/sql", false},
+		{"internal/gateway/spool", "vpnguard/internal/core/store", false},
 		{"internal/core/management", "net", false},
 		{"internal/core/routebridge", "net", false},
 		{"internal/core/routebridge", "os/exec", false},
