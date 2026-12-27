@@ -2,6 +2,8 @@
 
 **Актуальная локальная ветка — `core/platform-integrated`.** [Изменения после 64fe7b3, проверки и ограничения](../engineering/PLATFORM_INTEGRATION.md).
 
+[Этап 08 — права сеанса, состояние модулей и история профиля](../engineering/GATEWAY_DISCOVERY.md).
+
 [Этап 08 после 1b34779 — автономная телеметрия, подтверждения и переподключение](../engineering/GATEWAY_SPOOL.md).
 
 22 декабря 2026 года · [PR №28](https://github.com/Fogiku/VpnGuard_linux/pull/28) · [Состояние K01–K06](STAGE03.md#оставшаяся-работа) · [Протокол](../engineering/TEST_REPORT.md) · [План](PLAN.md)

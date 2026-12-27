@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,8 +16,10 @@ import (
 	"time"
 
 	"vpnguard/contracts/manifest"
+	"vpnguard/contracts/remote"
 	"vpnguard/internal/core/config"
 	"vpnguard/internal/core/kernel"
+	"vpnguard/internal/core/management"
 	"vpnguard/internal/core/modulehost"
 	"vpnguard/internal/core/moduleloader"
 	"vpnguard/internal/core/operation"
@@ -245,7 +248,7 @@ func TestRuntimeSignedModuleFleet(t *testing.T) {
 		}
 		select {
 		case <-ack:
-			return nil
+			return checkOfficeInventory(call, f)
 		case <-call.Done():
 			return call.Err()
 		}
@@ -255,4 +258,39 @@ func TestRuntimeSignedModuleFleet(t *testing.T) {
 	}
 	settled()
 	run(true)
+}
+
+// Query the management adapter after the signed subscriber has ACKed the
+// live change. This runs on the host's session goroutine, not the test thread.
+func checkOfficeInventory(ctx context.Context, f *pilot.AuthorizedFleet) error {
+	c, s := net.Pipe()
+	defer c.Close()
+	ended := make(chan error, 1)
+	go func() { ended <- management.Serve(ctx, s, f, "office") }()
+	until := time.Now().Add(3 * time.Second)
+	if err := c.SetDeadline(until); err != nil {
+		return err
+	}
+	reader := bufio.NewReaderSize(c, remote.MaxFrame)
+	h, err := remote.Read[remote.Hello](reader)
+	if err != nil || !h.Valid("office") {
+		return remote.ErrProtocol
+	}
+	for i, method := range []string{"snapshot", "capabilities", "close"} {
+		q := remote.Request{Session: h.Session, ID: "office-read", Sequence: uint64(i + 1), Scope: h.Scope, Method: method, DeadlineMS: until.UnixMilli()}
+		if err = remote.Write(c, q); err != nil {
+			return err
+		}
+		r, err := remote.Read[remote.Reply](reader)
+		if err != nil || !r.Valid(q) {
+			return remote.ErrProtocol
+		}
+		if method == "capabilities" {
+			m := r.Capabilities.Modules
+			if m == nil || m.Installed != 1 || m.Enabled != 1 || m.Subscribers != 1 || m.Starts != 1 || m.Deliveries != 2 || r.Revision != 2 || !r.Capabilities.SetPool || r.Capabilities.History {
+				return operation.ErrConflict
+			}
+		}
+	}
+	return <-ended
 }

@@ -99,9 +99,45 @@ func handle(ctx context.Context, f *pilot.AuthorizedFleet, q remote.Request) (re
 			}
 		}
 	}
-	status, err := f.Status(ctx, q.Scope)
-	if err != nil {
-		return r, err
+	if q.Method == "history" {
+		page, err := f.History(ctx, q.Scope, q.After, remote.PageSize)
+		switch {
+		case errors.Is(err, pilot.ErrDenied):
+			r.Code = "denied"
+		case errors.Is(err, operation.ErrConflict):
+			r.Code = "conflict"
+		case err != nil:
+			r.Code = "unavailable"
+		default:
+			r.Code = "history"
+			r.History = &remote.Page{Watermark: page.Watermark, Entries: make([]remote.Revision, 0, len(page.Entries))}
+			for _, entry := range page.Entries {
+				next := entry.Change.Plan.Next
+				r.History.Entries = append(r.History.Entries, remote.Revision{Number: entry.Revision, AtMS: entry.CommittedUTC.UnixMilli(), Parallel: next.Parallel, TimeoutMS: next.TimeoutMS})
+			}
+		}
+	}
+	var status pilot.Status
+	if q.Method == "capabilities" {
+		info, err := f.Inspect(ctx, q.Scope)
+		if err != nil {
+			return r, err
+		}
+		status = info.Status
+		r.Code = "capabilities"
+		r.Capabilities = &remote.Capabilities{SetPool: info.CanSetPool, History: info.CanReadHistory, QueueLimit: info.QueueLimit, Queued: status.Queued, MaxFrame: remote.MaxFrame, MaxDeadlineMS: remote.Idle.Milliseconds()}
+		if m := info.Modules; m != nil {
+			r.Capabilities.Modules = &remote.ModuleSummary{Installed: m.Installed, Enabled: m.Enabled, Subscribers: m.Subscribers, Starts: m.Starts, Deliveries: m.Deliveries, AtMS: m.Observed.UnixMilli()}
+		}
+		if info.CanReadHistory {
+			r.Capabilities.PageSize = remote.PageSize
+		}
+	} else {
+		var err error
+		status, err = f.Status(ctx, q.Scope)
+		if err != nil {
+			return remote.Reply{}, err
+		}
 	}
 	r.Ready = status.Ready
 	if d, ok := status.Views.Get(state.Desired); ok {
