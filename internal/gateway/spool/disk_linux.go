@@ -43,6 +43,7 @@ type fileImage struct {
 // on the directory so atomic replacement cannot open a second writer.
 type Queue struct {
 	fd     int
+	suffix string
 	state  journal
 	failed bool
 }
@@ -103,21 +104,10 @@ func encode(j journal) []byte {
 	return raw
 }
 func (q *Queue) load(binding [32]byte) error {
-	fd, err := unix.Openat(q.fd, image, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	b, err := readPrivate(q.fd, image+q.suffix)
 	if err == unix.ENOENT {
-		// A pending file without a committed image is an interrupted bootstrap.
 		return q.save(journal{Version: 1, Stream: rand.Text(), Binding: binding})
 	}
-	if err != nil {
-		return ErrSpool
-	}
-	f := os.NewFile(uintptr(fd), image)
-	defer f.Close()
-	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&07777 != 0600 || st.Nlink != 1 || st.Uid != uint32(os.Geteuid()) || st.Size > maxImage {
-		return ErrSpool
-	}
-	b, err := io.ReadAll(io.LimitReader(f, maxImage+1))
 	var v fileImage
 	if err != nil || len(b) > maxImage || json.Unmarshal(b, &v) != nil || !bytes.Equal(b, encode(v.Body)) {
 		return ErrSpool
@@ -148,25 +138,8 @@ func (q *Queue) save(next journal) error {
 	if len(b) > maxImage {
 		return ErrSpool
 	}
-	var old unix.Stat_t
-	if err := unix.Fstatat(q.fd, pending, &old, unix.AT_SYMLINK_NOFOLLOW); err == nil {
-		if old.Mode&unix.S_IFMT != unix.S_IFREG || old.Mode&07777 != 0600 || old.Uid != uint32(os.Geteuid()) || old.Nlink != 1 || old.Size > maxImage || unix.Unlinkat(q.fd, pending, 0) != nil {
-			return ErrSpool
-		}
-	} else if err != unix.ENOENT {
-		return ErrSpool
-	}
-	fd, err := unix.Openat(q.fd, pending, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
-	if err != nil {
-		return ErrSpool
-	}
-	f := os.NewFile(uintptr(fd), pending)
-	n, err := f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	if f.Close() != nil || err != nil || n != len(b) || unix.Renameat(q.fd, pending, q.fd, image) != nil || unix.Fsync(q.fd) != nil {
-		return ErrSpool
+	if err := replacePrivate(q.fd, image+q.suffix, pending+q.suffix, b); err != nil {
+		return err
 	}
 	q.state = next
 	q.failed = false
@@ -225,4 +198,46 @@ func (q *Queue) Confirm(number uint64) error {
 	}
 	j.Entries = j.Entries[1:]
 	return q.save(j)
+}
+
+// All names are internal constants with optional numeric suffixes.
+func readPrivate(dir int, name string) ([]byte, error) {
+	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&07777 != 0600 || st.Nlink != 1 || st.Uid != uint32(os.Geteuid()) || st.Size > maxImage {
+		return nil, ErrSpool
+	}
+	return io.ReadAll(io.LimitReader(f, maxImage+1))
+}
+
+func replacePrivate(dir int, image, pending string, b []byte) error {
+	if len(b) > maxImage {
+		return ErrSpool
+	}
+	var old unix.Stat_t
+	if err := unix.Fstatat(dir, pending, &old, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		if old.Mode&unix.S_IFMT != unix.S_IFREG || old.Mode&07777 != 0600 || old.Uid != uint32(os.Geteuid()) || old.Nlink != 1 || old.Size > maxImage || unix.Unlinkat(dir, pending, 0) != nil {
+			return ErrSpool
+		}
+	} else if err != unix.ENOENT {
+		return ErrSpool
+	}
+	fd, err := unix.Openat(dir, pending, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return ErrSpool
+	}
+	f := os.NewFile(uintptr(fd), pending)
+	n, err := f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if f.Close() != nil || err != nil || n != len(b) || unix.Renameat(dir, pending, dir, image) != nil || unix.Fsync(dir) != nil {
+		return ErrSpool
+	}
+	return nil
 }

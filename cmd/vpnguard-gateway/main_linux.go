@@ -13,13 +13,17 @@ import (
 )
 
 func run() bool {
+	managed := len(os.Args) == 6 && os.Args[1] == "--pilot-managed"
 	withSpool := len(os.Args) == 6 && os.Args[1] == "--pilot-spool"
-	if !withSpool && (len(os.Args) != 5 || os.Args[1] != "--pilot") {
+	if !managed && !withSpool && (len(os.Args) != 5 || os.Args[1] != "--pilot") {
 		return false
 	}
 	addr, err := netip.ParseAddrPort(os.Args[3])
 	if err != nil {
 		return false
+	}
+	if managed {
+		return gateway.Manage(context.Background(), addr, os.Args[2], os.Args[4], os.Args[5], os.Stdin, os.Stdout) == nil
 	}
 	const limit = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(os.Stdin, limit+1))
