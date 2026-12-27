@@ -1,6 +1,6 @@
 # Передача этапов 03–07 следующему разработчику
 
-**Актуальная локальная ветка — `core/wave-integrated`.** [Изменения после 3d538d7, проверки и ограничения](../engineering/WAVE_INTEGRATION.md).
+**Актуальная локальная ветка — `core/platform-integrated`.** [Изменения после 64fe7b3, проверки и ограничения](../engineering/PLATFORM_INTEGRATION.md).
 
 [Этап 08 после 1b34779 — автономная телеметрия, подтверждения и переподключение](../engineering/GATEWAY_SPOOL.md).
 
