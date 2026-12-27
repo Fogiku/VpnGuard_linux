@@ -43,9 +43,10 @@ type Input struct {
 // and revoking all old permits, including on reset. Never install a zero
 // program, merge with wildcard rules, or use compensation as a deny guard.
 type Update struct {
-	Review  routing.ReviewBatch
-	Program linux.Program
-	DenyAll bool
+	Review   routing.ReviewBatch
+	Program  linux.Program
+	DenyAll  bool
+	Findings map[string]Finding // classifier result at frame receipt, never authority
 }
 
 type source struct {
@@ -56,6 +57,7 @@ type source struct {
 type snapshot struct {
 	frame    routing.Frame
 	observed map[string]routing.Sample
+	findings map[string]Finding
 }
 
 func bind(input Input, producer string, owners map[source]routing.Member, now int64) (snapshot, error) {
@@ -112,7 +114,7 @@ func bind(input Input, producer string, owners map[source]routing.Member, now in
 	if len(classes) != 0 {
 		return snapshot{}, routing.ErrConflict
 	}
-	return snapshot{f, observed}, nil
+	return snapshot{frame: f, observed: observed}, nil
 }
 
 func (s snapshot) project(b routing.ReviewBatch, now int64) (Update, error) {
@@ -120,6 +122,7 @@ func (s snapshot) project(b routing.ReviewBatch, now int64) (Update, error) {
 	if b.Reset {
 		return u, nil
 	}
+	u.Findings = s.findings
 	a := s.frame.Active
 	if b.Fence != a.Fence || b.Sequence != s.frame.Sequence || b.Digest == [32]byte{} {
 		return Update{}, routing.ErrStale
@@ -177,6 +180,12 @@ func (s snapshot) project(b routing.ReviewBatch, now int64) (Update, error) {
 // complete set synchronously, and supply independent executor authority.
 // Close or cancel to revoke the last set. Errors must leave the host closed.
 func Run(ctx context.Context, owner routing.Fence, producer string, bindings []Binding, input <-chan Input, publish func(context.Context, Update) error) error {
+	return run(ctx, owner, producer, bindings, input, func(raw Input, owners map[source]routing.Member, now int64) (snapshot, error) {
+		return bind(raw, producer, owners, now)
+	}, publish)
+}
+
+func run[T any](ctx context.Context, owner routing.Fence, producer string, bindings []Binding, input <-chan T, prepare func(T, map[source]routing.Member, int64) (snapshot, error), publish func(context.Context, Update) error) error {
 	if producer == "" || len(producer) > 64 || len(bindings) == 0 || len(bindings) > 8192 || publish == nil {
 		return routing.ErrInvalid
 	}
@@ -192,8 +201,8 @@ func Run(ctx context.Context, owner routing.Fence, producer string, bindings []B
 		owners[key] = b.Member
 	}
 	var current snapshot
-	return routing.WatchPrepared(ctx, owner, input, func(raw Input, now int64) (routing.Frame, error) {
-		next, err := bind(raw, producer, owners, now)
+	return routing.WatchPrepared(ctx, owner, input, func(raw T, now int64) (routing.Frame, error) {
+		next, err := prepare(raw, owners, now)
 		if err != nil {
 			return routing.Frame{}, err
 		}

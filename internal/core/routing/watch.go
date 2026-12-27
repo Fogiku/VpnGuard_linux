@@ -112,10 +112,15 @@ func (m *monitor) accept(f Frame, now int64) (ReviewBatch, error) {
 			if t.Cause == nil {
 				t.Change, t.Target = Keep, t.Next.decision
 			} else if t.Cause == ErrConflict {
-				// Preserve the reason for an initial denial (e.g. unknown
-				// classification), without publishing a different permit.
-				if d, err := f.Policies.PreviewAt(a.Fence, c.Flow, a.Up, now); err == nil && d.Action == Block {
-					t.Target = d
+				// Preserve a rule's diagnosis on the first observation. A
+				// different observed exit needs a fresh connection, never a
+				// permit to leave the existing connection on the wrong path.
+				if d, err := f.Policies.PreviewAt(a.Fence, c.Flow, a.Up, now); err == nil {
+					if d.Action == Block {
+						t.Target = d
+					} else if d.Action == Route && o.Actual == Route && exitID(o.Exit) && o.Exit != d.Exit {
+						t.Change, t.Target = Reconnect, d
+					}
 				}
 			}
 		}
