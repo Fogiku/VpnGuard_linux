@@ -38,6 +38,11 @@ func Supervise(ctx context.Context, addr netip.AddrPort, socket, scope, dir stri
 		return err
 	}
 	defer queue.Close()
+	return superviseQueue(ctx, addr, socket, scope, id, queue)
+}
+
+func superviseQueue(ctx context.Context, addr netip.AddrPort, socket, scope string, id identity, queue *spool.Queue) error {
+	var err error
 	delay := time.Second
 	for {
 		if err = ctx.Err(); err != nil {
