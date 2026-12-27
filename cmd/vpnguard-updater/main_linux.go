@@ -19,8 +19,8 @@ import (
 )
 
 func run(ctx context.Context, args []string) (update.Slot, error) {
-	if !(len(args) == 2 && args[0] == "recover" || len(args) == 3 && args[0] == "apply") {
-		return update.Slot{}, errors.New("usage: vpnguard-updater recover POLICY | apply POLICY RELEASE_DIR")
+	if !(len(args) == 2 && args[0] == "recover" || len(args) == 3 && (args[0] == "apply" || args[0] == "apply-reviewed")) {
+		return update.Slot{}, errors.New("usage: vpnguard-updater recover POLICY | apply POLICY RELEASE_DIR | apply-reviewed POLICY RELEASE_DIR")
 	}
 	if os.Geteuid() == 0 || os.Getegid() == 0 {
 		return update.Slot{}, os.ErrPermission
@@ -31,6 +31,9 @@ func run(ctx context.Context, args []string) (update.Slot, error) {
 	}
 	if args[0] == "recover" {
 		return updatesupervisor.Recover(ctx, i, 30*time.Second)
+	}
+	if args[0] == "apply-reviewed" && i.Trust.Review == nil {
+		return update.Slot{}, update.ErrRelease
 	}
 	b, err := i.Trust.LoadRelease(args[2])
 	if err != nil {

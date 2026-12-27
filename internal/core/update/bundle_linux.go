@@ -57,6 +57,7 @@ var ErrRelease = errors.New("untrusted or incompatible Core release")
 type Trust struct {
 	Key           ed25519.PublicKey
 	Minimum       uint64
+	Review        *ReviewPolicy `json:",omitempty"`
 	Compatibility Compatibility
 }
 
@@ -70,6 +71,9 @@ func (t Trust) Verify(b Bundle) error {
 		!ed25519.Verify(t.Key, m.SigningBytes(), b.Signature) ||
 		m.Core != sha256.Sum256(b.Core) || m.SBOM != sha256.Sum256(b.SBOM) || m.Provenance != sha256.Sum256(b.Provenance) {
 		return ErrRelease
+	}
+	if t.Review != nil {
+		return t.Review.verify(b)
 	}
 	return nil
 }
