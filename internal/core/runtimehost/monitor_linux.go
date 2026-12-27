@@ -29,13 +29,20 @@ func MonitorFleet(ctx context.Context, root string, emit func(any) error) error 
 	if emit == nil {
 		return operation.ErrInvalid
 	}
+	send := serialize(emit)
+	return RunMaintainedFleet(ctx, root, nil, monitored(send), func(e FleetEvent) error { return send(e) })
+}
+
+func serialize(emit func(any) error) func(any) error {
 	var mu sync.Mutex
-	send := func(e any) error { mu.Lock(); defer mu.Unlock(); return emit(e) }
-	policy := pilot.Maintenance{Report: func(_ context.Context, r pilot.MaintenanceReport) error {
+	return func(e any) error { mu.Lock(); defer mu.Unlock(); return emit(e) }
+}
+
+func monitored(send func(any) error) pilot.Maintenance {
+	return pilot.Maintenance{Report: func(_ context.Context, r pilot.MaintenanceReport) error {
 		s := r.WAL.After
 		return send(StorageEvent{Schema: "vpnguard.core-storage.v1", At: r.At.Unix(), DatabaseBytes: s.Pages * s.PageBytes,
 			WALBytes: s.WALBytes, WALThreshold: s.WALThreshold, AvailableBytes: s.AvailableBytes, ReserveBytes: s.ReserveBytes,
 			Blocked: s.AdmissionBlocked(), Deferred: r.WAL.Deferred, Truncated: r.WAL.Truncated})
 	}}
-	return RunMaintainedFleet(ctx, root, nil, policy, func(e FleetEvent) error { return send(e) })
 }
