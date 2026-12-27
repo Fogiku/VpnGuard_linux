@@ -34,12 +34,15 @@ type Request struct {
 	ID, Scope, Method string
 	DeadlineMS        int64
 	Change            *Edit
+	After             uint64 `json:",omitempty"`
 }
 type Reply struct {
 	Sequence             uint64
 	ID, Code             string
 	Ready, Replay        bool
 	Revision, Generation uint64
+	Capabilities         *Capabilities `json:",omitempty"`
+	History              *Page         `json:",omitempty"`
 }
 
 func name(s string) bool {
@@ -65,14 +68,29 @@ func (q Request) Valid(h Hello, next uint64, now time.Time) bool {
 	if next == 0 || q.Sequence != next || q.Session != h.Session || q.Scope != h.Scope || !name(q.ID) || left <= 0 || left > Idle {
 		return false
 	}
-	return q.Method == "snapshot" && q.Change == nil ||
+	if q.Method == "history" {
+		return next > 1 && q.Change == nil && q.After <= MaxRevision
+	}
+	if q.After != 0 {
+		return false
+	}
+	return (q.Method == "snapshot" || next > 1 && q.Method == "capabilities") && q.Change == nil ||
 		next > 1 && (q.Method == "set_pool" && q.Change != nil || q.Method == "close" && q.Change == nil)
 }
 func (r Reply) Valid(q Request) bool {
 	if r.ID != q.ID || r.Sequence != q.Sequence {
 		return false
 	}
+	if (r.Code == "capabilities") != (r.Capabilities != nil) || (r.Code == "history") != (r.History != nil) {
+		return false
+	}
 	switch r.Code {
+	case "capabilities":
+		return q.Method == "capabilities" && !r.Replay && r.Capabilities.valid()
+	case "history":
+		return q.Method == "history" && !r.Replay && r.History.valid(q.After)
+	case "denied", "unavailable", "conflict":
+		return q.Method == "history" && !r.Replay
 	case "closed":
 		return q.Method == "close" && !r.Replay
 	case "snapshot":

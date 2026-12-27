@@ -120,16 +120,28 @@ func (f *AuthorizedFleet) Submit(ctx context.Context, scope string, in Submissio
 	return p.owner.submit(ctx, cmd, p.recheck)
 }
 
-func (f *AuthorizedFleet) Status(ctx context.Context, scope string) (Status, error) {
+// ProfileInfo exposes only the operations offered by the remote pilot.
+// It is a point-in-time description, never an authorization token.
+type ProfileInfo struct {
+	Status                     Status
+	QueueLimit                 int
+	CanSetPool, CanReadHistory bool
+}
+
+func (f *AuthorizedFleet) Inspect(ctx context.Context, scope string) (ProfileInfo, error) {
 	p, err := f.authorize(ctx, scope, ViewProfile)
 	if err != nil {
-		return Status{}, err
+		return ProfileInfo{}, err
 	}
-	status := p.owner.Status()
+	v := ProfileInfo{Status: p.owner.Status(), QueueLimit: cap(p.owner.queue), CanSetPool: p.grant.Rights&ApplyPolicy != 0, CanReadHistory: p.grant.Rights&ReadHistory != 0}
 	if err = p.recheck(); err != nil {
-		return Status{}, err
+		return ProfileInfo{}, err
 	}
-	return status, nil
+	return v, nil
+}
+func (f *AuthorizedFleet) Status(ctx context.Context, scope string) (Status, error) {
+	info, err := f.Inspect(ctx, scope)
+	return info.Status, err
 }
 
 func (f *AuthorizedFleet) Preview(ctx context.Context, scope string, req config.Request) (config.Plan, error) {

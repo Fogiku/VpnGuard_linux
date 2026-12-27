@@ -34,7 +34,7 @@ func TestGatewayProcess(t *testing.T) {
 	a, first, b, second := twoPools(t)
 	x, y := member(t, a, first), member(t, b, second)
 	stop, done := startFleet(t, x, y)
-	role := authn.Role{Rights: pilot.ApplyPolicy | pilot.ViewProfile}
+	role := authn.Role{Rights: pilot.ApplyPolicy | pilot.ViewProfile | pilot.ReadHistory}
 	accounts := []authn.Account{{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()), Kind: authn.Service, Name: "gateway", Profiles: map[string]authn.Role{a.Scope: role}}}
 	auth, err := authn.New(accounts)
 	if err != nil {
@@ -169,6 +169,40 @@ func TestGatewayProcess(t *testing.T) {
 				base = r.Revision
 			} else if r.Revision != base+1 {
 				t.Fatal("reconnect snapshot", r)
+			}
+			q.Sequence++
+			q.Method = "capabilities"
+			r, err = send()
+			allowed := mode != "read-only"
+			if err != nil || !r.Valid(q) || r.Capabilities == nil || r.Capabilities.SetPool != allowed || r.Capabilities.History != allowed || r.Capabilities.QueueLimit != a.Queue {
+				t.Fatal("capabilities", r, err)
+			}
+			q.Sequence++
+			q.Method = "history"
+			r, err = send()
+			if err != nil || !r.Valid(q) {
+				t.Fatal("history", r, err)
+			}
+			if !allowed {
+				if r.Code != "denied" || r.History != nil {
+					t.Fatal("history visible without grant", r)
+				}
+			} else {
+				if r.Code != "history" || r.History.Watermark != r.Revision {
+					t.Fatal("watermark", r)
+				}
+				if mode != "commit" {
+					if len(r.History.Entries) != 1 || r.History.Entries[0].Number != 1 || r.History.Entries[0].Parallel != 5 || r.History.Entries[0].TimeoutMS != 60 {
+						t.Fatal("wrong settings", r.History)
+					}
+				}
+				q.Sequence++
+				q.After = r.History.Watermark + 1
+				r, err = send()
+				if err != nil || !r.Valid(q) || r.Code != "conflict" {
+					t.Fatal("cursor ahead", r, err)
+				}
+				q.After = 0
 			}
 			q.Sequence++
 			q.Method = "set_pool"
