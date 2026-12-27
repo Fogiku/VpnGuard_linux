@@ -2,6 +2,8 @@
 
 **Актуальная локальная ветка — `core/platform-integrated`.** [Изменения после 64fe7b3, проверки и ограничения](PLATFORM_INTEGRATION.md).
 
+[Этап 08 — права сеанса, состояние модулей и история профиля](GATEWAY_DISCOVERY.md).
+
 [Этап 08 после 1b34779 — автономная телеметрия, подтверждения и переподключение](GATEWAY_SPOOL.md).
 
 22 декабря 2026 года · [Проверки](TEST_REPORT.md) · [46 требований](REQUIREMENTS_MATRIX.md) · [Риски](RISK_REGISTER.md)
