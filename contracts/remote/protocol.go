@@ -53,6 +53,10 @@ func name(s string) bool {
 	}
 	return true
 }
+
+// ValidScope checks the profile identifier before starting a supervisor.
+func ValidScope(scope string) bool { return name(scope) }
+
 func (h Hello) Valid(scope string) bool {
 	return h.Version == 1 && len(h.Session) == 26 && name(h.Session) && name(scope) && h.Scope == scope
 }
@@ -79,7 +83,9 @@ func (r Reply) Valid(q Request) bool {
 	return false
 }
 
-type frame interface{ Hello | Request | Reply }
+type frame interface {
+	Hello | Request | Reply | Delivery | Ack
+}
 
 func Read[T frame](r *bufio.Reader) (T, error) {
 	var v T
