@@ -93,6 +93,13 @@ func (r *Registry) Close() {
 // permanently seals this installation. A restart can only resume the exact
 // last registration or perform an explicitly authorized transition.
 func (r *Registry) Apply(action string, version uint64, p Pins) (*Slot, error) {
+	return r.ApplyPrepared(action, version, p, nil)
+}
+
+// ApplyPrepared lets a receiver publish an empty inbox before a new identity.
+// After an interrupted enrollment, the same request may find that exact
+// empty image. Never reset an existing cursor when resuming.
+func (r *Registry) ApplyPrepared(action string, version uint64, p Pins, init func(*Slot) error) (*Slot, error) {
 	next := r.state
 	n := uint64(len(next.History))
 	if r.fd < 0 || next.Revoked {
@@ -116,19 +123,29 @@ func (r *Registry) Apply(action string, version uint64, p Pins) (*Slot, error) {
 	default:
 		return nil, ErrState
 	}
+	var slot *Slot
+	if !next.Revoked {
+		fd, err := unix.FcntlInt(uintptr(r.fd), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			return nil, ErrState
+		}
+		slot = &Slot{fd: fd, suffix: "." + strconv.FormatUint(version, 10), Binding: sha256.Sum256(next.encode())}
+		if action != "resume" && init != nil {
+			if err := init(slot); err != nil {
+				slot.Close()
+				return nil, err
+			}
+		}
+	}
 	if action != "resume" {
 		if err := replacePrivate(r.fd, "enrollment.v1", "enrollment.pending", next.encode()); err != nil {
+			if slot != nil {
+				slot.Close()
+			}
 			r.Close()
 			return nil, err
 		}
 		r.state = next
 	}
-	if next.Revoked {
-		return nil, nil
-	}
-	fd, err := unix.FcntlInt(uintptr(r.fd), unix.F_DUPFD_CLOEXEC, 0)
-	if err != nil {
-		return nil, ErrState
-	}
-	return &Slot{fd: fd, suffix: "." + strconv.FormatUint(version, 10), Binding: sha256.Sum256(next.encode())}, nil
+	return slot, nil
 }
