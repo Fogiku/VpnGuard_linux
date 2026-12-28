@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -241,4 +242,29 @@ func (s *Store) Current() (*Installed, error) {
 	end := len(i.current) - len(i.artifact)
 	copy(unit.signature[:], i.current[end-ed25519.SignatureSize:end])
 	return unit, nil
+}
+
+// CopyTo prepares a separate, unpublished slot for an offline change. Both
+// slots are locked for the copy. Neither the live package nor its previous
+// version is overwritten. Rollback still authenticates the previous record.
+func (s *Store) CopyTo(dir string, expected [32]byte) (err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	image, err := s.load()
+	if err != nil {
+		return err
+	}
+	canonical, err := image.verified.Manifest().Canonical()
+	if err != nil || sha256.Sum256(canonical) != expected {
+		return manifest.ErrIntegrity
+	}
+	target, err := Open(dir, s.id, s.trust)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, target.Close()) }()
+	if _, err := target.load(); !errors.Is(err, ErrEmpty) {
+		return errors.Join(ErrConflict, err)
+	}
+	return target.publish(image.current, image.previous)
 }

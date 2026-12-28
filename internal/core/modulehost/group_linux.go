@@ -23,6 +23,7 @@ type Report struct {
 }
 
 type installation struct {
+	identity     string
 	id           string
 	config       ServiceConfig
 	dependencies []int

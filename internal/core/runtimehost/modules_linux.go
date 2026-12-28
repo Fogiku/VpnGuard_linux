@@ -34,6 +34,7 @@ type ModulePlan struct {
 }
 
 type ModuleSlot struct {
+	installation           string // Only the catalog may supply a stable journal identity.
 	Profile, ID, Directory string
 	Credential             modulehost.Credential
 	Requires               []string
@@ -84,6 +85,10 @@ func runModules(ctx context.Context, root string, in io.Reader, emit func(any) e
 	if err != nil || !bytes.Equal(bytes.TrimSuffix(data, []byte{'\n'}), canonical) {
 		return operation.ErrInvalid
 	}
+	return runModulePlan(ctx, root, p, emit, session)
+}
+
+func runModulePlan(ctx context.Context, root string, p ModulePlan, emit func(any) error, session fleetSession) (err error) {
 	if err = checkLocations(root, p); err != nil {
 		return err
 	}
@@ -138,7 +143,7 @@ func checkLocations(root string, p ModulePlan) error {
 }
 
 func (s ModuleSlot) registration(sup *modulehost.TrustSupervisor) modulehost.Registration {
-	return modulehost.Registration{ID: s.ID, Requires: s.Requires, Config: modulehost.ServiceConfig{
+	return modulehost.Registration{Installation: s.installation, ID: s.ID, Requires: s.Requires, Config: modulehost.ServiceConfig{
 		Supervisor: sup, Directory: s.Directory, Profile: s.Profile, Credential: s.Credential,
 		Call:   lifecycle.Call{ModuleID: "probe", OperationID: "boot", CorrelationID: "fleet"},
 		Policy: lifecycle.Policy{CallTimeout: 2 * time.Second, InitialBackoff: 100 * time.Millisecond, MaxBackoff: time.Second, MaxRestarts: 3},
