@@ -19,7 +19,9 @@ func TestRegistryRestartAndRevocation(t *testing.T) {
 		return r
 	}
 	r := open()
-	pins := func(i, j byte) Pins { return Pins{[32]byte{i}, [32]byte{j}, [32]byte{i}, [32]byte{j}} }
+	pins := func(i, j byte) Pins {
+		return Pins{Client: [32]byte{i}, Controller: [32]byte{j}, ClientKey: [32]byte{i}, ControllerKey: [32]byte{j}}
+	}
 	deny := func(action string, version uint64, p Pins) {
 		t.Helper()
 		if _, err := r.Apply(action, version, p); err == nil {
