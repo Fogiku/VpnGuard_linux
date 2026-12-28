@@ -11,9 +11,12 @@ import (
 	"vpnguard/internal/core/runtimehost"
 )
 
-const pilotUsage = " | --pilot-check-profiles | --pilot-check-copy FILE | --pilot-init DIR | --pilot DIR | --pilot-set DIR BASE PARALLEL TIMEOUT_MS TOKEN | --pilot-fleet-init DIR PROFILE... | --pilot-fleet DIR | --pilot-fleet-monitor DIR | --pilot-module-live DIR | --pilot-module-catalog DIR | --pilot-fleet-modules DIR | --pilot-fleet-set DIR PROFILE BASE PARALLEL TIMEOUT_MS TOKEN"
+const pilotUsage = " | --pilot-check-profiles | --pilot-check-routes | --pilot-check-copy FILE | --pilot-init DIR | --pilot DIR | --pilot-set DIR BASE PARALLEL TIMEOUT_MS TOKEN | --pilot-fleet-init DIR PROFILE... | --pilot-fleet DIR | --pilot-fleet-monitor DIR | --pilot-module-live DIR | --pilot-module-catalog DIR | --pilot-fleet-modules DIR | --pilot-fleet-set DIR PROFILE BASE PARALLEL TIMEOUT_MS TOKEN"
 
 func parsePilot(args []string) func(context.Context) error {
+	if len(args) == 1 && args[0] == "--pilot-check-routes" {
+		return func(ctx context.Context) error { return checkRoutes(ctx, os.Stdin, os.Stdout) }
+	}
 	if len(args) == 1 && args[0] == "--pilot-check-profiles" {
 		return func(ctx context.Context) error { return checkProfiles(ctx, os.Stdin, os.Stdout) }
 	}

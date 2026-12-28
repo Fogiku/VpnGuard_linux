@@ -40,7 +40,7 @@ func TestOfflineProfileMigration(t *testing.T) {
 	password := rand.Text()
 	fixture := safecopy.Snapshot{Version: "1.9.185", Captured: time.Now().UTC(), Files: map[string][]byte{
 		"data/config.json": []byte(`{"modules.wg":"false","net.pinFlows":"true"}`),
-		"data/routes.json": []byte(`{"profiles":[{"id":"private-home","name":"Home","rules":[{"id":"home-last","exit":"direct","last":true}]},{"id":"private-office","name":"Office","rules":[{"id":"office-last","exit":"block","last":true}]}],"clients":{"10.123.0.5":"private-home","10.123.0.6":"private-office"}}`),
+		"data/routes.json": []byte(`{"profiles":[{"id":"private-home","name":"Home","rules":[{"id":"home-block","match":"198.51.100.0/24, tcp:8000-8099","exit":"block"},{"id":"home-last","exit":"direct","last":true}]},{"id":"private-office","name":"Office","rules":[{"id":"office-last","exit":"block","last":true}]}],"clients":{"10.123.0.5":"private-home","10.123.0.6":"private-office"}}`),
 	}}
 	raw, err := fixture.Encrypt([]byte(password))
 	if err != nil {
@@ -51,10 +51,10 @@ func TestOfflineProfileMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, pw := range []string{"wrong-password-for-rehearsal", password} {
-		cmd := exec.CommandContext(ctx, "python3", "-B", "plan_migration.py", "--agent", legacy, "--core", core, archive)
+		cmd := exec.CommandContext(ctx, "python3", "-B", "plan_migration.py", "--agent", legacy, "--core", core, "--route-trial", archive)
 		cmd.Stdin = bytes.NewBufferString(pw + "\n")
 		out, err := cmd.CombinedOutput()
-		for _, s := range []string{pw, password, "private-home", "private-office", "10.123.0.", dir} {
+		for _, s := range []string{pw, password, "private-home", "private-office", "10.123.0.", "198.51.100.", "home-block", dir} {
 			if bytes.Contains(out, []byte(s)) {
 				t.Fatal("private detail in report")
 			}
@@ -71,11 +71,14 @@ func TestOfflineProfileMigration(t *testing.T) {
 		var report struct {
 			Profiles   int    `json:"profiles"`
 			Clients    int    `json:"clients"`
+			Cases      int    `json:"route_cases"`
+			Recheck    string `json:"legacy_input_recheck"`
+			Routes     string `json:"route_rehearsal"`
 			Result     string `json:"profile_rehearsal"`
 			Activation *bool  `json:"activation_allowed"`
 		}
-		if json.Unmarshal(out, &report) != nil || report.Result != "verified_twice" || report.Activation == nil || *report.Activation || report.Profiles != 2 || report.Clients != 2 {
-			t.Fatal("invalid migration proof")
+		if json.Unmarshal(out, &report) != nil || report.Result != "verified_twice" || report.Activation == nil || *report.Activation || report.Profiles != 2 || report.Clients != 2 || report.Cases != 104 || report.Recheck != "verified_on_second_copy" || report.Routes != "matched_supported_subset" {
+			t.Fatal("invalid migration proof", report.Cases)
 		}
 	}
 }
