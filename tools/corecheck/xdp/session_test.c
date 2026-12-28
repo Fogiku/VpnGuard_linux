@@ -3,7 +3,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <string.h>
-#include "session.h"
+#include "matrix.h"
 #include "host_test.c"
 
 #define OWNER 7
@@ -11,7 +11,7 @@
 #define FIRST ((7ULL << 32) + 1)
 
 struct model {
-    struct vg_stats other[VG_SLOTS];
+    struct vg_stats other[VG_SLOTS + 1];
     unsigned int puts;
     int fail, corrupt;
 };
@@ -23,7 +23,7 @@ static int read_map(void *context, enum vg_map map, __u32 key, void *out)
         memcpy(out, &vg_active, sizeof(vg_active));
     } else if (map == SLOTS && key < VG_SLOTS) {
         memcpy(out, &vg_slots[key], sizeof(*vg_slots));
-    } else if (map == COUNTS && key < VG_SLOTS) {
+    } else if (map == COUNTS && key <= VG_OTHER_CPU_KEY) {
         struct vg_stats *v = out;
         v[0] = vg_counts[key];
         v[1] = m->other[key];
@@ -109,8 +109,67 @@ static void test_lifecycle(struct vg_session *s, struct model *m)
     assert(vg_snapshot(s, &total) && s->failed);
 }
 
+enum fault { OK, MUTATION, ACTION, EVENT, FALLBACK, NO_LOSS, STUCK, WITHDRAWAL };
+
+struct simulator {
+    struct vg_trial *trial;
+    enum fault fault;
+};
+
+/* Mock 64 KiB ring records (8-byte header and 24-byte payload). Counter
+ * snapshots and event checks use the very same matrix as the VM probe. */
+static int simulate(void *adapter, const __u8 *data, __u32 length,
+                    unsigned int repeat, __u8 *output, __u32 *size)
+{
+    struct simulator *sim = adapter;
+    struct vg_trial *t = sim->trial;
+    assert(*size >= length);
+    *size = length;
+    memcpy(output, data, length);
+    int action = -1;
+    for (unsigned int i = 0; i < repeat; i++) {
+        full = (i >= VG_RING_BYTES / (8 + sizeof(last_event)) - 1 && sim->fault != NO_LOSS)
+            || (t->lost && sim->fault == STUCK);
+        last_event = (struct vg_event){0};
+        action = packet(output, length, DEVICE);
+        if (last_event.stamp) {
+            if (sim->fault == EVENT)
+                last_event.frame_bytes++;
+            if (vg_check_event(t, &last_event, sizeof(last_event)))
+                return -1;
+        }
+    }
+    if (sim->fault == MUTATION)
+        output[0]++;
+    if (sim->fault == FALLBACK || (sim->fault == WITHDRAWAL && t->lost))
+        vg_counts[VG_OTHER_CPU_KEY].bytes++;
+    return sim->fault == ACTION ? XDP_DROP : action;
+}
+
+static void test_matrix(void)
+{
+    for (enum fault f = OK; f <= WITHDRAWAL; f++) {
+        reset_observer();
+        struct model m = {.fail = -1, .corrupt = -1};
+        struct vg_io io = {&m, read_map, write_map};
+        struct vg_session s;
+        assert(!vg_start(&s, io, 2, OWNER, DEVICE));
+        struct vg_trial t = {.session = &s, .run = simulate};
+        struct simulator sim = {&t, f};
+        t.adapter = &sim;
+        assert((vg_matrix(&t) == 0) == (f == OK));
+        if (f == OK) {
+            assert(t.cases == 31 && t.frames == 2827 && t.lost == 684);
+            assert(s.accepted == 2141 && !vg_active);
+        }
+        vg_stop(&s);
+    }
+    reset_observer();
+}
+
 int main(void)
 {
+    test_matrix();
     struct model m = {.fail = -1, .corrupt = -1};
     struct vg_io io = {&m, read_map, write_map};
     struct vg_session s;

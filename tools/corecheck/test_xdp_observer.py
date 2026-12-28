@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from xdp import build
+from xdp.corpus import frame
 
 
 U8, U16, U32, U64 = c.c_uint8, c.c_uint16, c.c_uint32, c.c_uint64
@@ -31,42 +32,6 @@ class Stats(c.Structure):
 class Event(c.Structure):
     _fields_ = [("stamp", U64), ("ifindex", U32), ("length", U32), ("reason", U32),
                 ("abi", U16), ("tags", U8), ("reserved", U8)]
-
-
-def checksum(data):
-    data += bytes(len(data) % 2)
-    total = sum(v for v, in struct.iter_unpack("!H", data))
-    while total > 65535:
-        total = (total & 65535) + (total >> 16)
-    return 65535 - total
-
-
-def frame(v=4, proto=17, tags=(), hop=64, frag=0, options=b"", segment=None, body=b"abc"):
-    eth = bytes.fromhex("020000000001020000000002")
-    eth += b"".join(struct.pack("!HH", tag, 42) for tag in tags)
-    eth += struct.pack("!H", 0x0800 if v == 4 else 0x86dd)
-    addresses = bytes.fromhex("c0000201c0000202") if v == 4 else (
-        bytes.fromhex("20010db8") + bytes(11) + b"\x01" +
-        bytes.fromhex("20010db8") + bytes(11) + b"\x02")
-    if segment is None:
-        if proto == 6:
-            segment = struct.pack("!HHIIHHHH", 3000, 443, 1, 0, 0x5002, 4096, 0, 0) + body
-            offset = 16
-        else:
-            segment = struct.pack("!HHHH", 3000, 443, 8 + len(body), 0) + body
-            offset = 6
-        pseudo = struct.pack("!BBH", 0, proto, len(segment)) if v == 4 else (
-            struct.pack("!I3xB", len(segment), proto))
-        value = checksum(addresses + pseudo + segment) or 65535
-        segment = segment[:offset] + struct.pack("!H", value) + segment[offset + 2:]
-    if v == 4:
-        size = 20 + len(options)
-        ip = struct.pack("!BBHHHBBH", 0x40 + size // 4, 0, size + len(segment),
-                         1, frag, hop, proto, 0) + addresses + options
-        ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
-    else:
-        ip = struct.pack("!IHBB", 6 << 28, len(segment), proto, hop) + addresses
-    return eth + ip + segment
 
 
 class Observer(unittest.TestCase):
