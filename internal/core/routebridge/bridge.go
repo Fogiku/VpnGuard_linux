@@ -186,19 +186,12 @@ func Run(ctx context.Context, owner routing.Fence, producer string, bindings []B
 }
 
 func run[T any](ctx context.Context, owner routing.Fence, producer string, bindings []Binding, input <-chan T, prepare func(T, map[source]routing.Member, int64) (snapshot, error), publish func(context.Context, Update) error) error {
-	if producer == "" || len(producer) > 64 || len(bindings) == 0 || len(bindings) > 8192 || publish == nil {
+	if publish == nil {
 		return routing.ErrInvalid
 	}
-	owners := make(map[source]routing.Member, len(bindings))
-	for _, b := range bindings {
-		if (b.Member.Ingress != "lan" && b.Member.Ingress != "wg") || b.Member.Client == "" || !b.Source.IsGlobalUnicast() || b.Source.Zone() != "" || b.Source.Is4In6() {
-			return routing.ErrInvalid
-		}
-		key := source{b.Member.Ingress, b.Source}
-		if _, exists := owners[key]; exists {
-			return routing.ErrConflict
-		}
-		owners[key] = b.Member
+	owners, err := validateBindings(producer, bindings)
+	if err != nil {
+		return err
 	}
 	var current snapshot
 	return routing.WatchPrepared(ctx, owner, input, func(raw T, now int64) (routing.Frame, error) {
@@ -215,4 +208,22 @@ func run[T any](ctx context.Context, owner routing.Fence, producer string, bindi
 		}
 		return publish(ctx, u)
 	})
+}
+
+func validateBindings(producer string, bindings []Binding) (map[source]routing.Member, error) {
+	if producer == "" || len(producer) > 64 || len(bindings) == 0 || len(bindings) > 8192 {
+		return nil, routing.ErrInvalid
+	}
+	owners := make(map[source]routing.Member, len(bindings))
+	for _, b := range bindings {
+		if (b.Member.Ingress != "lan" && b.Member.Ingress != "wg") || b.Member.Client == "" || !b.Source.IsGlobalUnicast() || b.Source.Zone() != "" || b.Source.Is4In6() {
+			return nil, routing.ErrInvalid
+		}
+		key := source{b.Member.Ingress, b.Source}
+		if _, exists := owners[key]; exists {
+			return nil, routing.ErrConflict
+		}
+		owners[key] = b.Member
+	}
+	return owners, nil
 }

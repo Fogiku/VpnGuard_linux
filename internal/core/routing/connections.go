@@ -96,3 +96,9 @@ func (s Profiles) ReviewConnections(active ActivePolicy, pins []Pin, observation
 	}
 	return out, next, nil
 }
+
+// ValidObservation accepts only a concrete path or an explicit block.
+// An observed choice can never include a hypothetical fallback.
+func (t Target) ValidObservation() bool {
+	return t.Reserve == "" && t.valid()
+}

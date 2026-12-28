@@ -1,4 +1,4 @@
-// Command vpnguard-routepilot reviews a single shadow snapshot. It accepts a
+// Command vpnguard-routepilot reviews one snapshot or a stream. It accepts a
 // canonical trusted JSON document on fd 3 and an independent 4.2 CSV on stdin.
 // No kernel objects or route-changing operations are exposed.
 package main
@@ -91,10 +91,16 @@ func review(ctx context.Context, meta, csv io.Reader, out io.Writer) error {
 	return json.NewEncoder(out).Encode(result)
 }
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "--review" {
+	if len(os.Args) == 2 && (os.Args[1] == "--review" || os.Args[1] == "--watch") {
 		meta := os.NewFile(3, "snapshot")
-		if meta != nil && review(context.Background(), meta, os.Stdin, os.Stdout) == nil {
-			return
+		if meta != nil {
+			if os.Args[1] == "--watch" {
+				if watch(context.Background(), meta, os.Stdin, os.Stdout) == nil {
+					return
+				}
+			} else if review(context.Background(), meta, os.Stdin, os.Stdout) == nil {
+				return
+			}
 		}
 	}
 	fmt.Fprintln(os.Stderr, "route pilot rejected snapshot")
