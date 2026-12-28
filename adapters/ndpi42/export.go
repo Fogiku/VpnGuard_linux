@@ -40,7 +40,7 @@ func timestamp(s string) int64 {
 func endpoint(host, port string) netip.AddrPort {
 	addr, err := netip.ParseAddr(host)
 	n, e := strconv.ParseUint(port, 10, 16)
-	if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || e != nil || n == 0 {
+	if err != nil || addr.Is4In6() || addr.Zone() != "" || !addr.IsGlobalUnicast() || e != nil || n == 0 {
 		return netip.AddrPort{}
 	}
 	return netip.AddrPortFrom(addr, uint16(n))
@@ -61,8 +61,8 @@ func validID(s, label string) bool {
 	return labelPattern.MatchString(label) && (a == 0) == (label == "Unknown")
 }
 
-// Read checks the whole batch before returning any result. Only the IPv4
-// schema used by the 1.9 runner is supported. Never guess a reversed tuple.
+// Read checks the whole batch before returning any result. Accept native IPv4
+// or IPv6 pairs. Never unmap, infer an interface, or guess a reversed tuple.
 func Read(input io.Reader, c Capture) (classification.Batch, error) {
 	var zero classification.Batch
 	if input == nil || c.Version != "4.2.0" || !c.GuessDisabled || c.Producer == "" || len(c.Producer) > 64 || (c.Ingress != "lan" && c.Ingress != "wg") || c.StartMS <= 0 || c.EndMS < c.StartMS || c.EndMS-c.StartMS > 60000 {
@@ -117,7 +117,7 @@ func Read(input io.Reader, c Capture) (classification.Batch, error) {
 		default:
 			return zero, ErrExport
 		}
-		if !t.Source.IsValid() || !t.Destination.IsValid() || tuples[t] {
+		if !t.Source.IsValid() || !t.Destination.IsValid() || t.Source.Addr().BitLen() != t.Destination.Addr().BitLen() || tuples[t] {
 			return zero, ErrExport
 		}
 		tuples[t] = true

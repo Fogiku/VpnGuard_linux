@@ -54,21 +54,29 @@ type classifier struct {
 // the policy, lifetime, client, ingress, or route. As with Run, an error
 // invalidates every prior permit. Changing the runner starts a fresh watch.
 func RunClassified(ctx context.Context, owner routing.Fence, producer, ingress string, bindings []Binding, table []Mapping, in <-chan Classified, publish func(context.Context, Update) error) error {
+	c, err := newClassifier(producer, ingress, table)
+	if err != nil {
+		return err
+	}
+	return run(ctx, owner, producer, bindings, in, c.prepare, publish)
+}
+
+func newClassifier(producer, ingress string, table []Mapping) (classifier, error) {
 	if (ingress != "lan" && ingress != "wg") || len(table) == 0 || len(table) > 1024 {
-		return routing.ErrInvalid
+		return classifier{}, routing.ErrInvalid
 	}
 	c := classifier{producer: producer, ingress: ingress, classes: make(map[labelKey]string, len(table))}
 	for _, m := range table {
 		if m.ProtocolID == "" || len(m.ProtocolID) > 32 || m.Label == "" || m.Label == "Unknown" || len(m.Label) > 96 || m.Class == "" || len(m.Class) > 64 {
-			return routing.ErrInvalid
+			return classifier{}, routing.ErrInvalid
 		}
 		k := labelKey{m.ProtocolID, m.Label}
 		if c.classes[k] != "" {
-			return routing.ErrConflict
+			return classifier{}, routing.ErrConflict
 		}
 		c.classes[k] = m.Class
 	}
-	return run(ctx, owner, producer, bindings, in, c.prepare, publish)
+	return c, nil
 }
 
 func (c *classifier) prepare(raw Classified, owners map[source]routing.Member, now int64) (snapshot, error) {

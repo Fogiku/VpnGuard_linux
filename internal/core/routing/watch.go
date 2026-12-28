@@ -118,8 +118,11 @@ func (m *monitor) accept(f Frame, now int64) (ReviewBatch, error) {
 				if d, err := f.Policies.PreviewAt(a.Fence, c.Flow, a.Up, now); err == nil {
 					if d.Action == Block {
 						t.Target = d
-					} else if d.Action == Route && o.Actual == Route && exitID(o.Exit) && o.Exit != d.Exit {
-						t.Change, t.Target = Reconnect, d
+					} else if (Target{Action: o.Actual, Exit: o.Exit}).ValidObservation() {
+						t.Target = d
+						if o.Actual != Block {
+							t.Change = Reconnect
+						}
 					}
 				}
 			}
