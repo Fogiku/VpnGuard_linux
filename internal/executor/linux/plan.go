@@ -43,6 +43,7 @@ type Program struct {
 	apply, undo      netapi.Plan
 	script, expected string
 	features         netapi.Features
+	hold             bool
 }
 
 const table = "vg_core_lab"
@@ -61,6 +62,16 @@ func (p Program) Plan(phase netapi.Phase) netapi.Plan {
 // Compile binds both the original policy and its exact projection to the
 // digest, including every managed route, rule and nft statement.
 func Compile(policy [32]byte, epoch, generation uint64, w netapi.Window, entries []Entry) (Program, error) {
+	return compile(policy, epoch, generation, w, entries, false)
+}
+
+// CompileGuarded retains the exact forwarding deny rule between generations.
+// Only destruction of the disposable namespace releases the final guard.
+func CompileGuarded(policy [32]byte, epoch, generation uint64, w netapi.Window, entries []Entry) (Program, error) {
+	return compile(policy, epoch, generation, w, entries, true)
+}
+
+func compile(policy [32]byte, epoch, generation uint64, w netapi.Window, entries []Entry, hold bool) (Program, error) {
 	// Kernel packet timestamps are nanoseconds. Refuse unrepresentable
 	// dates instead of wrapping a permit into another time interval.
 	if w.From <= 0 || w.Until <= w.From || w.Until > (1<<63-1)/1_000_000_000 {
@@ -102,7 +113,11 @@ func Compile(policy [32]byte, epoch, generation uint64, w netapi.Window, entries
 	script, expected := render(rows, w)
 	ops := operations(features)
 	guard, _ := render(nil, netapi.Window{})
-	body, err := json.Marshal([]any{"isolated-dual/v4", policy, rows, script, guard, ops})
+	domain := "isolated-dual/v4"
+	if hold {
+		domain = "isolated-dual-guarded/v1"
+	}
+	body, err := json.Marshal([]any{domain, policy, rows, script, guard, ops})
 	if err != nil {
 		return Program{}, netapi.ErrInvalid
 	}
@@ -123,7 +138,7 @@ func Compile(policy [32]byte, epoch, generation uint64, w netapi.Window, entries
 	if err != nil {
 		return Program{}, err
 	}
-	return Program{apply, undo, script, expected, features}, nil
+	return Program{apply, undo, script, expected, features, hold}, nil
 }
 
 // Build the atomic batch and the expected stateless 'nft -nn -y' listing

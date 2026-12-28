@@ -31,6 +31,9 @@ func OpenLab(p Program, a netapi.Authority, dir string) (*Executor, error) {
 		return nil, err
 	}
 	e := &Executor{backend: b, program: p, authority: a}
+	if p.hold {
+		ns = "guarded/" + ns
+	}
 	if err = e.openJournal(dir, ns); err != nil {
 		return nil, err
 	}
@@ -164,7 +167,13 @@ func (n nft) state(ctx context.Context, p Program, ops []routeOp) (tableState, i
 	return s, k, nil
 }
 func (n nft) observe(ctx context.Context, p Program) (bool, error) {
-	s, _, err := n.state(ctx, p, operations(p.features))
+	s, k, err := n.state(ctx, p, operations(p.features))
+	if err != nil {
+		return false, err
+	}
+	if s == guarded && k == 0 && p.hold {
+		return false, nil
+	}
 	if s == guarded {
 		return false, netapi.ErrConflict
 	}
@@ -184,6 +193,9 @@ func (n nft) change(ctx context.Context, p Program, phase netapi.Phase) error {
 		return netapi.ErrInvalid
 	}
 	forward := phase == netapi.Apply
+	if !forward && s == absent && p.hold {
+		return netapi.ErrConflict
+	}
 	if forward && s == active || !forward && s == absent {
 		return nil
 	}
@@ -219,10 +231,27 @@ func (n nft) change(ctx context.Context, p Program, phase netapi.Phase) error {
 	if state != guarded || count != k {
 		return netapi.ErrConflict
 	}
+	// Removing this chain even briefly would expose the main route.
+	if !forward && p.hold {
+		return nil
+	}
 	batch := remove
 	if forward {
 		batch += p.script
 	}
 	_, err = n.run(ctx, "nft", batch, "-f", "-")
 	return err
+}
+
+// A fresh lab may start empty, but an absent table is never evidence
+// of a successfully compensated guarded operation.
+func (n nft) verifyGuard(ctx context.Context, p Program) error {
+	s, k, err := n.state(ctx, p, operations(p.features))
+	if err != nil {
+		return err
+	}
+	if s != guarded || k != 0 {
+		return netapi.ErrConflict
+	}
+	return nil
 }

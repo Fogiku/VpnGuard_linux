@@ -167,9 +167,38 @@ func refused(q netapi.Command, err error) (netapi.Receipt, error) {
 	return reply(q, "refused", code), err
 }
 
+// InspectBound authenticates the requested observation against the trusted
+// local projection before reporting absence. Expired commands can still be
+// inspected, but never applied or recovered after expiry.
+func (e *Executor) InspectBound(ctx context.Context, q netapi.Command) (netapi.Receipt, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	deadline, err := time.Parse(time.RFC3339, q.Deadline)
+	if err != nil || q.Validate() != nil {
+		return netapi.Receipt{}, netapi.ErrInvalid
+	}
+	a := e.authority
+	expected, err := e.program.Plan(q.Phase).Command(a.OperationID, a.CorrelationID, deadline)
+	if err != nil || expected != q || q.Epoch != a.Epoch || q.Generation != a.Generation {
+		return netapi.Receipt{}, netapi.ErrConflict
+	}
+	attempt := e.apply
+	if q.Phase == netapi.Compensate {
+		attempt = e.undo
+	}
+	if attempt.q.Kind != "" && attempt.q != q {
+		return netapi.Receipt{}, netapi.ErrConflict
+	}
+	return e.lookup(ctx, q.OperationID, q.Phase)
+}
+
 func (e *Executor) Inspect(ctx context.Context, id string, phase netapi.Phase) (netapi.Receipt, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.lookup(ctx, id, phase)
+}
+
+func (e *Executor) lookup(ctx context.Context, id string, phase netapi.Phase) (netapi.Receipt, error) {
 	a := &e.apply
 	if phase == netapi.Compensate {
 		a = &e.undo
@@ -197,7 +226,19 @@ func (e *Executor) Inspect(ctx context.Context, id string, phase netapi.Phase) (
 }
 
 func (e *Executor) inspect(ctx context.Context, a *attempt) (netapi.Receipt, error) {
-	present, err := e.backend.observe(ctx, e.program)
+	var present bool
+	var err error
+	if e.program.hold && a.q.Phase == netapi.Compensate {
+		check, ok := e.backend.(interface {
+			verifyGuard(context.Context, Program) error
+		})
+		if !ok {
+			return reply(a.q, "unknown", "unavailable"), netapi.ErrIncompatible
+		}
+		err = check.verifyGuard(ctx, e.program)
+	} else {
+		present, err = e.backend.observe(ctx, e.program)
+	}
 	if err != nil {
 		return reply(a.q, "unknown", "unavailable"), err
 	}

@@ -32,7 +32,7 @@ var edges = map[string][]string{
 	"internal/core/update":           {"internal/core/store"},
 	"internal/core/updatesupervisor": {"internal/core/update"},
 	"cmd/vpnguard-updater":           {"internal/core/update", "internal/core/updatesupervisor"},
-	"internal/core/integration":      {"internal/core/management", "internal/core/routebridge", "internal/core/runtimehost", "internal/core/update", "internal/core/updatesupervisor", "internal/core/disklimit", "internal/core/remoteaudit", "internal/executor/linux", "internal/core/routing", "internal/netapi", "internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
+	"internal/core/integration":      {"internal/core/netrecovery", "internal/executor/broker", "internal/core/management", "internal/core/routebridge", "internal/core/runtimehost", "internal/core/update", "internal/core/updatesupervisor", "internal/core/disklimit", "internal/core/remoteaudit", "internal/executor/linux", "internal/core/routing", "internal/netapi", "internal/core/modulehost", "internal/core/lifecycle", "internal/core/moduleloader", "internal/core/authn", "contracts", "internal/core/multirecovery", "internal/core/pilot", "internal/core/simulator", "internal/core/workflow", "internal/core/config", "internal/core/profile", "internal/core/state", "internal/core/reconcile", "internal/core/operation", "internal/core/kernel", "internal/core/store", "internal/core/recovery"},
 	"internal/core/lifecycle":        {"contracts"},
 	"internal/core/multirecovery":    {"internal/core/recovery", "internal/core/operation"},
 	"internal/core/moduleloader":     {"contracts"},
@@ -52,6 +52,8 @@ var edges = map[string][]string{
 	"internal/core/reconcile":        {"internal/core/state"},
 	"internal/core/store":            {"contracts", "internal/core/kernel", "internal/core/operation"},
 	"internal/core/management":       {"contracts", "internal/core/kernel", "internal/core/pilot", "internal/core/config", "internal/core/state", "internal/core/operation"},
+	"internal/core/netrecovery":      {"internal/netapi", "internal/core/operation", "internal/core/recovery"},
+	"cmd/vpnguard-flowfeed":          {"adapters", "contracts"},
 	"cmd/vpnguard-routepilot":        {"adapters", "contracts", "internal/core/routing", "internal/core/routebridge"},
 	"internal/core/routebridge":      {"contracts", "internal/core/routing", "internal/executor/linux", "internal/netapi"},
 	"internal/gateway":               {"contracts", "internal/linkstate"},
@@ -116,7 +118,7 @@ func allowed(dir, target string) bool {
 		if from == "internal/gateway" && dir != "internal/gateway/spool" && target == "os" {
 			return false
 		}
-		pure := from == "internal/core/management" || from == "internal/core/multirecovery" || from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
+		pure := from == "internal/core/netrecovery" || from == "internal/core/management" || from == "internal/core/multirecovery" || from == "internal/core/lifecycle" || from == "internal/core/pilot" || from == "internal/core/workflow" || from == "internal/core/profile" || from == "internal/core/recovery" || from == "internal/core/operation" || from == "internal/core/state" || from == "internal/core/config" || from == "internal/core/reconcile"
 		if from == "cmd/vpnguard-routepilot" && target == "net/netip" {
 			return true
 		}
