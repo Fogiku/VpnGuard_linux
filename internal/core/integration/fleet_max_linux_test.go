@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -88,12 +89,18 @@ func TestPilotFleetMax(t *testing.T) {
 	nextReport := start.Add(30 * time.Second)
 	var rounds, submitted, committed, replays, refused, maxQueued int
 	var slowest time.Duration
+	// Report the duration of a complete 64-profile burst. A pending
+	// observer is counted, unlike a timer around Submit alone.
+	var bursts []time.Duration
 	var peakWAL, peakDB int64
 	report := func() {
+		samples := slices.Clone(bursts)
+		slices.Sort(samples)
+		percentile := func(n int) time.Duration { return samples[(n*len(samples)+99)/100-1] }
 		cpu, rss := usage()
 		wall := time.Since(start)
-		t.Logf("elapsed=%s profiles=%d rounds=%d submitted=%d committed=%d replays=%d full=%d maxQueued=%d slowestBurst=%s timeout=%s cpu=%s oneCorePct=%.1f maxRSSKiB=%d sampledMaxDBBytes=%d sampledMaxWALBytes=%d goroutines=%d",
-			wall.Round(time.Millisecond), len(scopes), rounds, submitted, committed, replays, refused, maxQueued, slowest.Round(time.Millisecond), base.Timeout, (cpu - initialCPU).Round(time.Millisecond), 100*float64(cpu-initialCPU)/float64(wall), rss, peakDB, peakWAL, runtime.NumGoroutine())
+		t.Logf("elapsed=%s profiles=%d rounds=%d submitted=%d committed=%d replays=%d full=%d maxQueued=%d p95Burst=%s p99Burst=%s slowestBurst=%s timeout=%s cpu=%s oneCorePct=%.1f maxRSSKiB=%d sampledMaxDBBytes=%d sampledMaxWALBytes=%d goroutines=%d",
+			wall.Round(time.Millisecond), len(scopes), rounds, submitted, committed, replays, refused, maxQueued, percentile(95).Round(time.Millisecond), percentile(99).Round(time.Millisecond), slowest.Round(time.Millisecond), base.Timeout, (cpu - initialCPU).Round(time.Millisecond), 100*float64(cpu-initialCPU)/float64(wall), rss, peakDB, peakWAL, runtime.NumGoroutine())
 	}
 	for time.Since(start) < duration || rounds == 0 {
 		begin := time.Now()
@@ -157,7 +164,8 @@ func TestPilotFleetMax(t *testing.T) {
 		}
 		deadline.Stop()
 		rounds++
-		slowest = max(slowest, time.Since(begin))
+		bursts = append(bursts, time.Since(begin))
+		slowest = max(slowest, bursts[len(bursts)-1])
 		path := filepath.Join(base.Directory, string(store.Original))
 		for name, peak := range map[string]*int64{path: &peakDB, path + "-wal": &peakWAL} {
 			info, err := os.Stat(name)
