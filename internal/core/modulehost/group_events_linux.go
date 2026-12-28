@@ -21,7 +21,12 @@ func (s *installation) consumerID() string {
 		// IDs contain no slashes, so these keys cannot overlap legacy paths.
 		namespace = s.identity
 	}
-	digest := sha256.Sum256([]byte(namespace + "\x00" + s.id))
+	return ModuleConsumer(namespace, s.id)
+}
+
+// ModuleConsumer derives the same durable mailbox for delivery and cleanup.
+func ModuleConsumer(namespace, id string) string {
+	digest := sha256.Sum256([]byte(namespace + "\x00" + id))
 	return "slot_" + hex.EncodeToString(digest[:24])
 }
 

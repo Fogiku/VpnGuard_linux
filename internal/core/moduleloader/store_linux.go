@@ -268,3 +268,13 @@ func (s *Store) CopyTo(dir string, expected [32]byte) (err error) {
 	}
 	return target.publish(image.current, image.previous)
 }
+
+// VerifyPackage authenticates a complete canonical record without taking
+// the active slot lock or starting the executable.
+func VerifyPackage(id string, keys map[string]manifest.Key, record []byte) (manifest.Manifest, error) {
+	v, _, err := (&Store{id: id, trust: keys}).verify(record)
+	if err != nil {
+		return manifest.Manifest{}, err
+	}
+	return v.Manifest(), nil
+}

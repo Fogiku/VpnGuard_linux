@@ -22,9 +22,19 @@ import (
 	"vpnguard/internal/core/runtimehost"
 )
 
-func TestFleetModuleCatalog(t *testing.T) {
+type catalogFixture struct {
+	ctx    context.Context
+	root   string
+	base   runtimehost.ModuleRequest
+	build  func(string, string) string
+	pack   func(string, bool) []byte
+	encode func(any) []byte
+	must   func(error)
+}
+
+func newCatalogFixture(t *testing.T) catalogFixture {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -67,6 +77,9 @@ func TestFleetModuleCatalog(t *testing.T) {
 	pack := func(version string, observe bool) []byte {
 		t.Helper()
 		probe := images[version]
+		if version == "2.0.1" {
+			probe = images["2.0.0"]
+		} // signed version/IPC mismatch
 		spec := manifest.NewV1("probe", version, "local", probe, manifest.Limits{CPUMillis: 250, MemoryMiB: 64, FDs: 32, QueueBytes: 4096})
 		if observe {
 			spec.Permissions = append(spec.Permissions, manifest.PolicyObserve)
@@ -75,6 +88,13 @@ func TestFleetModuleCatalog(t *testing.T) {
 		must(err)
 		return bytes.Join([][]byte{raw, {'\n'}, ed25519.Sign(signer, raw), probe}, nil)
 	}
+	return catalogFixture{ctx, root, base, build, pack, encode, must}
+}
+
+func TestFleetModuleCatalog(t *testing.T) {
+	f := newCatalogFixture(t)
+	ctx, root, base, build, pack, encode, must := f.ctx, f.root, f.base, f.build, f.pack, f.encode, f.must
+	var err error
 	one := pack("1.0.0", true)
 	call := func(q runtimehost.ModuleRequest, pkg []byte) (runtimehost.ModuleInventory, error) {
 		t.Helper()

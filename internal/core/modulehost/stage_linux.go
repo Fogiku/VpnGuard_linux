@@ -91,3 +91,25 @@ func (s *TrustSupervisor) StagePilot(previous, next string, want Desired, observ
 	want.ManifestSHA256 = sha256.Sum256(data)
 	return m.Version, CommitDesired(next, 0, want)
 }
+
+// VerifyPilotPackage rejects bad input before interrupting an active group.
+// StagePilot still rechecks trust and the independently copied package.
+func (s *TrustSupervisor) VerifyPilotPackage(pkg []byte, observe bool) (manifest.Manifest, error) {
+	if err := s.Reload(); err != nil {
+		return manifest.Manifest{}, err
+	}
+	s.mu.Lock()
+	keys := s.keys
+	s.mu.Unlock()
+	m, err := moduleloader.VerifyPackage("probe", keys, pkg)
+	if err != nil {
+		return manifest.Manifest{}, err
+	}
+	if len(m.Dependencies) != 0 {
+		return manifest.Manifest{}, manifest.ErrDependency
+	}
+	if observe && !slices.Contains(m.Permissions, manifest.PolicyObserve) {
+		return manifest.Manifest{}, rpc.Denied
+	}
+	return m, nil
+}

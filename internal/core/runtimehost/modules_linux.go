@@ -85,10 +85,10 @@ func runModules(ctx context.Context, root string, in io.Reader, emit func(any) e
 	if err != nil || !bytes.Equal(bytes.TrimSuffix(data, []byte{'\n'}), canonical) {
 		return operation.ErrInvalid
 	}
-	return runModulePlan(ctx, root, p, emit, session)
+	return runModulePlan(ctx, root, p, emit, session, nil)
 }
 
-func runModulePlan(ctx context.Context, root string, p ModulePlan, emit func(any) error, session fleetSession) (err error) {
+func runModulePlan(ctx context.Context, root string, p ModulePlan, emit func(any) error, session fleetSession, prepare beforeReady) (err error) {
 	if err = checkLocations(root, p); err != nil {
 		return err
 	}
@@ -121,7 +121,7 @@ func runModulePlan(ctx context.Context, root string, p ModulePlan, emit func(any
 		}
 		services = append(services, &moduleSet{Group: group, sup: sup, observe: observers, send: send})
 	}
-	return run(ctx, root, true, services, monitored(send), func(e FleetEvent) error { return send(e) }, session)
+	return runWithBoot(ctx, root, true, services, monitored(send), func(e FleetEvent) error { return send(e) }, session, prepare)
 }
 
 func checkLocations(root string, p ModulePlan) error {

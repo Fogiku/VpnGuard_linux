@@ -20,6 +20,7 @@ import (
 	"vpnguard/contracts/rpc"
 	"vpnguard/internal/core/modulehost"
 	"vpnguard/internal/core/operation"
+	"vpnguard/internal/core/pilot"
 )
 
 const catalogSchema = "vpnguard.core-module-catalog.v1"
@@ -59,6 +60,7 @@ type moduleCatalog struct {
 	Revision uint64
 	Binding  [32]byte
 	Members  []member
+	Retired  []retiredCursor `json:",omitempty"`
 }
 
 var objectName = regexp.MustCompile(`^slot-[A-Z2-7]{26,64}$`)
@@ -128,6 +130,9 @@ func readCatalog(dir *os.File, binding [32]byte) (moduleCatalog, error) {
 			return c, operation.ErrInvalid
 		}
 		seen[m.Name] = true
+	}
+	if !c.validRetired() {
+		return c, operation.ErrInvalid
 	}
 	return c, nil
 }
@@ -207,6 +212,12 @@ func (c *moduleCatalog) change(dir string, sup *modulehost.TrustSupervisor, q Mo
 		previous = m.slot(dir).Directory
 		switch q.Action {
 		case "remove":
+			if m.Observe {
+				if len(c.Retired) >= maxRetired {
+					return operation.ErrConflict
+				}
+				c.Retired = append(c.Retired, m.cursor())
+			}
 			c.Members = slices.Delete(c.Members, i, i+1)
 			c.Revision++
 			return nil
@@ -340,6 +351,10 @@ func ModuleCatalog(ctx context.Context, root string, in io.Reader, emit func(any
 	if err != nil {
 		return err
 	}
+	return catalogCommand(ctx, root, q, pkg, nil, emit)
+}
+
+func catalogCommand(ctx context.Context, root string, q ModuleRequest, pkg []byte, stream io.ReadCloser, emit func(any) error) error {
 	profiles, err := profileNames(root, true)
 	if err != nil {
 		return err
@@ -400,14 +415,19 @@ func ModuleCatalog(ctx context.Context, root string, in io.Reader, emit func(any
 	}
 	switch q.Action {
 	case "run":
-		if len(c.Members) == 0 {
+		if stream != nil {
+			return c.live(ctx, root, dir, p, profiles, sup, stream, emit)
+		}
+		if len(c.Members) == 0 && len(c.Retired) == 0 {
 			return MonitorFleet(ctx, root, emit)
 		}
 		plan, err := c.check(ctx, root, path, p, profiles, sup, false)
 		if err != nil {
 			return err
 		}
-		return runModulePlan(ctx, root, plan, emit, nil)
+		return runModulePlan(ctx, root, plan, emit, nil, func(boot context.Context, owners []*pilot.Owner) error {
+			return c.drain(boot, dir, profiles, owners)
+		})
 	case "inspect":
 	case "init":
 		if err = publishCatalog(dir, c); err != nil {
@@ -433,9 +453,13 @@ func ModuleCatalog(ctx context.Context, root string, in io.Reader, emit func(any
 			return err
 		}
 	}
+	return emit(c.inventory())
+}
+
+func (c moduleCatalog) inventory() ModuleInventory {
 	result := ModuleInventory{Schema: catalogSchema, Revision: c.Revision}
 	for _, m := range c.Members {
 		result.Entries = append(result.Entries, m.ModuleEntry)
 	}
-	return emit(result)
+	return result
 }
