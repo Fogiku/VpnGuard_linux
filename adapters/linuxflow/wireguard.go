@@ -10,13 +10,8 @@ import (
 type Peer struct{ Device, PublicKey string }
 
 func (p Peer) Valid() bool {
-	if p.Device == "" || p.Device == "." || p.Device == ".." || len(p.Device) > 15 || len(p.PublicKey) != 44 {
+	if !deviceName(p.Device) || len(p.PublicKey) != 44 {
 		return false
-	}
-	for _, c := range p.Device {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("_-.+", c)) {
-			return false
-		}
 	}
 	key, err := base64.StdEncoding.Strict().DecodeString(p.PublicKey)
 	return err == nil && len(key) == 32 && [32]byte(key) != [32]byte{}

@@ -11,18 +11,8 @@ import (
 
 // Number is the trusted collector's sequence after zone/ingress filtering.
 // Multicast nlmsg_seq is usually zero and cannot detect dropped events.
-type linuxEvent struct {
-	Number  uint64
-	AtMS    int64
-	Message []byte
-}
-
-type eventJournal struct {
-	Stream, Through uint64
-	UntilMS         int64
-	Overflow        bool
-	Events          []linuxEvent
-}
+type linuxEvent = linuxflow.Event
+type eventJournal = linuxflow.Journal
 
 type trackedFlow struct {
 	lifetime

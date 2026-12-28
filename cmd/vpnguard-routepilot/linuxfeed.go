@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"maps"
 	"net/netip"
 	"slices"
@@ -42,6 +43,8 @@ type linuxInput struct {
 }
 
 type linuxReader struct {
+	feed                    io.Reader
+	config                  *linuxflow.FeedConfig
 	initialized, observed19 bool
 	origin                  *linuxOrigin
 	live                    map[uint32]lifetime

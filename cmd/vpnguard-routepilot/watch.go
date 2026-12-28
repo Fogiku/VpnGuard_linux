@@ -10,6 +10,7 @@ import (
 	"io"
 	"slices"
 
+	"vpnguard/adapters/linuxflow"
 	"vpnguard/adapters/ndpi42"
 	"vpnguard/internal/core/routebridge"
 	"vpnguard/internal/core/routing"
@@ -26,6 +27,7 @@ type envelope struct {
 	TunnelExits []string                           `json:",omitempty"`
 	Probes      map[string]routebridge.TunnelProbe `json:",omitempty"`
 	Linux       *linuxInput                        `json:",omitempty"`
+	Collector   *linuxflow.FeedConfig              `json:",omitempty"`
 }
 
 func (reader *linuxReader) readFrame(meta, csv io.Reader) (request, routebridge.ShadowFrame, error) {
@@ -50,6 +52,9 @@ func (reader *linuxReader) readFrame(meta, csv io.Reader) (request, routebridge.
 	data := make([]byte, env.CSVBytes)
 	if _, err := io.ReadFull(csv, data); err != nil || sha256.Sum256(data) != env.CSVSHA256 {
 		return request{}, frame, ndpi42.ErrExport
+	}
+	if err := reader.sensor(&env); err != nil {
+		return request{}, frame, err
 	}
 	if err := reader.normalize(&env); err != nil {
 		return request{}, frame, err
@@ -77,19 +82,25 @@ func (reader *linuxReader) readFrame(meta, csv io.Reader) (request, routebridge.
 // watch takes ownership of pollable file descriptors. A stalled producer
 // must not prevent expiry reviews. Only an EOF between envelopes is clean.
 func watch(parent context.Context, meta, csv io.ReadCloser, out io.Writer) error {
+	return watchFeed(parent, meta, csv, nil, out)
+}
+func watchFeed(parent context.Context, meta, csv, feed io.ReadCloser, out io.Writer) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	stop := context.AfterFunc(ctx, func() {
+	closeInputs := func() {
+		if feed != nil {
+			feed.Close()
+		}
 		meta.Close()
 		csv.Close()
-	})
+	}
+	stop := context.AfterFunc(ctx, closeInputs)
 	defer func() {
 		if stop() {
-			meta.Close()
-			csv.Close()
+			closeInputs()
 		}
 	}()
-	var reader linuxReader
+	reader := linuxReader{feed: feed}
 	init, first, err := reader.readFrame(meta, csv)
 	if err != nil {
 		return err
