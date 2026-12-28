@@ -17,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 
+import route_trial
+
 
 def unique(items):
     result = {}
@@ -120,7 +122,36 @@ def rehearse(core, names):
             raise ValueError("profile trial was not verified")
 
 
-def preflight(agent, archive, password_source, core=None):
+def check_network(agent, data, work):
+    result = subprocess.run([agent, "--check-network-settings", "--data", data],
+                            cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, check=True, timeout=30)
+    if b"NETWORK_POLICY_OK" not in result.stdout.splitlines():
+        raise ValueError("missing network validation")
+
+
+def verify_return(agent, data, work):
+    # Reconstruct only the two routing inputs in a second disposable
+    # directory. Never overwrite the original decrypted directory.
+    restored = Path(work) / "return"
+    restored.mkdir(mode=0o700)
+    original = {}
+    for name in ("config.json", "routes.json"):
+        content = (data / name).read_bytes()
+        original[name] = hashlib.sha256(content).digest()
+        with (restored / name).open("xb") as f:
+            f.write(content)
+    check_network(agent, restored, work)
+    for name, digest in original.items():
+        if any(hashlib.sha256((d / name).read_bytes()).digest() != digest
+               for d in (data, restored)):
+            raise ValueError("legacy inputs changed during rehearsal")
+
+
+def preflight(agent, archive, password_source, core=None, routes=False):
+    if routes and core is None:
+        raise ValueError("missing pilot")
+    trial = None
     # The agent, not the planner, reads the password and handles the format.
     agent = agent.resolve(strict=True)
     archive = archive.resolve(strict=True)
@@ -131,17 +162,26 @@ def preflight(agent, archive, password_source, core=None):
                        stderr=subprocess.DEVNULL, check=True, timeout=60)
         data = target / "data"
         report, names = inspect_copy(data)
-        result = subprocess.run([agent, "--check-network-settings", "--data", data],
-                                cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, check=True, timeout=30)
-        if b"NETWORK_POLICY_OK" not in result.stdout.splitlines():
-            raise ValueError("missing network validation")
+        check_network(agent, data, work)
+        if routes:
+            report["route_rehearsal"] = "skipped_blockers"
+            if not report["blockers"]:
+                try:
+                    trial = route_trial.build(read_object(data / "routes.json"))
+                except route_trial.Unsupported:
+                    report["blockers"].append("unsupported_route_semantics_or_capacity")
+                else:
+                    verify_return(agent, data, work)
+                    report["legacy_input_recheck"] = "verified_on_second_copy"
     # Remove the decrypted copy before starting a separate Core process.
     if core is not None:
         report["profile_rehearsal"] = "skipped_blockers"
         if not report["blockers"]:
             rehearse(core, names)
             report["profile_rehearsal"] = "verified_twice"
+    if trial is not None:
+        report["route_cases"] = route_trial.verify(core, trial)
+        report["route_rehearsal"] = "matched_supported_subset"
     return report
 
 
@@ -149,12 +189,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", type=Path, required=True)
     parser.add_argument("--core", type=Path, help="trusted corepilot for isolated profile inventory rehearsal")
+    parser.add_argument("--route-trial", action="store_true",
+                        help="also compare supported IPv4 policy decisions on isolated copies")
     parser.add_argument("archive", type=Path)
     args = parser.parse_args()
     if sys.stdin.isatty():
         sys.exit("Use a password pipe, for example systemd-ask-password.")
     try:
-        plan = preflight(args.agent, args.archive, sys.stdin.buffer, args.core)
+        plan = preflight(args.agent, args.archive, sys.stdin.buffer, args.core, args.route_trial)
     except (OSError, ValueError, RecursionError, RuntimeError, subprocess.SubprocessError):
         sys.exit("Archive, structure, network or Core verification failed. No activation.")
     print(json.dumps(plan, sort_keys=True))
