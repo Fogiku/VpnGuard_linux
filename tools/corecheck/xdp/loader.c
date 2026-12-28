@@ -5,7 +5,7 @@
 #include <net/if.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
-#include "session.h"
+#include "matrix.h"
 #include "embedded.h"
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
@@ -86,65 +86,57 @@ static int write_map(void *ctx, enum vg_map map, __u32 key, const void *value)
     return bpf_map_update_elem(bpf_map__fd(r->maps[map]), &key, value, BPF_ANY);
 }
 
-/* Documentation addresses. Valid IPv4 header, UDP length 8, Ethernet padding.
- * Default ingress for the kernel XDP test fixture is the namespace loopback. */
-static int test_packet(int fd, struct vg_session *s, struct ring_buffer *ring,
-                       __u64 expected_prior, unsigned int repeat, struct vg_stats *total)
+struct kernel {
+    int fd;
+    struct ring_buffer *ring;
+};
+
+static int run(void *adapter, const __u8 *packet, __u32 length,
+               unsigned int repeat, __u8 *output, __u32 *size)
 {
-    const unsigned char packet[64] = {
-        [12] = 8, 0, 0x45, 0, 0, 28, 0, 0, 0x40, 0, 64, 17, 0x4e, 0x9b,
-        192, 0, 2, 1, 198, 51, 100, 1, 0x12, 0x34, 0x56, 0x78, 0, 8
-    };
-    unsigned char output[128];
+    struct kernel *k = adapter;
     struct bpf_test_run_opts opts = {
-        .sz = sizeof(opts), .data_in = packet, .data_size_in = sizeof(packet),
-        .data_out = output, .data_size_out = sizeof(output), .repeat = repeat
+        .sz = sizeof(opts), .data_in = packet, .data_size_in = length,
+        .data_out = output, .data_size_out = *size, .repeat = repeat
     };
-    __u64 previous = s->accepted;
-    struct vg_stats before;
-    if (vg_snapshot(s, &before) || before.frames != expected_prior ||
-        bpf_prog_test_run_opts(fd, &opts) || opts.retval != XDP_PASS ||
-        opts.data_size_out != sizeof(packet) || memcmp(output, packet, sizeof(packet)) ||
-        ring_buffer__consume(ring) < 0 || s->rejected ||
-        s->reasons[VG_UDP4] != s->accepted || vg_snapshot(s, total) ||
-        total->frames != before.frames + repeat || total->reasons[VG_UDP4] != total->frames ||
-        total->bytes != total->frames * sizeof(packet) || previous == s->accepted ||
-        total->emitted != before.emitted + (s->accepted - previous))
+    if (bpf_prog_test_run_opts(k->fd, &opts) || ring_buffer__consume(k->ring) < 0)
         return -1;
-    return repeat == 1 ? (total->lost == before.lost ? 0 : -1)
-                       : (total->lost > before.lost ? 0 : -1);
+    *size = opts.data_size_out;
+    return opts.retval;
 }
 
 static int selftest(struct bpf_object *obj, struct resources *r)
 {
     unsigned int device = if_nametoindex("lo");
     int cpus = libbpf_num_possible_cpus();
-    if (!device || cpus <= 0 || cpus > 4096 || bpf_object__load(obj) || verify_maps(r))
+    if (!device || cpus <= 0 || cpus > 4096)
         return -1;
+    if (bpf_object__load(obj)) {
+        fputs("kernel load failed, inspect libbpf log and VM permissions\n", stderr);
+        return -1;
+    }
+    if (verify_maps(r)) {
+        fputs("private kernel maps failed validation\n", stderr);
+        return -1;
+    }
     struct vg_session s;
     struct vg_io io = {r, read_map, write_map};
     if (vg_start(&s, io, cpus, 1, device))
         return -1;
-    struct ring_buffer *ring = ring_buffer__new(bpf_map__fd(r->maps[RING]), vg_receive, &s, NULL);
+    struct kernel k = {.fd = bpf_program__fd(r->program)};
+    struct vg_trial trial = {.session = &s, .adapter = &k, .run = run};
+    k.ring = ring_buffer__new(bpf_map__fd(r->maps[RING]), vg_check_event, &trial, NULL);
     int status = -1;
-    if (ring) {
-        int fd = bpf_program__fd(r->program);
-        __u64 first = (1ULL << 32) + 1;
-        struct vg_stats total;
-        /* Deliberately pause consumption for a burst larger than the ring.
-         * All packets must still pass, losses must balance emitted events. */
-        const unsigned int burst = VG_RING_BYTES / sizeof(struct vg_event) + 1;
-        if (!vg_stage(&s, first, 1500, 1) && !test_packet(fd, &s, ring, 0, 1, &total) &&
-            !vg_stage(&s, first + 1, 1280, 1) && !test_packet(fd, &s, ring, 0, 1, &total) &&
-            !vg_rollback(&s) && !test_packet(fd, &s, ring, 1, 1, &total) &&
-            !test_packet(fd, &s, ring, 2, burst, &total) &&
-            s.accepted + total.lost == 3 + burst) {
-            printf("{\"kernelSelftest\":true,\"possibleCPUs\":%d,\"frames\":%u,"
-                   "\"events\":%llu,\"lost\":%llu,\"rollback\":true,\"attached\":false}\n",
-                   cpus, 3 + burst, s.accepted, total.lost);
-            status = 0;
-        }
-        ring_buffer__free(ring);
+    if (k.ring) {
+        status = vg_matrix(&trial);
+        if (!status)
+            printf("{\"kernelSelftest\":true,\"possibleCPUs\":%d,\"frames\":%llu,"
+                   "\"events\":%llu,\"lost\":%llu,\"fallback\":2,\"cases\":%u,"
+                   "\"rollback\":true,\"recovered\":true,\"attached\":false}\n",
+                   cpus, trial.frames, s.accepted, trial.lost, trial.cases);
+        else
+            fprintf(stderr, "probe failed during %s at case %u\n", trial.phase, trial.index);
+        ring_buffer__free(k.ring);
     }
     vg_stop(&s);
     return status;

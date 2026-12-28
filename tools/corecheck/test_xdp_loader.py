@@ -9,15 +9,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from xdp import build, loader
+from xdp import build, corpus, loader
 
 
 class Loader(unittest.TestCase):
     def test_map_lifecycle_with_native_packets(self):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / "model"
+            corpus.header(Path(work) / "corpus.h")
             subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-std=gnu11",
-                            "session_test.c", "session.c", "-o", exe],
+                            "-I", work, "session_test.c", "session.c", "matrix.c", "-o", exe],
                            cwd=loader.HERE, check=True)
             subprocess.run([exe], check=True)
 
