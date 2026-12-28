@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -99,9 +100,10 @@ func validTime(t time.Time) bool { return !t.IsZero() && t.Year() > 0 && t.Year(
 
 func New(id string, q Request, p Plan, now time.Time) (Record, error) {
 	q.Deadline = q.Deadline.UTC()
+	// Every new operation must leave room for the return generation on rollback.
 	if len(q.Reason) > 512 || !utf8.ValidString(q.Reason) || strings.IndexFunc(q.Reason, unicode.IsControl) >= 0 ||
 		!valid(id) || !q.Key.Valid() || q.Base < 0 || q.Base >= 1<<53-1 || !bounded(q.Candidate) ||
-		!validTime(q.Deadline) || !validTime(now.UTC()) || p.Generation <= 0 || p.Epoch <= 0 ||
+		!validTime(q.Deadline) || !validTime(now.UTC()) || p.Generation <= 0 || p.Generation == math.MaxInt64 || p.Epoch <= 0 ||
 		!bounded(p.Previous) || !bounded(p.Target) || slices.Equal(p.Previous, p.Target) || len(p.Resources) == 0 || len(p.Resources) > 32 {
 		return Record{}, ErrInvalid
 	}

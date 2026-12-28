@@ -75,11 +75,13 @@ func (s *Store) Admit(ctx context.Context, q op.Request, p op.Plan) (op.Record, 
 	}
 	// Keep the generation and single_transition index lookups separate.
 	// Combining the predicates with OR scans the scope's entire history.
+	// A compensation consumes generation+1 as well (see LoadHead).
 	var busy bool
 	err = tx.QueryRowContext(ctx, `SELECT
  EXISTS(SELECT 1 FROM operations WHERE scope=? AND generation>=?)
+ OR EXISTS(SELECT 1 FROM operations WHERE scope=? AND generation=? AND phase='compensated')
  OR EXISTS(SELECT 1 FROM operations WHERE scope=? AND phase NOT IN ('committed','compensated'))`,
-		q.Scope, p.Generation, q.Scope).Scan(&busy)
+		q.Scope, p.Generation, q.Scope, p.Generation-1, q.Scope).Scan(&busy)
 	if err != nil {
 		return zero, false, err
 	}
@@ -203,6 +205,29 @@ func (s *Store) Advance(ctx context.Context, id string, action op.Action, fact o
 	return s.advance(ctx, id, action, fact, nil)
 }
 
+// CheckRecovery validates a repeated, inconclusive startup probe without
+// writing an identical checkpoint to the WAL. Only the exclusive startup
+// owner can use this shortcut. Concurrent runtime probes must still use
+// ResolvePending so even a failed probe invalidates older in-flight reads.
+func (s *Store) CheckRecovery(ctx context.Context, expected op.Record) error {
+	if expected.Phase != op.Recovery {
+		return op.ErrConflict
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	r, err := read(ctx, tx, expected.ID)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(r, expected) {
+		return op.ErrConflict
+	}
+	return current(ctx, tx, r)
+}
+
 // ResolvePending consumes a read-back only if the checkpoint still matches
 // the one read before the external observation, including its cancellation flag.
 func (s *Store) ResolvePending(ctx context.Context, expected op.Record, fact op.Evidence) (op.Record, error) {
@@ -278,11 +303,25 @@ func (s *Store) transition(ctx context.Context, id string, action op.Action, fac
 		}
 	}
 	if action == op.Claim {
-		err = s.commitAdmission(ctx, tx)
-	} else {
-		err = tx.Commit()
+		if err = s.checkAdmission(ctx, tx); err != nil {
+			return zero, err
+		}
 	}
-	if err != nil {
+	// The writes, storage check and operator recheck may have consumed the
+	// remaining lease. Roll back the *whole* transaction before handing it to
+	// SQLite for commit. Undo remains possible past the command deadline, but
+	// even that result must still be backed by a live independent observation.
+	if action == op.Claim || action == op.Resolve && next.Terminal() {
+		now := s.now()
+		if now.Before(next.Updated) {
+			return zero, op.ErrInvalid
+		}
+		if action == op.Resolve && !now.Before(fact.Expires) ||
+			(action == op.Claim || next.Phase == op.Committed) && !now.Before(r.Request.Deadline) {
+			return zero, op.ErrExpired
+		}
+	}
+	if err = tx.Commit(); err != nil {
 		return zero, err
 	}
 	return next, nil
