@@ -86,36 +86,50 @@ func TestIsolationRequiresDelegation(t *testing.T) {
 	f, err := os.Open(dir)
 	must(t, err)
 	defer f.Close()
-	for _, isolation := range []Isolation{{RequireCgroup: true}, {RequireCgroup: true, Cgroup: f}, {Cgroup: f}} {
+	for _, isolation := range []Isolation{{RequireCgroup: true}, {RequireCgroup: true, Cgroup: f, MaxTasks: 64}, {Cgroup: f}, {MaxTasks: 64}, {MaxTasks: 64, Cgroup: f}} {
 		if got, err := NewWithIsolation(p.installed, time.Second, isolation); err != rpc.Denied || got != nil {
 			t.Fatal("accepted missing or fake cgroup", err)
 		}
 	}
 	// A stale descriptor between verification and Start must fail closed.
-	p.isolation = Isolation{RequireCgroup: true, Cgroup: f}
+	p.isolation = Isolation{RequireCgroup: true, MaxTasks: 64, Cgroup: f}
 	must(t, f.Close())
 	if _, err := p.Start(t.Context(), request()); err == nil || p.child != nil {
 		t.Fatal("unexpected fallback", err)
 	}
 }
 
+func TestIsolationTaskLimit(t *testing.T) {
+	for _, tasks := range []string{"1", "16", "32"} {
+		if !taskLimit(32, tasks) {
+			t.Fatal("valid task ceiling rejected", tasks)
+		}
+	}
+	for _, tasks := range []string{"", "max", "0", "33", "-1", "32 1", "4294967296"} {
+		if taskLimit(32, tasks) {
+			t.Fatal("accepted invalid task ceiling", tasks)
+		}
+	}
+	if taskLimit(0, "1") {
+		t.Fatal("missing host policy")
+	}
+}
+
 func TestIsolationControllerLimits(t *testing.T) {
 	l := manifest.Limits{MemoryMiB: 64, CPUMillis: 125}
-	if !groupLimits(l, "67108864", "12500 100000", "32") || !groupLimits(l, "123456", "10000 100000", "16") {
+	if !groupLimits(l, "67108864", "12500 100000") || !groupLimits(l, "123456", "10000 100000") {
 		t.Fatal("valid ceiling rejected")
 	}
-	for _, tc := range [][3]string{
-		{"max", "1000 100000", "32"},
-		{"67108865", "1000 100000", "32"},
-		{"1", "12501 100000", "32"},
-		{"1", "max 100000", "32"},
-		{"1", "1000 0", "32"},
-		{"1", "1000 100000", "max"},
-		{"1", "1000 100000", "0"},
-		{"1", "18446744073709551615 100000", "32"},
-		{"1", "10000 100000 trailing", "32"},
+	for _, tc := range [][2]string{
+		{"max", "1000 100000"},
+		{"67108865", "1000 100000"},
+		{"1", "12501 100000"},
+		{"1", "max 100000"},
+		{"1", "1000 0"},
+		{"1", "18446744073709551615 100000"},
+		{"1", "10000 100000 trailing"},
 	} {
-		if groupLimits(l, tc[0], tc[1], tc[2]) {
+		if groupLimits(l, tc[0], tc[1]) {
 			t.Fatal(tc)
 		}
 	}
@@ -227,7 +241,7 @@ func TestRejectIsolationDriftDuringIPC(t *testing.T) {
 	group, err := os.Open(t.TempDir())
 	must(t, err)
 	defer group.Close()
-	p.isolation = Isolation{RequireCgroup: true, Cgroup: group}
+	p.isolation = Isolation{RequireCgroup: true, MaxTasks: 64, Cgroup: group}
 	if _, err := p.Health(t.Context(), request()); err != rpc.Unavailable || p.child != nil || child.cmd.ProcessState == nil {
 		t.Fatalf("health accepted drift or failed to reap child: %v", err)
 	}

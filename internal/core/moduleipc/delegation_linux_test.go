@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"vpnguard/contracts/manifest"
 	"vpnguard/contracts/rpc"
 )
 
@@ -22,7 +23,7 @@ func TestDelegatedProbe(t *testing.T) {
 	f := delegateProbeGroup(t, unit)
 	read := func(name string) string { return readProbeControl(t, f, name) }
 	write := func(name, value string) { must(t, os.WriteFile(filepath.Join(f.Name(), name), []byte(value), 0600)) }
-	p, err := NewWithIsolation(probe(t).installed, 10*time.Second, Isolation{Cgroup: f, RequireCgroup: true})
+	p, err := NewWithIsolation(probe(t, manifest.PolicyObserve).installed, 10*time.Second, Isolation{Cgroup: f, RequireCgroup: true, MaxTasks: 32})
 	must(t, err)
 	t.Cleanup(func() { p.Close() })
 	ctx, r := t.Context(), request()
@@ -38,6 +39,16 @@ func TestDelegatedProbe(t *testing.T) {
 	if read("cgroup.procs") != "" {
 		t.Fatal("probe still running")
 	}
+	// A finite increase also invalidates the process. Do not send an
+	// acknowledgement after losing the task ceiling.
+	r.Generation++
+	_, err = p.Start(ctx, r)
+	must(t, err)
+	checkTaskLossDuringDelivery(t, p, func() { write("pids.max", "33") })
+	if read("cgroup.procs") != "" {
+		t.Fatal("event receiver still running")
+	}
+	write("pids.max", "32")
 	// The borrowed descriptor must be revalidated for every subsequent launch.
 	write("cpu.max", "max 100000")
 	r.Generation++
@@ -90,7 +101,7 @@ func TestCombinedPreflight(t *testing.T) {
 	group := delegateProbeGroup(t, unit)
 	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
 	base := Isolation{RequireFilesystem: true, FilesystemUID: uid, FilesystemGID: gid,
-		PermanentName: os.Getenv("VPNGUARD_COMBINED_ACCOUNT"), RequireCgroup: true, Cgroup: group}
+		PermanentName: os.Getenv("VPNGUARD_COMBINED_ACCOUNT"), RequireCgroup: true, MaxTasks: 32, Cgroup: group}
 	if !ValidPermanentAccount(base.PermanentName, uid, gid) {
 		t.Fatal("not the pinned service account")
 	}

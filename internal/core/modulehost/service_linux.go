@@ -38,7 +38,7 @@ type Service struct {
 func NewService(c ServiceConfig) (*Service, error) {
 	i := c.Isolation
 	if !moduleipc.ValidPermanentAccount(i.PermanentName, i.FilesystemUID, i.FilesystemGID) ||
-		!i.RequireFilesystem || !i.RequireNamespaces || !i.RequireCgroup || i.Cgroup == nil {
+		!i.RequireFilesystem || !i.RequireNamespaces || !i.RequireCgroup || i.Cgroup == nil || i.MaxTasks == 0 {
 		return nil, rpc.Denied
 	}
 	return NewPilotService(c)

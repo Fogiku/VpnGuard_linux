@@ -85,3 +85,35 @@ func TestSignedProbeWithoutPolicyGrant(t *testing.T) {
 	}
 	must(t, p.Stop(t.Context(), request()))
 }
+
+func TestLostTaskControlRejectsDelivery(t *testing.T) {
+	p := probe(t, manifest.PolicyObserve)
+	_, err := p.Start(t.Context(), request())
+	must(t, err)
+	// Model an unavailable delegation after a working handshake. The
+	// delegated test repeats the exchange with an actual numeric increase.
+	checkTaskLossDuringDelivery(t, p, func() {
+		p.isolation = Isolation{RequireCgroup: true, MaxTasks: 32}
+	})
+}
+
+func checkTaskLossDuringDelivery(t *testing.T, p *Process, lose func()) {
+	t.Helper()
+	ctx := t.Context()
+	s := rpc.Snapshot{Position: events.Position{ProfileID: "home", Sequence: 3, EventID: "event-3"},
+		Generation: 13, TargetDigest: strings.Repeat("a", 64)}
+	snapshot := rpc.Delivery{Snapshot: &s}
+	ack, err := p.Deliver(ctx, snapshot)
+	must(t, err)
+	if !ack.Applied || ack.Position != s.Position {
+		t.Fatal("snapshot not applied", ack)
+	}
+	child := p.child
+	lose()
+	// Even a duplicate snapshot must not get a receipt from an instance
+	// whose isolation has been lost.
+	ack, err = p.Deliver(ctx, snapshot)
+	if err != rpc.Unavailable || ack != (rpc.Ack{}) || p.child != nil || child.cmd.ProcessState == nil {
+		t.Fatalf("isolation drift during delivery: %+v %v", ack, err)
+	}
+}

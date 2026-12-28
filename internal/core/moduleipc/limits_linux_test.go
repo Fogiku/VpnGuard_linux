@@ -90,7 +90,7 @@ func TestDelegatedProbeLimits(t *testing.T) {
 	}
 
 	fixture := signedProbe(t, os.Getenv("VPNGUARD_LANDLOCK_PROBE"), "1.0.9")
-	isolation := Isolation{RequireCgroup: true, Cgroup: group, RequireFilesystem: true, FilesystemUID: uid, FilesystemGID: gid}
+	isolation := Isolation{RequireCgroup: true, MaxTasks: 32, Cgroup: group, RequireFilesystem: true, FilesystemUID: uid, FilesystemGID: gid}
 	newProcess := func() *Process {
 		t.Helper()
 		p, err := NewWithIsolation(fixture.installed, 10*time.Second, isolation)

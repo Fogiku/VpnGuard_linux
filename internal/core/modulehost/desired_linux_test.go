@@ -322,6 +322,9 @@ func TestIsolationPinsSurviveDisableAndUpgrade(t *testing.T) {
 	for _, flags := range []struct{ cgroup, namespaces bool }{{true, false}, {false, true}, {true, true}} {
 		dir, d, p, call := testIntent(t)
 		s := State{Desired: d, Policy: p, Failures: 1, RequireCgroup: flags.cgroup, RequireNamespaces: flags.namespaces}
+		if flags.cgroup {
+			s.MaxTasks = 32
+		}
 		l, err := lockIntent(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -338,7 +341,7 @@ func TestIsolationPinsSurviveDisableAndUpgrade(t *testing.T) {
 			if err := CommitDesired(dir, d.Generation-1, d); err != nil {
 				t.Fatal(err)
 			}
-			want := State{Desired: d, RequireCgroup: flags.cgroup, RequireNamespaces: flags.namespaces}
+			want := State{Desired: d, RequireCgroup: flags.cgroup, MaxTasks: s.MaxTasks, RequireNamespaces: flags.namespaces}
 			if got := mustState(t, dir); got != want {
 				t.Fatalf("isolation pins changed: %+v", got)
 			}
@@ -346,6 +349,32 @@ func TestIsolationPinsSurviveDisableAndUpgrade(t *testing.T) {
 		if m, err := Resume(t.Context(), dir, nil, d.Profile, p, permitProbe, call); m != nil || !errors.Is(err, rpc.Denied) {
 			t.Fatalf("weakened resume: %v", err)
 		}
+	}
+}
+
+func TestRejectUnavailableTaskControlBeforeReservation(t *testing.T) {
+	dir, d, p, call := testIntent(t)
+	if err := CommitDesired(dir, 0, d); err != nil {
+		t.Fatal(err)
+	}
+	fake, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fake.Close()
+	for _, iso := range []moduleipc.Isolation{
+		{MaxTasks: 32},
+		{Cgroup: fake, RequireCgroup: true, MaxTasks: 32},
+	} {
+		if m, err := ResumeWithIsolation(t.Context(), dir, nil, d.Profile, p, permitProbe, call, iso); m != nil || !errors.Is(err, rpc.Denied) {
+			t.Fatalf("unavailable cgroup accepted: %v", err)
+		}
+		if got := mustState(t, dir); got != (State{Desired: d}) {
+			t.Fatal("host configuration failure changed restart state", got)
+		}
+	}
+	if _, err := encodeState(State{Desired: d, MaxTasks: 32}); !errors.Is(err, ErrInvalidState) {
+		t.Fatal("accepted detached task pin", err)
 	}
 }
 
@@ -361,7 +390,7 @@ func TestStrictServiceRequiresEveryControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	base := moduleipc.Isolation{RequireFilesystem: true, FilesystemUID: 938, FilesystemGID: 938, PermanentName: "vgprobe-1", RequireNamespaces: true, RequireCgroup: true, Cgroup: f}
+	base := moduleipc.Isolation{RequireFilesystem: true, FilesystemUID: 938, FilesystemGID: 938, PermanentName: "vgprobe-1", RequireNamespaces: true, RequireCgroup: true, MaxTasks: 32, Cgroup: f}
 	for name, omit := range map[string]func(*moduleipc.Isolation){
 		"filesystem":        func(i *moduleipc.Isolation) { i.RequireFilesystem = false },
 		"uid":               func(i *moduleipc.Isolation) { i.FilesystemUID = 0 },
@@ -370,6 +399,7 @@ func TestStrictServiceRequiresEveryControl(t *testing.T) {
 		"temporary account": func(i *moduleipc.Isolation) { i.FilesystemUID = 61184; i.FilesystemGID = 61184 },
 		"namespace":         func(i *moduleipc.Isolation) { i.RequireNamespaces = false },
 		"cgroup":            func(i *moduleipc.Isolation) { i.RequireCgroup = false },
+		"task ceiling":      func(i *moduleipc.Isolation) { i.MaxTasks = 0 },
 		"descriptor":        func(i *moduleipc.Isolation) { i.Cgroup = nil },
 	} {
 		t.Run(name, func(t *testing.T) {

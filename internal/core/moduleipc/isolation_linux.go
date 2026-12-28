@@ -24,6 +24,10 @@ import (
 // group always requires atomic placement, with no fallback to the host group.
 type Isolation struct {
 	RequireCgroup bool
+	// MaxTasks is the trusted host ceiling for pids.max (processes and
+	// threads). Required with a cgroup, independent of the signed v1
+	// manifest, which only describes memory, CPU, queues and file limits.
+	MaxTasks uint32
 	// RequireNamespaces asks Linux to isolate process IDs, IPC and networking.
 	// Refuse the launch if the host disallows unprivileged user namespaces.
 	RequireNamespaces bool
@@ -52,18 +56,37 @@ func NewWithIsolation(installed *moduleloader.Installed, timeout time.Duration, 
 }
 
 func (i Isolation) valid(limits manifest.Limits) bool {
-	if i.CheckFilesystem() != nil {
+	if i.CheckFilesystem() != nil || i.CheckTasks() != nil {
 		return false
 	}
 	if i.Cgroup == nil {
-		return !i.RequireCgroup
+		return true
+	}
+	fd := int(i.Cgroup.Fd())
+	return groupLimits(limits, controller(fd, "memory.max"), controller(fd, "cpu.max"))
+}
+
+// CheckTasks can run before reserving a restart, without loading a package.
+// Never accept an unbounded controller or a numeric increase past host policy.
+func (i Isolation) CheckTasks() error {
+	if i.Cgroup == nil {
+		if i.RequireCgroup || i.MaxTasks != 0 {
+			return rpc.Denied
+		}
+		return nil
 	}
 	fd := int(i.Cgroup.Fd())
 	var fs unix.Statfs_t
-	if unix.Fstatfs(fd, &fs) != nil || fs.Type != unix.CGROUP2_SUPER_MAGIC {
-		return false
+	if i.MaxTasks == 0 || unix.Fstatfs(fd, &fs) != nil || fs.Type != unix.CGROUP2_SUPER_MAGIC ||
+		!taskLimit(i.MaxTasks, controller(fd, "pids.max")) {
+		return rpc.Denied
 	}
-	return groupLimits(limits, controller(fd, "memory.max"), controller(fd, "cpu.max"), controller(fd, "pids.max"))
+	return nil
+}
+
+func taskLimit(maxTasks uint32, value string) bool {
+	n, err := strconv.ParseUint(value, 10, 32)
+	return err == nil && n > 0 && n <= uint64(maxTasks)
 }
 
 // Resource ceilings and account bindings can change after startup. Recheck
@@ -103,13 +126,9 @@ func controller(fd int, name string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func groupLimits(limits manifest.Limits, memory, cpu, tasks string) bool {
+func groupLimits(limits manifest.Limits, memory, cpu string) bool {
 	mem, err := strconv.ParseUint(memory, 10, 64)
 	if err != nil || mem == 0 || limits.MemoryMiB > math.MaxInt64>>20 || mem > limits.MemoryMiB<<20 {
-		return false
-	}
-	pids, err := strconv.ParseUint(tasks, 10, 64)
-	if err != nil || pids == 0 {
 		return false
 	}
 	fields := strings.Fields(cpu)

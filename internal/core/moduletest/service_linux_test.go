@@ -141,7 +141,7 @@ func TestPermanentServiceCombined(t *testing.T) {
 		return strings.TrimSpace(string(b))
 	}
 	iso := moduleipc.Isolation{RequireFilesystem: true, FilesystemUID: uid, FilesystemGID: gid, PermanentName: name,
-		RequireNamespaces: true, RequireCgroup: true, Cgroup: fd}
+		RequireNamespaces: true, RequireCgroup: true, MaxTasks: 32, Cgroup: fd}
 	must(iso.CheckFilesystem())
 	if read("memory.max") != "67108864" || read("cpu.max") != "10000 100000" || read("pids.max") != "32" || read("cgroup.procs") != "" {
 		t.Fatal("missing isolation")
@@ -163,7 +163,37 @@ func TestPermanentServiceCombined(t *testing.T) {
 	if initial.Running || initial.Failures != 0 || initial.Policy != (lifecycle.Policy{}) {
 		t.Fatal("denied credential consumed a restart")
 	}
-	for _, scenario := range []string{"stop", "credential", "trust", "memory", "cpu", "tasks"} {
+	// Even on hosts that reject user namespaces, no process may start and
+	// no restart budget may be spent if a controller is misconfigured.
+	reject := func(c modulehost.ServiceConfig) {
+		t.Helper()
+		before, err := modulehost.LoadDesired(c.Directory)
+		must(err)
+		s, err := modulehost.NewService(c)
+		must(err)
+		err = s.Start(ctx)
+		must(s.Close())
+		if !errors.Is(err, rpc.Denied) || read("cgroup.procs") != "" {
+			t.Fatal("weak isolation accepted", err)
+		}
+		after, err := modulehost.LoadDesired(c.Directory)
+		must(err)
+		if after != before {
+			t.Fatal("host configuration failure changed restart state", after)
+		}
+	}
+	preflight := serviceFixture(t, os.Getenv("VPNGUARD_LANDLOCK_PROBE"), "1.0.9")
+	preflight.Isolation = iso
+	for _, limit := range []struct{ file, value string }{
+		{"memory.max", "134217728"}, {"cpu.max", "20000 100000"}, {"pids.max", "33"},
+	} {
+		path := filepath.Join(group, limit.file)
+		previous := read(limit.file)
+		must(os.WriteFile(path, []byte(limit.value), 0600))
+		reject(preflight)
+		must(os.WriteFile(path, []byte(previous), 0600))
+	}
+	for _, scenario := range []string{"stop", "credential", "trust", "memory", "cpu", "tasks", "task-increase"} {
 		c := serviceFixture(t, os.Getenv("VPNGUARD_LANDLOCK_PROBE"), "1.0.9")
 		c.Isolation = iso
 		s, err := modulehost.NewService(c)
@@ -176,9 +206,12 @@ func TestPermanentServiceCombined(t *testing.T) {
 			}
 			st, e := modulehost.LoadDesired(c.Directory)
 			must(e)
-			if st.Running || st.Failures != 1 || !st.RequireNamespaces || !st.RequireCgroup || st.PermanentName != name {
+			if st.Running || st.Failures != 1 || !st.RequireNamespaces || !st.RequireCgroup || st.MaxTasks != 32 || st.PermanentName != name {
 				t.Fatal("refusal lost account, budget or policy", st)
 			}
+			weaker := c
+			weaker.Isolation.MaxTasks++
+			reject(weaker)
 			t.Log("COMBINED_REFUSED strict service denied, no fallback")
 			return
 		}
@@ -208,6 +241,18 @@ func TestPermanentServiceCombined(t *testing.T) {
 		case "stop":
 			must(s.Stop(ctx))
 			must(s.Close())
+			// A fresh service cannot raise the stored ceiling even with
+			// an already compliant live cgroup. The original pin can restart.
+			weaker := c
+			weaker.Isolation.MaxTasks++
+			reject(weaker)
+			restarted, err := modulehost.NewService(c)
+			must(err)
+			t.Cleanup(func() { must(restarted.Close()) })
+			must(restarted.Start(ctx))
+			must(restarted.Check(ctx))
+			must(restarted.Stop(ctx))
+			must(restarted.Close())
 		case "trust":
 			must(c.Supervisor.UpdateTrust(2, nil))
 			if s.Check(ctx) == nil {
@@ -219,10 +264,14 @@ func TestPermanentServiceCombined(t *testing.T) {
 				t.Fatal("revocation not enforced")
 			}
 		default:
-			control := map[string]string{"memory": "memory.max", "cpu": "cpu.max", "tasks": "pids.max"}[scenario]
+			control := map[string]string{"memory": "memory.max", "cpu": "cpu.max", "tasks": "pids.max", "task-increase": "pids.max"}[scenario]
 			path := filepath.Join(group, control)
 			previous := read(control)
-			must(os.WriteFile(path, []byte("max"), 0600))
+			value := "max"
+			if scenario == "task-increase" {
+				value = "33"
+			}
+			must(os.WriteFile(path, []byte(value), 0600))
 			err = s.Check(ctx)
 			must(os.WriteFile(path, []byte(previous), 0600))
 			if err == nil {
@@ -234,7 +283,7 @@ func TestPermanentServiceCombined(t *testing.T) {
 		}
 		st, err := modulehost.LoadDesired(c.Directory)
 		must(err)
-		if st.Running || !st.RequireCgroup || !st.RequireNamespaces || st.PermanentName != name {
+		if st.Running || !st.RequireCgroup || st.MaxTasks != 32 || !st.RequireNamespaces || st.PermanentName != name {
 			t.Fatal("lost isolation pin", st)
 		}
 		must(s.Close())

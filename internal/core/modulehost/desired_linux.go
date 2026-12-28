@@ -40,6 +40,9 @@ type State struct {
 	FilesystemUID uint32 `json:",omitempty"`
 	FilesystemGID uint32 `json:",omitempty"`
 	PermanentName string `json:",omitempty"`
+	// Older cgroup records have no task pin. The next admitted launch
+	// must supply one and persist it before executing the signed module.
+	MaxTasks uint32 `json:",omitempty"`
 }
 
 func validDesired(d Desired) bool {
@@ -47,7 +50,7 @@ func validDesired(d Desired) bool {
 }
 
 func (s State) valid() bool {
-	if !validDesired(s.Desired) || (s.FilesystemUID == 0) != (s.FilesystemGID == 0) {
+	if s.MaxTasks != 0 && !s.RequireCgroup || !validDesired(s.Desired) || (s.FilesystemUID == 0) != (s.FilesystemGID == 0) {
 		return false
 	}
 	if s.PermanentName != "" && !moduleipc.ValidPermanentAccount(s.PermanentName, s.FilesystemUID, s.FilesystemGID) {
@@ -66,7 +69,7 @@ func (s State) valid() bool {
 // Disabling or replacing the package resets crash accounting only. Never
 // let an ordinary generation change remove any of the host's isolation pins.
 func (s State) resetAttempts() State {
-	return State{Desired: s.Desired, RequireCgroup: s.RequireCgroup, RequireNamespaces: s.RequireNamespaces,
+	return State{Desired: s.Desired, RequireCgroup: s.RequireCgroup, MaxTasks: s.MaxTasks, RequireNamespaces: s.RequireNamespaces,
 		FilesystemUID: s.FilesystemUID, FilesystemGID: s.FilesystemGID, PermanentName: s.PermanentName}
 }
 

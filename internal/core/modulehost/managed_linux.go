@@ -60,7 +60,9 @@ func (s State) checkLaunch(call lifecycle.Call, allow rpc.Authorize, isolation m
 	if s.RequireNamespaces && !isolation.RequireNamespaces {
 		return rpc.Denied
 	}
-	if (s.RequireCgroup || isolation.RequireCgroup) && isolation.Cgroup == nil {
+	if s.RequireCgroup && isolation.Cgroup == nil ||
+		s.MaxTasks != 0 && (isolation.MaxTasks == 0 || isolation.MaxTasks > s.MaxTasks) ||
+		isolation.CheckTasks() != nil {
 		return rpc.Denied
 	}
 	return nil
@@ -106,6 +108,7 @@ func resume(ctx context.Context, dir string, trust map[string]manifest.Key, prof
 		}
 		if !s.Running {
 			s.RequireNamespaces = isolation.RequireNamespaces
+			s.MaxTasks = isolation.MaxTasks
 			s.PermanentName = isolation.PermanentName
 			s.FilesystemUID, s.FilesystemGID = isolation.FilesystemUID, isolation.FilesystemGID
 		}
@@ -127,8 +130,8 @@ func resume(ctx context.Context, dir string, trust map[string]manifest.Key, prof
 	if err != nil {
 		end(err)
 		if s.Running {
-			if i != nil || errors.Is(err, manifest.ErrUntrusted) {
-				// Trust or supervisor admission failed before launch.
+			if i != nil || errors.Is(err, manifest.ErrUntrusted) || errors.Is(err, rpc.Denied) {
+				// Trust, isolation or supervisor admission failed before launch.
 				// Restore the exact previous budget.
 				err = errors.Join(err, l.write(beforeAttempt))
 			} else {
