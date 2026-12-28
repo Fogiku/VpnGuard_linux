@@ -174,10 +174,19 @@ func (e *Executor) Inspect(ctx context.Context, id string, phase netapi.Phase) (
 	if phase == netapi.Compensate {
 		a = &e.undo
 	}
-	if e.closed {
+	if e.closed || !e.authority.Enabled || e.authority.Peer != netapi.Owner {
 		return netapi.Receipt{}, netapi.ErrDenied
 	}
-	if id == "" || a.q.OperationID != id || a.q.Phase != phase {
+	if err := ctx.Err(); err != nil {
+		return netapi.Receipt{}, err
+	}
+	if id == "" || id != e.authority.OperationID || phase != netapi.Apply && phase != netapi.Compensate {
+		return netapi.Receipt{}, netapi.ErrConflict
+	}
+	if a.q.Kind == "" {
+		return netapi.Receipt{}, netapi.ErrNoAttempt
+	}
+	if a.q.OperationID != id || a.q.Phase != phase {
 		return netapi.Receipt{}, netapi.ErrConflict
 	}
 	if phase == netapi.Apply && e.undo.q.Kind != "" {
