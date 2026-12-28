@@ -14,7 +14,7 @@ else:
 HERE = Path(__file__).resolve().parent
 
 
-def compile_probe(destination, clang):
+def compile_probe(destination, clang, *, guest=False):
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         corpus.header(root / "corpus.h")
@@ -27,8 +27,9 @@ def compile_probe(destination, clang):
                           + "\n".join("".join(f"{n}," for n in raw[i:i+32])
                                       for i in range(0, len(raw), 32)) + "\n};\n")
         probe = root / "probe"
+        extra = ["-DVG_TCG_GUEST", "guest_sample.c"] if guest else []
         subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-std=gnu11",
-                        "-I", str(root), "loader.c", "session.c", "matrix.c", "-l:libbpf.so.1",
+                        "-I", str(root), "loader.c", "session.c", "matrix.c", *extra, "-l:libbpf.so.1",
                         "-o", probe], check=True, cwd=HERE)
         # Userspace ABI inspection only. Never invoke the kernel test as a build step.
         subprocess.run([probe, "--inspect"], check=True, capture_output=True)
