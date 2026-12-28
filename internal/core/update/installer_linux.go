@@ -20,6 +20,9 @@ type Installer struct {
 	Directory string
 	Backups   store.BackupSchedule
 	Trust     Trust
+	// AttemptFloor is the highest attempted version independently recorded
+	// by the host. Unlike Trust.Minimum it must not exclude a valid fallback.
+	AttemptFloor uint64 `json:",omitempty"`
 }
 
 // Pin is supplied independently of the restored files, including the highest
@@ -58,7 +61,7 @@ func (i Installer) Restore(ctx context.Context, b Bundle, pin Pin) (Slot, error)
 	if err := i.Trust.Verify(b); err != nil {
 		return Slot{}, err
 	}
-	if pin.Installation != i.Backups.Receiver.Installation || pin.Highest < b.Manifest.Version ||
+	if pin.Installation != i.Backups.Receiver.Installation || pin.Highest < b.Manifest.Version || pin.Highest < i.AttemptFloor ||
 		pin.ManifestHash != sha256.Sum256(b.Manifest.SigningBytes()) {
 		return Slot{}, store.ErrDiverged
 	}

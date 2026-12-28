@@ -149,6 +149,9 @@ func (i Installer) load(root *os.File) (record, error) {
 			r.Highest <= r.Active.Manifest.Version || r.Trial.Deadline.IsZero()) {
 		return record{}, store.ErrIntegrity
 	}
+	if r.Highest < i.AttemptFloor {
+		return record{}, store.ErrDiverged
+	}
 	return r, root.Sync()
 }
 
