@@ -25,9 +25,10 @@ type envelope struct {
 	Observed19  bool
 	TunnelExits []string                           `json:",omitempty"`
 	Probes      map[string]routebridge.TunnelProbe `json:",omitempty"`
+	Linux       *linuxInput                        `json:",omitempty"`
 }
 
-func readFrame(meta, csv io.Reader) (request, routebridge.ShadowFrame, error) {
+func (reader *linuxReader) readFrame(meta, csv io.Reader) (request, routebridge.ShadowFrame, error) {
 	var env envelope
 	var frame routebridge.ShadowFrame
 	var prefix [4]byte
@@ -49,6 +50,9 @@ func readFrame(meta, csv io.Reader) (request, routebridge.ShadowFrame, error) {
 	data := make([]byte, env.CSVBytes)
 	if _, err := io.ReadFull(csv, data); err != nil || sha256.Sum256(data) != env.CSVSHA256 {
 		return request{}, frame, ndpi42.ErrExport
+	}
+	if err := reader.normalize(&env); err != nil {
+		return request{}, frame, err
 	}
 	req := env.Snapshot
 	b, err := ndpi42.Read(bytes.NewReader(data), req.Capture)
@@ -85,7 +89,8 @@ func watch(parent context.Context, meta, csv io.ReadCloser, out io.Writer) error
 			csv.Close()
 		}
 	}()
-	init, first, err := readFrame(meta, csv)
+	var reader linuxReader
+	init, first, err := reader.readFrame(meta, csv)
 	if err != nil {
 		return err
 	}
@@ -100,7 +105,7 @@ func watch(parent context.Context, meta, csv io.ReadCloser, out io.Writer) error
 				return
 			case in <- frame:
 			}
-			req, next, err := readFrame(meta, csv)
+			req, next, err := reader.readFrame(meta, csv)
 			if err == io.EOF {
 				done <- nil
 				return
