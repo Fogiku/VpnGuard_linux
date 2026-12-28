@@ -9,7 +9,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CORE = ("cmd/vpnguard-controller", "internal/controller", "internal/linkstate", "cmd/vpnguard-routepilot", "cmd/vpnguard-gateway", "internal/gateway", "cmd/vpnguard-core", "cmd/vpnguard-net", "cmd/vpnguard-updater", "internal/core", "internal/executor",
+CORE = ("cmd/vpnguard-flowfeed", "cmd/vpnguard-controller", "internal/controller", "internal/linkstate", "cmd/vpnguard-routepilot", "cmd/vpnguard-gateway", "internal/gateway", "cmd/vpnguard-core", "cmd/vpnguard-net", "cmd/vpnguard-updater", "internal/core", "internal/executor",
         "internal/netapi", "contracts", "sdk", "modules", "adapters")
 
 
