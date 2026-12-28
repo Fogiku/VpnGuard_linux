@@ -188,7 +188,19 @@ func (e *Executor) Inspect(ctx context.Context, id string, phase netapi.Phase) (
 }
 
 func (e *Executor) inspect(ctx context.Context, a *attempt) (netapi.Receipt, error) {
-	present, err := e.backend.observe(ctx, e.program)
+	var present bool
+	var err error
+	if e.program.hold && a.q.Phase == netapi.Compensate {
+		check, ok := e.backend.(interface {
+			verifyGuard(context.Context, Program) error
+		})
+		if !ok {
+			return reply(a.q, "unknown", "unavailable"), netapi.ErrIncompatible
+		}
+		err = check.verifyGuard(ctx, e.program)
+	} else {
+		present, err = e.backend.observe(ctx, e.program)
+	}
 	if err != nil {
 		return reply(a.q, "unknown", "unavailable"), err
 	}
