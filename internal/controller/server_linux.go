@@ -43,12 +43,21 @@ type Live struct {
 	Latest               []remote.Revision `json:",omitempty"`
 }
 type identity struct {
-	config *tls.Config
-	until  time.Time
-	pins   linkstate.Pins
+	gateway netip.Addr
+	config  *tls.Config
+	until   time.Time
+	pins    linkstate.Pins
 }
 
 func prepare(addr netip.AddrPort, credentials Credentials) (identity, error) {
+	return preparePeer(addr, credentials, netip.Addr{})
+}
+
+func preparePeer(addr netip.AddrPort, credentials Credentials, gateway netip.Addr) (identity, error) {
+	protocol := remote.TelemetryALPN
+	if gateway.IsValid() {
+		protocol = remote.ObserverALPN
+	}
 	block, tail := pem.Decode([]byte(credentials.Gateway))
 	if block == nil || block.Type != "CERTIFICATE" || len(tail) != 0 {
 		return identity{}, remote.ErrProtocol
@@ -72,10 +81,10 @@ func prepare(addr netip.AddrPort, credentials Credentials) (identity, error) {
 		return identity{}, remote.ErrProtocol
 	}
 	cfg := &tls.Config{
-		MinVersion: tls.VersionTLS13, NextProtos: []string{remote.TelemetryALPN}, Certificates: []tls.Certificate{pair},
+		MinVersion: tls.VersionTLS13, NextProtos: []string{protocol}, Certificates: []tls.Certificate{pair},
 		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			if cs.NegotiatedProtocol != remote.TelemetryALPN || len(cs.PeerCertificates) == 0 || !peer.Equal(cs.PeerCertificates[0]) {
+			if cs.NegotiatedProtocol != protocol || len(cs.PeerCertificates) == 0 || !peer.Equal(cs.PeerCertificates[0]) {
 				return remote.ErrProtocol
 			}
 			return nil
@@ -90,7 +99,7 @@ func prepare(addr netip.AddrPort, credentials Credentials) (identity, error) {
 		ClientKey:     sha256.Sum256(peer.RawSubjectPublicKeyInfo),
 		ControllerKey: sha256.Sum256(pair.Leaf.RawSubjectPublicKeyInfo),
 	}
-	return identity{cfg, until, pins}, nil
+	return identity{gateway: gateway, config: cfg, until: until, pins: pins}, nil
 }
 
 type session struct {
@@ -151,7 +160,11 @@ func monitor(ctx context.Context, c net.Conn, id identity, scope string, b *inbo
 	if c.SetDeadline(time.Now().Add(5*time.Second)) != nil || link.HandshakeContext(ctx) != nil {
 		return remote.ErrProtocol
 	}
-	if _, err := io.WriteString(link, "READY/2\n"); err != nil {
+	ready := "READY/2\n"
+	if id.gateway.IsValid() {
+		ready = remote.ObserverReady
+	}
+	if _, err := io.WriteString(link, ready); err != nil {
 		return err
 	}
 	in := bufio.NewReaderSize(link, remote.MaxFrame)
@@ -174,6 +187,9 @@ func monitor(ctx context.Context, c net.Conn, id identity, scope string, b *inbo
 		r, e := s.ask("capabilities", 0)
 		if e != nil {
 			return e
+		}
+		if id.gateway.IsValid() && (r.Capabilities.History || r.Capabilities.SetPool) {
+			return remote.ErrProtocol
 		}
 		view := &Live{AtMS: time.Now().UnixMilli(), Revision: r.Revision, Generation: r.Generation, Ready: r.Ready, Rights: *r.Capabilities}
 		if view.Rights.History && r.Revision > 0 && r.Revision <= remote.MaxRevision {
@@ -245,6 +261,13 @@ func serve(ctx context.Context, ln net.Listener, id identity, scope string, b *i
 		if err != nil {
 			return err
 		}
+		if id.gateway.IsValid() {
+			peer, ok := c.RemoteAddr().(*net.TCPAddr)
+			if !ok || peer.AddrPort().Addr().Unmap() != id.gateway {
+				c.Close()
+				continue
+			}
+		}
 		err = monitor(ctx, c, id, scope, b, publish, writable)
 		c.Close()
 		if errors.Is(err, linkstate.ErrState) {
@@ -283,11 +306,29 @@ func readChanges(ctx context.Context, r io.Reader, ch chan<- Change) {
 // Manage is driven exclusively over a trusted private pipe. A remote
 // connection cannot enroll itself or re-enable a revoked identity.
 func Manage(ctx context.Context, addr netip.AddrPort, scope, dir string, control io.ReadCloser, output io.Writer) error {
-	defer control.Close()
-	if !addr.Addr().IsLoopback() || addr.Addr().Zone() != "" || addr.Port() == 0 || !remote.ValidScope(scope) {
+	return manage(ctx, addr, netip.Addr{}, scope, dir, control, output)
+}
+
+// Observe requires explicit endpoints and a distinct enrollment directory.
+// The launcher must authorize this mode on both ends of the connection.
+func Observe(ctx context.Context, addr netip.AddrPort, gateway netip.Addr, scope, dir string, control io.ReadCloser, output io.Writer) error {
+	if !remote.ObserverPair(addr, gateway) {
+		control.Close()
 		return remote.ErrProtocol
 	}
-	binding, _ := json.Marshal([]string{"controller-v1", addr.String(), scope})
+	return manage(ctx, addr, gateway, scope, dir, control, output)
+}
+
+func manage(ctx context.Context, addr netip.AddrPort, gateway netip.Addr, scope, dir string, control io.ReadCloser, output io.Writer) error {
+	defer control.Close()
+	if (!gateway.IsValid() && !addr.Addr().IsLoopback()) || addr.Addr().Zone() != "" || addr.Port() == 0 || !remote.ValidScope(scope) {
+		return remote.ErrProtocol
+	}
+	parts := []string{"controller-v1", addr.String(), scope}
+	if gateway.IsValid() {
+		parts = append(parts, remote.ObserverALPN, gateway.String())
+	}
+	binding, _ := json.Marshal(parts)
 	reg, err := linkstate.OpenRegistry(dir, sha256.Sum256(binding))
 	if err != nil {
 		return err
@@ -328,7 +369,7 @@ func Manage(ctx context.Context, addr netip.AddrPort, scope, dir string, control
 			}
 			var id identity
 			if change.Credentials != nil {
-				id, err = prepare(addr, *change.Credentials)
+				id, err = preparePeer(addr, *change.Credentials, gateway)
 				if err != nil {
 					return err
 				}

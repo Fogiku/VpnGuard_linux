@@ -47,11 +47,29 @@ func parseChange(data []byte) (LocalChange, error) {
 // a registration. Registration receipts describe durable local state only.
 // The trusted launcher retains a separate high-water mark outside backups.
 func Manage(ctx context.Context, addr netip.AddrPort, socket, scope, dir string, control io.ReadCloser, receipts io.Writer) error {
-	defer control.Close()
-	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || !remote.ValidScope(scope) || !addr.Addr().IsLoopback() || addr.Port() == 0 || addr.Addr().Zone() != "" {
+	return manage(ctx, addr, netip.Addr{}, socket, scope, dir, control, receipts)
+}
+
+// Observe requires explicit endpoints and a distinct enrollment directory.
+// The launcher must authorize this mode on both ends of the connection.
+func Observe(ctx context.Context, addr netip.AddrPort, gateway netip.Addr, socket, scope, dir string, control io.ReadCloser, receipts io.Writer) error {
+	if !remote.ObserverPair(addr, gateway) {
+		control.Close()
 		return remote.ErrProtocol
 	}
-	data, _ := json.Marshal([]string{addr.String(), socket, scope})
+	return manage(ctx, addr, gateway, socket, scope, dir, control, receipts)
+}
+
+func manage(ctx context.Context, addr netip.AddrPort, gateway netip.Addr, socket, scope, dir string, control io.ReadCloser, receipts io.Writer) error {
+	defer control.Close()
+	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || !remote.ValidScope(scope) || (!gateway.IsValid() && !addr.Addr().IsLoopback()) || addr.Port() == 0 || addr.Addr().Zone() != "" {
+		return remote.ErrProtocol
+	}
+	binding := []string{addr.String(), socket, scope}
+	if gateway.IsValid() {
+		binding = append(binding, remote.ObserverALPN, gateway.String())
+	}
+	data, _ := json.Marshal(binding)
 	registry, err := spool.OpenRegistry(dir, sha256.Sum256(data))
 	if err != nil {
 		return err
@@ -112,7 +130,8 @@ func Manage(ctx context.Context, addr netip.AddrPort, socket, scope, dir string,
 			var id identity
 			var pins spool.Pins
 			if change.Credentials != nil {
-				id, err = prepare(addr, *change.Credentials, time.Now())
+				id, err = prepareIdentity(addr, *change.Credentials, time.Now())
+				id.source = gateway
 				if err != nil {
 					return err
 				}

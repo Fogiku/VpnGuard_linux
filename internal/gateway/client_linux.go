@@ -1,5 +1,5 @@
 // Package gateway is a single-session outbound relay. It has no Core,
-// executor or database dependencies. This pilot only accepts loopback.
+// executor or database dependencies. Only the opt-in observer can use a private network.
 package gateway
 
 import (
@@ -22,9 +22,10 @@ import (
 type Credentials struct{ Controller, Certificate, Key string }
 
 type identity struct {
-	pin   *x509.Certificate
-	pair  tls.Certificate
-	until time.Time
+	source netip.Addr // set only for a managed, read-only observer
+	pin    *x509.Certificate
+	pair   tls.Certificate
+	until  time.Time
 }
 
 // Validate both credentials before touching the spool or starting offline
@@ -33,6 +34,10 @@ func prepare(addr netip.AddrPort, creds Credentials, now time.Time) (identity, e
 	if !addr.Addr().IsLoopback() || addr.Port() == 0 || addr.Addr().Zone() != "" {
 		return identity{}, remote.ErrProtocol
 	}
+	return prepareIdentity(addr, creds, now)
+}
+
+func prepareIdentity(addr netip.AddrPort, creds Credentials, now time.Time) (identity, error) {
 	block, rest := pem.Decode([]byte(creds.Controller))
 	if block == nil || block.Type != "CERTIFICATE" || len(rest) != 0 {
 		return identity{}, remote.ErrProtocol
@@ -52,7 +57,7 @@ func prepare(addr netip.AddrPort, creds Credentials, now time.Time) (identity, e
 	if !now.Before(until) {
 		return identity{}, remote.ErrProtocol
 	}
-	return identity{pin, pair, until}, nil
+	return identity{pin: pin, pair: pair, until: until}, nil
 }
 
 func connect(ctx context.Context, addr netip.AddrPort, id identity, protocol string) (net.Conn, error) {
@@ -70,6 +75,12 @@ func connect(ctx context.Context, addr netip.AddrPort, id identity, protocol str
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { requested = true; return &id.pair, nil },
 	}
 	dial := tls.Dialer{Config: cfg, NetDialer: &net.Dialer{Timeout: 5 * time.Second}}
+	if id.source.IsValid() {
+		if protocol != remote.ObserverALPN || !remote.ObserverPair(addr, id.source) {
+			return nil, remote.ErrProtocol
+		}
+		dial.NetDialer.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(id.source, 0))
+	}
 	conn, err := dial.DialContext(ctx, "tcp", addr.String())
 	if err != nil {
 		return nil, remote.ErrProtocol
@@ -97,6 +108,12 @@ func runSession(ctx context.Context, addr netip.AddrPort, socket, scope string, 
 	protocol, ready := remote.ALPN, "READY/1\n"
 	if queue != nil {
 		protocol, ready = remote.TelemetryALPN, "READY/2\n"
+	}
+	if id.source.IsValid() {
+		if queue == nil {
+			return remote.ErrProtocol
+		}
+		protocol, ready = remote.ObserverALPN, remote.ObserverReady
 	}
 	until := id.until
 	link, err := connect(ctx, addr, id, protocol)
@@ -143,6 +160,11 @@ func runSession(ctx context.Context, addr netip.AddrPort, socket, scope string, 
 		if err != nil || !q.Valid(h, seq, time.Now()) {
 			return remote.ErrProtocol
 		}
+		// Restrict operations before IPC, even if the local service account
+		// has stronger rights or the paired controller misbehaves.
+		if id.source.IsValid() && !q.Observable() {
+			return remote.ErrProtocol
+		}
 		deadline := time.UnixMilli(q.DeadlineMS)
 		if deadline.After(until) || ctx.Err() != nil {
 			return remote.ErrProtocol
@@ -159,6 +181,11 @@ func runSession(ctx context.Context, addr netip.AddrPort, socket, scope string, 
 		r, err := remote.Read[remote.Reply](out)
 		if err != nil || !r.Valid(q) {
 			return remote.ErrProtocol
+		}
+		if id.source.IsValid() && r.Capabilities != nil {
+			r.Capabilities.History = false
+			r.Capabilities.PageSize = 0
+			r.Capabilities.SetPool = false
 		}
 		if queue != nil && r.Code == "committed" && !r.Replay {
 			if err = queue.Record(time.Now(), r.Ready, r.Revision, r.Generation); err != nil {
