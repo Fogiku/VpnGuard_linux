@@ -105,7 +105,22 @@ static int run(void *adapter, const __u8 *packet, __u32 length,
     return opts.retval;
 }
 
-static int selftest(struct bpf_object *obj, struct resources *r)
+typedef int (*trial_fn)(struct vg_trial *);
+
+static int full_matrix(struct vg_trial *trial)
+{
+    int status = vg_matrix(trial);
+    if (!status)
+        printf("{\"kernelSelftest\":true,\"possibleCPUs\":%u,\"frames\":%llu,"
+               "\"events\":%llu,\"lost\":%llu,\"fallback\":2,\"cases\":%u,"
+               "\"rollback\":true,\"recovered\":true,\"attached\":false}\n",
+               trial->session->cpus, trial->frames, trial->session->accepted, trial->lost, trial->cases);
+    else
+        fprintf(stderr, "probe failed during %s at case %u\n", trial->phase, trial->index);
+    return status;
+}
+
+static int selftest(struct bpf_object *obj, struct resources *r, trial_fn scenario)
 {
     unsigned int device = if_nametoindex("lo");
     int cpus = libbpf_num_possible_cpus();
@@ -128,34 +143,23 @@ static int selftest(struct bpf_object *obj, struct resources *r)
     k.ring = ring_buffer__new(bpf_map__fd(r->maps[RING]), vg_check_event, &trial, NULL);
     int status = -1;
     if (k.ring) {
-        status = vg_matrix(&trial);
-        if (!status)
-            printf("{\"kernelSelftest\":true,\"possibleCPUs\":%d,\"frames\":%llu,"
-                   "\"events\":%llu,\"lost\":%llu,\"fallback\":2,\"cases\":%u,"
-                   "\"rollback\":true,\"recovered\":true,\"attached\":false}\n",
-                   cpus, trial.frames, s.accepted, trial.lost, trial.cases);
-        else
-            fprintf(stderr, "probe failed during %s at case %u\n", trial.phase, trial.index);
+        status = scenario(&trial);
         ring_buffer__free(k.ring);
     }
     vg_stop(&s);
     return status;
 }
 
-int main(int argc, char **argv)
+static int probe(trial_fn scenario)
 {
-    if (argc != 2 || (strcmp(argv[1], "--inspect") && strcmp(argv[1], "--kernel-selftest"))) {
-        fputs("expected --inspect or --kernel-selftest\n", stderr);
-        return 2;
-    }
     struct resources r = {0};
     struct bpf_object *obj = bpf_object__open_mem(embedded, sizeof(embedded), NULL);
     if (!obj)
         return 1;
     int result = inspect(obj, &r);
     if (!result) {
-        if (!strcmp(argv[1], "--kernel-selftest"))
-            result = selftest(obj, &r);
+        if (scenario)
+            result = selftest(obj, &r, scenario);
         else
             puts("{\"abi\":1,\"maps\":4,\"program\":\"vg_observe\","
                  "\"kernelSelftest\":false,\"attached\":false}");
@@ -164,4 +168,21 @@ int main(int argc, char **argv)
     if (result)
         fputs("observer probe failed; retain Linux processing\n", stderr);
     return result ? 1 : 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2 || (strcmp(argv[1], "--inspect") && strcmp(argv[1], "--kernel-selftest"))) {
+        fputs("expected --inspect or --kernel-selftest\n", stderr);
+        return 2;
+    }
+    if (!strcmp(argv[1], "--inspect"))
+        return probe(NULL);
+    int status = probe(full_matrix);
+#ifdef VG_TCG_GUEST
+    extern int vg_guest_sample(struct vg_trial *);
+    if (!status)
+        status = probe(vg_guest_sample);
+#endif
+    return status;
 }
