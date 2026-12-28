@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -101,12 +102,21 @@ type session struct {
 }
 
 func (s *session) ask(method string, after uint64) (remote.Reply, error) {
+	return s.exchange(method, method, after, nil, 0)
+}
+func (s *session) exchange(method, id string, after uint64, edit *remote.Edit, limit int64) (remote.Reply, error) {
 	s.seq++
 	deadline := time.Now().Add(5 * time.Second)
 	if deadline.After(s.until) {
 		deadline = s.until
 	}
-	q := remote.Request{Session: s.hello.Session, Scope: s.hello.Scope, ID: method, Method: method, After: after, Sequence: s.seq, DeadlineMS: deadline.UnixMilli()}
+	if limit > 0 && limit < deadline.UnixMilli() {
+		deadline = time.UnixMilli(limit)
+	}
+	q := remote.Request{Session: s.hello.Session, Scope: s.hello.Scope, ID: id, Method: method, After: after, Sequence: s.seq, DeadlineMS: deadline.UnixMilli(), Change: edit}
+	if !q.Valid(s.hello, s.seq, time.Now()) {
+		return remote.Reply{}, remote.ErrProtocol
+	}
 	if s.conn.SetDeadline(deadline) != nil || remote.Write(s.conn, q) != nil {
 		return remote.Reply{}, remote.ErrProtocol
 	}
@@ -134,7 +144,7 @@ func (s *session) receive(b *inbox) (remote.Reply, bool, error) {
 	return r, true, remote.Write(s.conn, d.Receipt())
 }
 
-func monitor(ctx context.Context, c net.Conn, id identity, scope string, b *inbox, publish func(*Live)) error {
+func monitor(ctx context.Context, c net.Conn, id identity, scope string, b *inbox, publish func(*Live, *offer), writable bool) error {
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	link := tls.Server(c, id.config)
@@ -179,25 +189,44 @@ func monitor(ctx context.Context, c net.Conn, id identity, scope string, b *inbo
 				view.Rights.PageSize = 0
 			}
 		}
-		publish(view)
+		var ch chan Patch
+		var window *offer
+		if writable && view.Rights.SetPool && view.Ready {
+			ch = make(chan Patch, 1)
+			window = &offer{ticket: rand.Text(), input: ch, result: make(chan Outcome, 1)}
+		}
+		publish(view, window)
 		select {
 		case <-time.After(4 * time.Second):
 		case <-ctx.Done():
 			return ctx.Err()
+		case op := <-ch:
+			// Only the dispatcher can fill this one-use mailbox. It is never
+			// inherited by the next poll, identity, or connection.
+			if op.Edit.Expected != view.Revision || op.DeadlineMS <= time.Now().UnixMilli() {
+				window.result <- Outcome{ID: op.ID, Code: "rejected"}
+				continue
+			}
+			reply, err := s.exchange("set_pool", op.ID, 0, &op.Edit, op.DeadlineMS)
+			if err != nil {
+				window.result <- Outcome{ID: op.ID, Code: "unknown"}
+				return err
+			}
+			window.result <- Outcome{ID: op.ID, Code: reply.Code, Revision: reply.Revision, Replay: reply.Replay}
 		}
 	}
 }
 
 // serve owns one listener and handles one pinned gateway at a time.
 // The master serializes local commands and publishes only completed polls.
-func serve(ctx context.Context, ln net.Listener, id identity, scope string, b *inbox, version uint64, events chan<- Report) error {
+func serve(ctx context.Context, ln net.Listener, id identity, scope string, b *inbox, version uint64, writable bool, notify func(Report, *offer)) error {
 	defer ln.Close()
 	ctx, cancel := context.WithDeadline(ctx, id.until)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
 	online := false
-	publish := func(l *Live) {
+	publish := func(l *Live, window *offer) {
 		// A stray or unauthenticated connection must not generate a
 		// disconnect event or flood the trusted output pipe.
 		if l == nil && !online {
@@ -209,22 +238,19 @@ func serve(ctx context.Context, ln net.Listener, id identity, scope string, b *i
 		if l == nil {
 			state = "offline"
 		}
-		select {
-		case events <- Report{version, state, &p, l}:
-		case <-ctx.Done():
-		}
+		notify(Report{version, state, &p, l}, window)
 	}
 	for ctx.Err() == nil {
 		c, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		err = monitor(ctx, c, id, scope, b, publish)
+		err = monitor(ctx, c, id, scope, b, publish, writable)
 		c.Close()
 		if errors.Is(err, linkstate.ErrState) {
 			return err
 		}
-		publish(nil)
+		publish(nil, nil)
 	}
 	return ctx.Err()
 }
@@ -334,7 +360,12 @@ func Manage(ctx context.Context, addr netip.AddrPort, scope, dir string, control
 			stop = finish
 			done = make(chan error, 1)
 			go func(result chan<- error, version uint64) {
-				e := serve(worker, ln, id, scope, b, version, events)
+				e := serve(worker, ln, id, scope, b, version, false, func(r Report, _ *offer) {
+					select {
+					case events <- r:
+					case <-worker.Done():
+					}
+				})
 				slot.Close()
 				result <- e
 			}(done, change.Version)
