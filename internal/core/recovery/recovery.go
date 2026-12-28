@@ -25,6 +25,7 @@ var ErrNeedsCancel = errors.New("partial effect requires durable cancellation")
 type Journal interface {
 	Pending(context.Context, string) ([]string, error)
 	Get(context.Context, string) (op.Record, error)
+	CheckRecovery(context.Context, op.Record) error
 	CancelPending(context.Context, op.Record) (op.Record, error)
 	ResolvePending(context.Context, op.Record, op.Evidence) (op.Record, error)
 }
@@ -112,7 +113,7 @@ func Recover(ctx context.Context, j Journal, read Reader) (Summary, error) {
 				// Reject cached results, even if they have not reached their TTL.
 				fact = op.Evidence{}
 			}
-			next, err := j.ResolvePending(ctx, r, fact)
+			next, err := resolveProbe(ctx, j, r, fact)
 			if err != nil {
 				return s, err
 			}
@@ -141,4 +142,22 @@ func Recover(ctx context.Context, j Journal, read Reader) (Summary, error) {
 		return s, ErrPending
 	}
 	return s, ctx.Err()
+}
+
+// No other journal owner may be probing this checkpoint during startup.
+// Keep reservations on an inconclusive read. After the first such transition
+// a read-only check is enough, even across repeated process restarts.
+func resolveProbe(ctx context.Context, j Journal, r op.Record, fact op.Evidence) (op.Record, error) {
+	if fact != (op.Evidence{}) {
+		next, err := j.ResolvePending(ctx, r, fact)
+		if !errors.Is(err, op.ErrExpired) {
+			return next, err
+		}
+		// Expired at the final precommit check. Publish no facts and
+		// continue resolving the other profiles in this startup pass.
+	}
+	if r.Phase == op.Recovery {
+		return r, j.CheckRecovery(ctx, r)
+	}
+	return j.ResolvePending(ctx, r, op.Evidence{})
 }
