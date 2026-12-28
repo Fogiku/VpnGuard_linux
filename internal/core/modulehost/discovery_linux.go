@@ -17,9 +17,12 @@ import (
 // pilot only a signed "probe" is executable. A file found outside these
 // directories cannot register an installation or add a dependency.
 type Registration struct {
-	ID       string
-	Requires []string
-	Config   ServiceConfig
+	// Optional, host-assigned cursor namespace for installations whose
+	// physical directory changes on every published revision.
+	Installation string
+	ID           string
+	Requires     []string
+	Config       ServiceConfig
 }
 
 const MaxRegistrations = 64
@@ -45,7 +48,7 @@ func discover(ctx context.Context, profile string, entries []Registration, creat
 	}
 	regs := make(map[string]Registration, len(entries))
 	for _, r := range entries {
-		if !rpc.ValidID(r.ID) || r.Config.Profile != profile || len(r.Requires) >= MaxRegistrations {
+		if r.Installation != "" && !rpc.ValidID(r.Installation) || !rpc.ValidID(r.ID) || r.Config.Profile != profile || len(r.Requires) >= MaxRegistrations {
 			return nil, rpc.Validation
 		}
 		if _, ok := regs[r.ID]; ok {
@@ -74,7 +77,7 @@ func discover(ctx context.Context, profile string, entries []Registration, creat
 			return fmt.Errorf("%s: %w", id, manifest.ErrDependency)
 		}
 		visiting[id] = true
-		slot := installation{id: id, config: r.Config}
+		slot := installation{id: id, identity: r.Installation, config: r.Config}
 		for _, k := range r.Requires {
 			if err := visit(k); err != nil {
 				return err

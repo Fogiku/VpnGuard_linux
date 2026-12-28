@@ -16,7 +16,12 @@ import (
 // Keep the canonical installation path private and exclude process generation,
 // signing keys and artifact version so an upgrade can resume the same stream.
 func (s *installation) consumerID() string {
-	digest := sha256.Sum256([]byte(s.config.Directory + "\x00" + s.id))
+	namespace := s.config.Directory
+	if s.identity != "" {
+		// IDs contain no slashes, so these keys cannot overlap legacy paths.
+		namespace = s.identity
+	}
+	digest := sha256.Sum256([]byte(namespace + "\x00" + s.id))
 	return "slot_" + hex.EncodeToString(digest[:24])
 }
 
