@@ -16,7 +16,7 @@ func run() bool {
 	if len(os.Args) == 7 && os.Args[1] == "--pilot-observe" {
 		addr, e := netip.ParseAddrPort(os.Args[3])
 		gw, g := netip.ParseAddr(os.Args[4])
-		return e == nil && g == nil && gateway.Observe(context.Background(), addr, gw, os.Args[2], os.Args[5], os.Stdin, os.Stdout) == nil
+		return e == nil && g == nil && gateway.Observe(context.Background(), addr, gw, os.Args[2], os.Args[5], os.Args[6], os.Stdin, os.Stdout) == nil
 	}
 	managed := len(os.Args) == 6 && os.Args[1] == "--pilot-managed"
 	withSpool := len(os.Args) == 6 && os.Args[1] == "--pilot-spool"
