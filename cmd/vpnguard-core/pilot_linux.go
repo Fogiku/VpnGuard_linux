@@ -11,7 +11,7 @@ import (
 	"vpnguard/internal/core/runtimehost"
 )
 
-const pilotUsage = " | --pilot-check-profiles | --pilot-check-copy FILE | --pilot-init DIR | --pilot DIR | --pilot-set DIR BASE PARALLEL TIMEOUT_MS TOKEN | --pilot-fleet-init DIR PROFILE... | --pilot-fleet DIR | --pilot-fleet-monitor DIR | --pilot-module-catalog DIR | --pilot-fleet-modules DIR | --pilot-fleet-set DIR PROFILE BASE PARALLEL TIMEOUT_MS TOKEN"
+const pilotUsage = " | --pilot-check-profiles | --pilot-check-copy FILE | --pilot-init DIR | --pilot DIR | --pilot-set DIR BASE PARALLEL TIMEOUT_MS TOKEN | --pilot-fleet-init DIR PROFILE... | --pilot-fleet DIR | --pilot-fleet-monitor DIR | --pilot-module-live DIR | --pilot-module-catalog DIR | --pilot-fleet-modules DIR | --pilot-fleet-set DIR PROFILE BASE PARALLEL TIMEOUT_MS TOKEN"
 
 func parsePilot(args []string) func(context.Context) error {
 	if len(args) == 1 && args[0] == "--pilot-check-profiles" {
@@ -26,6 +26,10 @@ func parsePilot(args []string) func(context.Context) error {
 			return func(ctx context.Context) error { return checkCopy(ctx, args[1], os.Stdout) }
 		case "--pilot-init":
 			return func(ctx context.Context) error { return runtimehost.Init(ctx, args[1]) }
+		case "--pilot-module-live":
+			return func(ctx context.Context) error {
+				return runtimehost.LiveModuleCatalog(ctx, args[1], os.Stdin, json.NewEncoder(os.Stdout).Encode)
+			}
 		case "--pilot-module-catalog":
 			return func(ctx context.Context) error {
 				done := context.AfterFunc(ctx, func() { os.Stdin.Close() })

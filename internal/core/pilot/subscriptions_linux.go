@@ -32,7 +32,22 @@ func (o *Owner) notifyLocked() {
 // No journal transaction or owner lock spans delivery. Fleet shutdown cancels
 // and joins active callbacks before releasing the directory.
 func (o *Owner) DeliverNext(ctx context.Context, q store.Subscription, after events.Position, receive func(context.Context, store.Delivery) (events.Position, error)) (bool, error) {
-	if q.Profile != o.opts.Scope {
+	return o.withConsumer(ctx, q.Profile, q.Consumer, func(work context.Context, db *store.Store) (bool, error) {
+		return db.DeliverNext(work, q, after, receive)
+	})
+}
+
+// RetireModuleCursor is available only to the trusted host after removal
+// of the installation. Share the delivery reservation and lifetime barrier.
+func (o *Owner) RetireModuleCursor(ctx context.Context, scope, consumer string) error {
+	_, err := o.withConsumer(ctx, scope, consumer, func(work context.Context, db *store.Store) (bool, error) {
+		return false, db.RetireModuleCursor(work, scope, consumer)
+	})
+	return err
+}
+
+func (o *Owner) withConsumer(ctx context.Context, scope, consumer string, use func(context.Context, *store.Store) (bool, error)) (bool, error) {
+	if scope != o.opts.Scope {
 		return false, ErrDenied
 	}
 	o.mu.Lock()
@@ -40,14 +55,14 @@ func (o *Owner) DeliverNext(ctx context.Context, q store.Subscription, after eve
 		o.mu.Unlock()
 		return false, ErrNotReady
 	}
-	if o.delivering[q.Consumer] || len(o.delivering) >= store.MaxBatch {
+	if o.delivering[consumer] || len(o.delivering) >= store.MaxBatch {
 		o.mu.Unlock()
 		return false, ErrQueueFull
 	}
 	if o.delivering == nil {
 		o.delivering = make(map[string]bool)
 	}
-	o.delivering[q.Consumer] = true
+	o.delivering[consumer] = true
 	db, life := o.journal, o.life
 	o.reads.Add(1)
 	o.mu.Unlock()
@@ -57,9 +72,9 @@ func (o *Owner) DeliverNext(ctx context.Context, q store.Subscription, after eve
 		detach()
 		cancel()
 		o.mu.Lock()
-		delete(o.delivering, q.Consumer)
+		delete(o.delivering, consumer)
 		o.mu.Unlock()
 		o.reads.Done()
 	}()
-	return db.DeliverNext(work, q, after, receive)
+	return use(work, db)
 }

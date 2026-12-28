@@ -170,6 +170,12 @@ func authorizedSession(source pilot.AccessSource, handle func(context.Context, *
 }
 
 func run(ctx context.Context, root string, fleet bool, input []Service, policy pilot.Maintenance, notify func(FleetEvent) error, serve fleetSession) (err error) {
+	return runWithBoot(ctx, root, fleet, input, policy, notify, serve, nil)
+}
+
+type beforeReady func(context.Context, []*pilot.Owner) error
+
+func runWithBoot(ctx context.Context, root string, fleet bool, input []Service, policy pilot.Maintenance, notify func(FleetEvent) error, serve fleetSession, prepare beforeReady) (err error) {
 	services, err := serviceList(input)
 	started := 0
 	shutdown := func() error {
@@ -213,7 +219,10 @@ func run(ctx context.Context, root string, fleet bool, input []Service, policy p
 			// Only the private module adapter can consume the read-only
 			// stream of the profile checked above. Never hand a service
 			// the raw owner table or a caller-selected cross-profile handle.
-			if group, ok := service.(*moduleSet); ok {
+			switch group := service.(type) {
+			case *moduleSet:
+				group.source = owners[index]
+			case *liveProfile:
 				group.source = owners[index]
 			}
 		}
@@ -249,6 +258,11 @@ func run(ctx context.Context, root string, fleet bool, input []Service, policy p
 				return fmt.Errorf("start service %d: %w", i, err)
 			}
 			started++
+		}
+		if prepare != nil {
+			if err = prepare(boot, owners); err != nil {
+				return err
+			}
 		}
 		if err = check(boot); err != nil {
 			return err
