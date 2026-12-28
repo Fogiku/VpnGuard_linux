@@ -38,6 +38,7 @@ type linuxInput struct {
 	Conntrack        string
 	Generations      map[uint32]lifetime
 	LatestHandshakes string
+	Journal          *eventJournal `json:",omitempty"`
 }
 
 type linuxReader struct {
@@ -47,6 +48,8 @@ type linuxReader struct {
 	bySerial                map[uint64]uint32
 	byTuple                 map[classification.Tuple]uint64
 	seen                    int64
+	journal                 journalState
+	latest                  map[linuxflow.Peer]int64
 }
 
 func (r *linuxReader) normalize(e *envelope) error {
@@ -68,14 +71,21 @@ func (r *linuxReader) normalize(e *envelope) error {
 		!maps.Equal(old.Marks, src.Marks) || !maps.Equal(old.WireGuard, src.WireGuard)) {
 		return routing.ErrScope
 	}
-	if err := prepareExits(e, l); err != nil {
+	if r.origin != nil && ((r.journal.stream != 0) != (l.Journal != nil) || l.Seen < r.seen) {
+		return routing.ErrConflict
+	}
+	latest := maps.Clone(r.latest)
+	if latest == nil {
+		latest = map[linuxflow.Peer]int64{}
+	}
+	if err := prepareExits(e, l, latest); err != nil {
 		return err
 	}
 	entries, err := linuxflow.Conntrack(l.Conntrack, src.Zone)
 	if err != nil {
 		return err
 	}
-	if len(entries) != len(l.Generations) || len(s.Bindings) > 8192 || len(s.Witnesses) > len(entries) {
+	if len(s.Bindings) > 8192 || len(s.Witnesses) > len(entries) {
 		return routing.ErrConflict
 	}
 	owners := make(map[netip.Addr]routing.Member)
@@ -83,6 +93,16 @@ func (r *linuxReader) normalize(e *envelope) error {
 		if b.Member.Ingress == s.Ingress {
 			owners[b.Source] = b.Member
 		}
+	}
+	journal := r.journal
+	if l.Journal != nil {
+		journal, err = journal.advance(l, entries, owners)
+		if err != nil {
+			return err
+		}
+	}
+	if len(entries) != len(l.Generations) {
+		return routing.ErrConflict
 	}
 	live := make(map[uint64]uint32, len(entries))
 	tuples := make(map[classification.Tuple]uint64, len(entries))
@@ -102,10 +122,10 @@ func (r *linuxReader) normalize(e *envelope) error {
 		}
 		// A repeated ID may represent a later NEW, but changing a serial
 		// must never revive the same connection after a rejected path.
-		if prev, ok := r.live[entry.ID]; ok && prev != g && (g.StartedMS/1000 <= r.seen || g.Serial <= prev.Serial) {
+		if prev, ok := r.live[entry.ID]; ok && prev != g && ((l.Journal == nil && g.StartedMS/1000 <= r.seen) || g.Serial <= prev.Serial) {
 			return routing.ErrConflict
 		}
-		if prior, ok := r.byTuple[t]; ok && prior != g.Serial && g.StartedMS/1000 <= r.seen {
+		if prior, ok := r.byTuple[t]; ok && prior != g.Serial && (l.Journal == nil && g.StartedMS/1000 <= r.seen) {
 			return routing.ErrConflict
 		}
 		tuples[t] = g.Serial
@@ -131,10 +151,11 @@ func (r *linuxReader) normalize(e *envelope) error {
 	}
 	r.origin, r.live, r.bySerial = &src, l.Generations, live
 	r.byTuple, r.seen = tuples, l.Seen
+	r.journal, r.latest = journal, latest
 	return nil
 }
 
-func prepareExits(e *envelope, l *linuxInput) error {
+func prepareExits(e *envelope, l *linuxInput, latest map[linuxflow.Peer]int64) error {
 	src := l.Origin
 	if len(src.Marks) == 0 || len(src.Marks) > 2048 || len(src.WireGuard) > 1024 {
 		return routing.ErrInvalid
@@ -165,6 +186,14 @@ func prepareExits(e *envelope, l *linuxInput) error {
 			return routing.ErrConflict
 		}
 		peers[peer] = true
+		// Zero or absent means unknown. Keep the high-water mark so that a
+		// later snapshot cannot revive an earlier handshake after an outage.
+		if ts := handshakes[peer]; ts != 0 {
+			if ts < latest[peer] {
+				return routing.ErrConflict
+			}
+			latest[peer] = ts
+		}
 		p, ok := e.Probes[exit]
 		if !ok {
 			continue
