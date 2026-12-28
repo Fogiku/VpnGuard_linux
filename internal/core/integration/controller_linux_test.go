@@ -22,7 +22,13 @@ import (
 
 // Two independent executables. Only the Unix peer obtains local rights.
 // The controller is killed between polls while Core remains writable.
-func TestAutonomousController(t *testing.T) {
+func TestAutonomousController(t *testing.T) { autonomousController(t, false) }
+
+// Give the Unix service more rights than the observer link. The effective
+// capabilities must still exclude both policy changes and profile history.
+func TestAutonomousObserver(t *testing.T) { autonomousController(t, true) }
+
+func autonomousController(t *testing.T, observer bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	bin := t.TempDir()
@@ -34,7 +40,11 @@ func TestAutonomousController(t *testing.T) {
 	opts, p := lab(t)
 	o, stop, done := startPilot(t, opts, p)
 	defer stop()
-	a, err := authn.New([]authn.Account{{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()), Kind: authn.Service, Name: "gateway", Profiles: map[string]authn.Role{opts.Scope: {Rights: pilot.ViewProfile | pilot.ReadHistory}}}})
+	rights := pilot.ViewProfile | pilot.ReadHistory
+	if observer {
+		rights |= pilot.ApplyPolicy
+	}
+	a, err := authn.New([]authn.Account{{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()), Kind: authn.Service, Name: "gateway", Profiles: map[string]authn.Role{opts.Scope: {Rights: rights}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,13 +93,41 @@ func TestAutonomousController(t *testing.T) {
 		return encode("PRIVATE KEY", b)
 	}
 	srv, cli := encode("CERTIFICATE", server.Leaf.Raw), encode("CERTIFICATE", client.Leaf.Raw)
-	input, _ := json.Marshal(map[string]string{"Controller": srv, "Certificate": cli, "Key": key(client)})
-	gateway := exec.CommandContext(ctx, filepath.Join(bin, "vpnguard-gateway"), "--pilot-spool", socket, addr, opts.Scope, updateDir(t))
-	gateway.Stdin = bytes.NewReader(input)
+	type gatewayKeys struct{ Controller, Certificate, Key string }
+	credentials := gatewayKeys{srv, cli, key(client)}
+	args := []string{"--pilot", addr, opts.Scope, dir}
+	gwDir := updateDir(t)
+	gwArgs := []string{"--pilot-spool", socket, addr, opts.Scope, gwDir}
+	if observer {
+		args = []string{"--pilot-observe", addr, "127.0.0.2", opts.Scope, dir}
+		gwArgs = []string{"--pilot-observe", socket, addr, "127.0.0.2", opts.Scope, gwDir}
+	}
+	gateway := exec.CommandContext(ctx, filepath.Join(bin, "vpnguard-gateway"), gwArgs...)
+	var register *json.Encoder
+	if observer {
+		pipe, e := gateway.StdinPipe()
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer pipe.Close()
+		register = json.NewEncoder(pipe)
+	} else {
+		input, _ := json.Marshal(credentials)
+		gateway.Stdin = bytes.NewReader(input)
+	}
 	if err = gateway.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { end(); gateway.Wait() }()
+	if observer {
+		if err := register.Encode(struct {
+			Action      string
+			Version     int
+			Credentials gatewayKeys
+		}{"register", 1, credentials}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tcp.Close() // force offline sampling, before the first registration
 	<-serve()
 	edit := func(rev int) {
@@ -123,7 +161,7 @@ func TestAutonomousController(t *testing.T) {
 			Latest   []remote.Revision
 		}
 	}
-	args := []string{"--pilot", addr, opts.Scope, dir}
+
 	binary := filepath.Join(bin, "vpnguard-controller")
 	creds := &keys{cli, srv, key(server)}
 	var stream string
@@ -169,7 +207,10 @@ func TestAutonomousController(t *testing.T) {
 		closed := serve()
 		v := read("online")
 		n := uint64(i + 1)
-		if v.Version != 1 || v.Live == nil || !v.Live.Ready || v.Live.Revision != n || !v.Live.Rights.History || v.Live.Rights.SetPool || len(v.Live.Latest) != i+1 || v.Live.Latest[i].Number != n {
+		if v.Version != 1 || v.Live == nil || !v.Live.Ready || v.Live.Revision != n || v.Live.Rights.SetPool || v.Live.Rights.History == observer {
+			t.Fatal("effective rights", v.Live)
+		}
+		if observer && len(v.Live.Latest) != 0 || !observer && (len(v.Live.Latest) != i+1 || v.Live.Latest[i].Number != n) {
 			t.Fatal("current view", v.Live)
 		}
 		if v.Progress.Received != n || len(v.Progress.Tail) != i+1 || !v.Progress.Tail[i].Stale || v.Progress.Tail[i].Sample.Revision != n-1 || v.Progress.Stream == "" || i > 0 && v.Progress.Stream != stream {

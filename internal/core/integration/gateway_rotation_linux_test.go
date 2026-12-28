@@ -21,7 +21,9 @@ import (
 	"vpnguard/internal/core/pilot"
 )
 
-func TestGatewayRotation(t *testing.T) {
+func TestGatewayRotation(t *testing.T)         { checkGatewayRotation(t, false) }
+func TestGatewayObserverRotation(t *testing.T) { checkGatewayRotation(t, true) }
+func checkGatewayRotation(t *testing.T, observer bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
 	defer cancel()
 	bin := filepath.Join(t.TempDir(), "gateway")
@@ -33,7 +35,11 @@ func TestGatewayRotation(t *testing.T) {
 	opts, p := lab(t)
 	o, stop, done := startPilot(t, opts, p)
 	defer stop()
-	a, err := authn.New([]authn.Account{{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()), Kind: authn.Service, Name: "gateway", Profiles: map[string]authn.Role{opts.Scope: {Rights: pilot.ViewProfile}}}})
+	rights := pilot.ViewProfile
+	if observer {
+		rights |= pilot.ApplyPolicy
+	}
+	a, err := authn.New([]authn.Account{{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()), Kind: authn.Service, Name: "gateway", Profiles: map[string]authn.Role{opts.Scope: {Rights: rights}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +61,11 @@ func TestGatewayRotation(t *testing.T) {
 	child, abort := context.WithDeadline(ctx, deadline)
 	defer abort()
 	args := []string{"--pilot-managed", socket, tcp.Addr().String(), opts.Scope, dir}
+	protocol, greeting := remote.TelemetryALPN, "READY/2\n"
+	if observer {
+		args = []string{"--pilot-observe", socket, tcp.Addr().String(), "127.0.0.2", opts.Scope, dir}
+		protocol, greeting = remote.ObserverALPN, remote.ObserverReady
+	}
 	cmd := exec.CommandContext(child, bin, args...)
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -135,8 +146,8 @@ func TestGatewayRotation(t *testing.T) {
 		raw.SetDeadline(deadline)
 		roots := x509.NewCertPool()
 		roots.AddCert(client.Leaf)
-		link := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{server}, MinVersion: tls.VersionTLS13, NextProtos: []string{remote.TelemetryALPN}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots})
-		if _, err = link.Write([]byte("READY/2\n")); err != nil {
+		link := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{server}, MinVersion: tls.VersionTLS13, NextProtos: []string{protocol}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots})
+		if _, err = link.Write([]byte(greeting)); err != nil {
 			t.Fatal(err)
 		}
 		conn, err := local.AcceptUnix()
@@ -169,6 +180,21 @@ func TestGatewayRotation(t *testing.T) {
 			t.Fatal(d, err)
 		}
 		previous = link
+		if observer && i == 1 {
+			// A registered peer must not be able to write to Core, even when
+			// the local service account has been granted ApplyPolicy.
+			q.Sequence++
+			q.Method = "set_pool"
+			q.Change = &remote.Edit{Parallel: 2, TimeoutMS: 500, Expected: 0}
+			if !q.Valid(h, 2, time.Now()) {
+				t.Fatal("invalid fixture")
+			}
+			if err = remote.Write(link, q); err != nil {
+				t.Fatal(err)
+			}
+			disconnect()
+			previous = nil
+		}
 	}
 	apply(change{"revoke", 3, nil}, "revoked")
 	disconnect()
