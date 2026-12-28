@@ -8,6 +8,8 @@ import (
 	"vpnguard/internal/core/routing"
 )
 
+const healthTTL = 10
+
 // ShadowFrame binds an independent snapshot of exit liveness (Active.Up)
 // to the same trusted observation as the tracker. HealthSeen is in Unix
 // seconds. Missing exits remain down. The tracker, not CSV, identifies
@@ -25,8 +27,10 @@ type ShadowDecision struct {
 	Classification Finding
 	Change         routing.Change
 	Target         routing.Decision
-	Cause          string `json:",omitempty"`
-	Against19      string `json:",omitempty"`
+	Cause          string         `json:",omitempty"`
+	Against19      string         `json:",omitempty"`
+	ObservedAction routing.Action `json:",omitempty"`
+	ObservedExit   string         `json:",omitempty"`
 }
 
 type ShadowReport struct {
@@ -36,6 +40,7 @@ type ShadowReport struct {
 	Decisions              []ShadowDecision
 	Tunnels                map[string]string `json:",omitempty"`
 	HealthUntil            int64             `json:",omitempty"`
+	TunnelChanges          map[string]string `json:",omitempty"`
 }
 
 // RunShadow retains the tracker's serial watermark and pin lifetimes across
@@ -55,10 +60,9 @@ func RunShadow(ctx context.Context, owner routing.Fence, producer, ingress strin
 	}
 	var current snapshot
 	var compare bool
-	const healthTTL = 10
 	var lastHealth int64
 	var exits []string
-	var health map[string]string
+	var health, changes map[string]string
 	return routing.WatchPrepared(ctx, owner, in, func(raw ShadowFrame, now int64) (routing.Frame, error) {
 		if raw.HealthSeen <= 0 || raw.HealthSeen > now || raw.HealthSeen < lastHealth || now-raw.HealthSeen >= healthTTL {
 			return routing.Frame{}, routing.ErrStale
@@ -71,7 +75,7 @@ func RunShadow(ctx context.Context, owner routing.Fence, producer, ingress strin
 		} else if !slices.Equal(raw.TunnelExits, exits) {
 			return routing.Frame{}, routing.ErrScope
 		}
-		states, err := restrictTunnels(exits, raw.Probes, raw.Frame.Active.Up)
+		states, err := restrictTunnels(exits, raw.Probes, raw.Frame.Active.Up, raw.HealthSeen)
 		if err != nil {
 			return routing.Frame{}, err
 		}
@@ -86,6 +90,16 @@ func RunShadow(ctx context.Context, owner routing.Fence, producer, ingress strin
 		if err != nil {
 			return routing.Frame{}, err
 		}
+		changes = make(map[string]string)
+		if now < lastHealth+healthTTL {
+			for exit, nextState := range states {
+				if health[exit] == "ready" && nextState != "ready" {
+					changes[exit] = "lost"
+				} else if health[exit] != "ready" && nextState == "ready" {
+					changes[exit] = "recovered"
+				}
+			}
+		}
 		current, compare, lastHealth, health = next, raw.Observed19, raw.HealthSeen, states
 		return current.frame, nil
 	}, func(ctx context.Context, b routing.ReviewBatch) error {
@@ -93,10 +107,17 @@ func RunShadow(ctx context.Context, owner routing.Fence, producer, ingress strin
 		now := time.Now().Unix()
 		if !b.Reset && len(health) > 0 && now < lastHealth+healthTTL {
 			r.Tunnels = health
+			r.TunnelChanges, changes = changes, nil
 			r.HealthUntil = lastHealth + healthTTL
 		}
 		for _, t := range b.Changes {
 			d := ShadowDecision{ID: t.ID, Classification: current.findings[t.ID], Change: t.Change, Target: t.Target}
+			if v, ok := current.observed[t.ID]; ok {
+				o := v.Observation
+				if now >= o.Seen && now < o.Until && (routing.Target{Action: o.Actual, Exit: o.Exit}).ValidObservation() {
+					d.ObservedAction, d.ObservedExit = o.Actual, o.Exit
+				}
+			}
 			if t.Cause != nil {
 				d.Cause = t.Cause.Error()
 			}
