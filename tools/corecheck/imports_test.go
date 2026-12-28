@@ -54,7 +54,10 @@ var edges = map[string][]string{
 	"internal/core/management":       {"contracts", "internal/core/kernel", "internal/core/pilot", "internal/core/config", "internal/core/state", "internal/core/operation"},
 	"cmd/vpnguard-routepilot":        {"adapters", "contracts", "internal/core/routing", "internal/core/routebridge"},
 	"internal/core/routebridge":      {"contracts", "internal/core/routing", "internal/executor/linux", "internal/netapi"},
-	"internal/gateway":               {"contracts"},
+	"internal/gateway":               {"contracts", "internal/linkstate"},
+	"internal/linkstate":             {},
+	"internal/controller":            {"contracts", "internal/linkstate"},
+	"cmd/vpnguard-controller":        {"internal/controller"},
 	"cmd/vpnguard-gateway":           {"internal/gateway"},
 	"internal/netapi":                {"contracts"},
 	"internal/executor/broker":       {"internal/netapi", "contracts"},
@@ -89,7 +92,7 @@ func allowed(dir, target string) bool {
 		if target == "C" || target == "unsafe" {
 			return false
 		}
-		if (dir == "internal/gateway/spool" || dir == "internal/core/moduleloader" || dir == "internal/core/moduleipc" || dir == "internal/core/authn" || dir == "internal/core/disklimit" || dir == "internal/core/updatesupervisor") && target == "golang.org/x/sys/unix" {
+		if (dir == "internal/linkstate" || dir == "internal/core/moduleloader" || dir == "internal/core/moduleipc" || dir == "internal/core/authn" || dir == "internal/core/disklimit" || dir == "internal/core/updatesupervisor") && target == "golang.org/x/sys/unix" {
 			return true
 		}
 		if (from == "internal/core/updatesupervisor" || from == "cmd/vpnguard-updater") &&
@@ -104,7 +107,10 @@ func allowed(dir, target string) bool {
 				return false
 			}
 		}
-		if (from == "internal/gateway" || from == "cmd/vpnguard-gateway") && (target == "os/exec" || target == "plugin" || target == "syscall" || target == "database/sql") {
+		if from == "internal/linkstate" && (target == "net" || strings.HasPrefix(target, "net/")) {
+			return false
+		}
+		if (from == "internal/gateway" || from == "cmd/vpnguard-gateway" || from == "internal/controller" || from == "cmd/vpnguard-controller" || from == "internal/linkstate") && (target == "os/exec" || target == "plugin" || target == "syscall" || target == "database/sql") {
 			return false
 		}
 		if from == "internal/gateway" && dir != "internal/gateway/spool" && target == "os" {
@@ -227,7 +233,13 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/gateway", "os", false},
 		{"internal/gateway", "golang.org/x/sys/unix", false},
 		{"internal/gateway/spool", "os", true},
-		{"internal/gateway/spool", "golang.org/x/sys/unix", true},
+		{"internal/gateway/spool", "golang.org/x/sys/unix", false},
+		{"internal/linkstate", "golang.org/x/sys/unix", true},
+		{"internal/linkstate", "net", false},
+		{"internal/controller", "os/exec", false},
+		{"internal/controller", "vpnguard/internal/gateway", false},
+		{"internal/controller", "vpnguard/internal/core/management", false},
+		{"internal/gateway", "vpnguard/internal/controller", false},
 		{"internal/gateway/spool", "database/sql", false},
 		{"internal/gateway/spool", "vpnguard/internal/core/store", false},
 		{"internal/core/management", "net", false},
