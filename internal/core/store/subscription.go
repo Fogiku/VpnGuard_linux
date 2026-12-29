@@ -152,8 +152,16 @@ func (s *Store) pendingDelivery(ctx context.Context, q Subscription, after event
 	if err != nil {
 		return Delivery{}, 0, err
 	}
-	var cursor int64
-	if err = tx.QueryRowContext(ctx, "SELECT coalesce((SELECT watermark FROM streams WHERE stream=?),0)", q.key()).Scan(&cursor); err != nil {
+	// A compensation advances generation but not revision. Seek by the
+	// generation of the receiver's verified commit, not by revision, or every
+	// poll after a sequence of compensations walks that old history again.
+	var cursor, generation int64
+	err = tx.QueryRowContext(ctx, `SELECT
+ coalesce((SELECT watermark FROM streams WHERE stream=?),0),
+ coalesce((SELECT generation FROM operations WHERE id=? AND scope=?
+  AND phase='committed' AND action='policy.apply' AND base_revision=?),0)`,
+		q.key(), after.EventID, q.Profile, after.Sequence-1).Scan(&cursor, &generation)
+	if err != nil {
 		return Delivery{}, 0, err
 	}
 	if cursor < 0 || cursor > b.Watermark {
@@ -169,15 +177,16 @@ func (s *Store) pendingDelivery(ctx context.Context, q Subscription, after event
 	if after.Sequence < cursor || after.Sequence > b.Watermark || after.Sequence > cursor+1 {
 		return gap(PositionGap)
 	}
-	if after.Sequence > 0 {
-		var matches bool
-		err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM operations WHERE id=? AND scope=? AND phase='committed' AND action='policy.apply' AND base_revision=?)", after.EventID, q.Profile, after.Sequence-1).Scan(&matches)
-		if err != nil {
-			return Delivery{}, 0, err
-		}
-		if !matches {
-			return gap(PositionGap)
-		}
+	if after.Sequence > 0 && generation == 0 {
+		return gap(PositionGap)
+	}
+	if generation < after.Sequence || generation > events.MaxCounter {
+		return Delivery{}, 0, ErrIntegrity
+	}
+	if after.Sequence == cursor+1 {
+		// The receipt was lost. Replay the commit itself, including when
+		// the consumer is one event ahead at the end of the stream.
+		generation--
 	}
 	pending := b.Watermark - cursor
 	if pending == 0 {
@@ -186,7 +195,7 @@ func (s *Store) pendingDelivery(ctx context.Context, q Subscription, after event
 	if pending > int64(q.Limits.MaxEvents) {
 		return gap(EventLimit)
 	}
-	e, reason, err := s.readQueue(ctx, tx, q, cursor, pending)
+	e, reason, err := s.readQueue(ctx, tx, q, cursor, generation, pending)
 	if err != nil {
 		return Delivery{}, 0, err
 	}
@@ -198,11 +207,11 @@ func (s *Store) pendingDelivery(ctx context.Context, q Subscription, after event
 
 // readQueue counts the exact encoded envelope bytes, not internal SQLite
 // rows. Only the next envelope survives the read transaction.
-func (s *Store) readQueue(ctx context.Context, tx *sql.Tx, q Subscription, cursor, pending int64) (events.Policy, ResyncReason, error) {
+func (s *Store) readQueue(ctx context.Context, tx *sql.Tx, q Subscription, cursor, afterGeneration, pending int64) (events.Policy, ResyncReason, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.base_revision,o.generation,r.created_utc
  FROM operations o JOIN revisions r ON r.scope=o.scope AND r.revision=o.base_revision+1
  WHERE o.scope=? AND o.generation>? AND o.phase='committed' AND o.action='policy.apply' AND o.base_revision>=?
- ORDER BY o.generation LIMIT ?`, q.Profile, cursor, cursor, pending+1)
+ ORDER BY o.generation LIMIT ?`, q.Profile, afterGeneration, cursor, pending+1)
 	if err != nil {
 		return events.Policy{}, "", err
 	}
