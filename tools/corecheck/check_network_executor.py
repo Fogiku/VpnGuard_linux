@@ -148,7 +148,8 @@ time.sleep(2.2)
 for s in sockets:
     if s.recv(1) != b'x':
         raise RuntimeError("echo failed")
-    s.sendall(b'y')
+    if s.type == socket.SOCK_DGRAM:
+        s.sendall(b'y')
 print('ready',flush=True)
 sys.stdin.readline()
 """
@@ -238,6 +239,12 @@ add rule inet vg_feed marks iifname "vglan" ct zone 23 ct mark set 101
         ids = {int(field[3:]) for row in rows for field in row.split() if field.startswith("id=")}
         if len(ids) != 4 or ids != event_ids(born, 0x100):
             raise RuntimeError("NEW and snapshot disagree")
+        # Freeze the echo fixture before explicit destruction. A delayed
+        # TCP ACK must not create another instance during the final dump.
+        run("nft", "-f", "-", data=b"""
+insert rule inet vg_feed pre iifname "vglan" th dport 18090 drop
+insert rule inet vg_feed out oifname "vglan" th sport 18090 drop
+""")
         run("conntrack", "-D", "--zone", "23")
         rows, removed = sample(3, 8)
         if rows or len(removed) != 4 or event_ids(removed, 0x102) != ids:
