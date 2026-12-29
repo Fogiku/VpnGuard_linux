@@ -13,7 +13,7 @@ func main() {
 	if len(os.Args) == 6 && os.Args[1] == "--pilot-observe" {
 		addr, e := netip.ParseAddrPort(os.Args[2])
 		gw, g := netip.ParseAddr(os.Args[3])
-		if e == nil && g == nil && controller.Observe(context.Background(), addr, gw, os.Args[4], os.Args[5], os.Stdin, os.Stdout) == nil {
+		if e == nil && g == nil && controller.Observe(context.Background(), addr, gw, os.Args[4], os.Args[5], os.Stdin, observerOutput()) == nil {
 			return
 		}
 	}

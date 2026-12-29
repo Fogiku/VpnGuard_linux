@@ -476,7 +476,7 @@ func addPanelDetails(out map[string]any, page string, zones []IngressZone, now t
 				paths = append(paths, path)
 			}
 		}
-		out["externalAPI"] = map[string]any{"enabled": remoteOn(), "paths": paths}
+		out["externalAPI"] = map[string]any{"enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
 	}
 	if page == "" {
 		out["releases"] = releases
@@ -944,7 +944,7 @@ func registerExperimentsAPI(api apiRegistrar, str apiText) {
 
 func registerModuleAPI(api apiRegistrar, str apiText, routeProtocol apiProtocol) {
 	api("do", true, func(b map[string]json.RawMessage) (any, error) {
-		if err := requireNoNetplanChange(); err != nil {
+		if err := requireNoNetplanChange(); err != nil && !(str(b, "module") == "remote" && str(b, "action") == "disable") {
 			return nil, err
 		}
 		if str(b, "module") == "olcrtc-server" {

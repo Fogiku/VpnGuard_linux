@@ -51,7 +51,7 @@ func remoteUntil() time.Time {
 	return t
 }
 func remoteOn() bool {
-	return cfgBool("remote.enabled", false) && len(cfg("remote.token", "")) >= 16 && time.Now().Before(remoteUntil())
+	return supportMode() == "" && cfgBool("remote.enabled", false) && len(cfg("remote.token", "")) >= 16 && time.Now().Before(remoteUntil())
 }
 func newToken() string {
 	b := make([]byte, 12)
@@ -79,6 +79,10 @@ func (m *remoteMod) Tick() {
 }
 
 func (m *remoteMod) tickLocked() {
+	if supportMode() != "" {
+		m.protectedStatus()
+		return
+	}
 	if cfgBool("remote.enabled", false) && !time.Now().Before(remoteUntil()) {
 		if err := setCfg("remote.enabled", "false"); err != nil {
 			Log("ERROR", "Удалённая диагностика: ошибка сохранения истёкшего срока: %v", err)
@@ -109,10 +113,13 @@ func (m *remoteMod) tickLocked() {
 		[2]string{"Запросов", strconv.Itoa(n)}, [2]string{"Последний", last})
 }
 func (m *remoteMod) Fields() []Field {
+	if supportMode() != "" {
+		return nil
+	}
 	return []Field{
 		{Key: "remote.hours", Title: "Включать на", Type: "select", Value: cfg("remote.hours", "24"), Options: []Opt{{"1", "1 час"}, {"4", "4 часа"}, {"24", "сутки"}, {"72", "3 дня"}, {"168", "неделю"}}},
 		{Key: "remote.allowFrom", Title: "Откуда можно подключаться", Type: "select", Value: cfg("remote.allowFrom", "local"), Options: []Opt{{"local", "домашняя сеть и клиенты WG-Server"}, {"any", "откуда угодно"}},
-			Help: "«Откуда угодно» нужно, если разработчик подключается из интернета: тогда пробросьте порт на роутере"},
+			Help: "Оставьте доступ в домашней сети. Не открывайте порт панели в интернет."},
 		{Key: "remote.allowActions", Title: "Разрешить команды", Type: "bool", Value: cfg("remote.allowActions", "false"),
 			Help: "Переподключить, перезапустить службу, исправить найденную проблему. Опасные действия (выход, смена ключей) не доступны никогда"},
 	}
@@ -130,6 +137,15 @@ func (m *remoteMod) Set(k, v string) error {
 	return nil
 }
 func (m *remoteMod) Actions() []Action {
+	if supportMode() != "" {
+		if supportRunning() {
+			return []Action{{ID: "disable", Title: "Отключить HTTPS и SSH", Danger: true}}
+		}
+		if !filepath.IsAbs(supportMode()) {
+			return nil
+		}
+		return []Action{{ID: "support", Title: "Открыть защищённую диагностику на 1 час", Confirm: "Открыть HTTPS и настроенный SSH для чтения обезличенного отчёта?"}}
+	}
 	if !remoteOn() {
 		return []Action{{ID: "enable", Title: "Включить удалённую диагностику", Confirm: "Включить доступ к отчётам этого шлюза по токену? Через выбранный срок он выключится сам."}}
 	}
@@ -139,6 +155,9 @@ func (m *remoteMod) Actions() []Action {
 func (m *remoteMod) Do(id string, _ map[string]string) (string, error) {
 	m.tk.Lock()
 	defer m.tk.Unlock()
+	if supportMode() != "" {
+		return m.protectedAction(id)
+	}
 	switch id {
 	case "enable":
 		until := time.Now().Add(time.Duration(cfgInt("remote.hours", 24)) * time.Hour)
@@ -156,7 +175,7 @@ func (m *remoteMod) Do(id string, _ map[string]string) (string, error) {
 		}
 		Decide("INFO", "Удалённая диагностика: создан новый токен, прежний не действует")
 	case "disable":
-		if err := setCfg("remote.enabled", "false"); err != nil {
+		if err := setConfigValues(map[string]string{"remote.enabled": "false", "remote.token": "", "remote.until": "", "remote.allowActions": "false"}); err != nil {
 			return "", err
 		}
 		Decide("INFO", "Удалённая диагностика выключена")

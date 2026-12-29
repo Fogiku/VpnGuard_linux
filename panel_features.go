@@ -61,7 +61,7 @@ func panelFeatures() map[string]panelFeature {
 		"olcrtc-server": {cfgBool("modules.olc", false), tool("olcrtc")},
 		"dns":           {cfgBool("dns.enabled", true), true},
 		"flows":         {cfgBool("flows.enabled", false), true},
-		"remote":        {remoteOn(), true}, "remote-api": {remoteOn(), true},
+		"remote":        {remoteOn() || supportRunning(), true}, "remote-api": {remoteOn() || supportRunning(), true},
 		"whitelist-bypass": {cfgBool("modules.telemost", true), true},
 		"wg":               {wgEnabled(), tool("wg")}, "wg-client": {familyEnabled("wg-client"), tool("wg")},
 		"openvpn": {true, tool("openvpn")}, "openconnect": {true, tool("openconnect")}, "sstp": {true, tool("sstpc")},
