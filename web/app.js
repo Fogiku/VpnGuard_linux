@@ -420,7 +420,7 @@ async function refreshState(force, signal) {
       if (result.ok) ui.data.routes.pending = null;
     } catch (_) { /* Без отдельного ответа таймер восстановит прежние маршруты. */ }
   }
-  $('ver').textContent = 'Linux · ' + ui.data.version; $('simnote').hidden = !ui.data.sim;
+  $('ver').textContent = 'Linux · ' + (ui.data.buildID || ui.data.version); $('simnote').hidden = !ui.data.sim;
   $('adot').className = 'dot l' + ui.data.hero.level; $('agent').textContent = 'агент на связи · ' + ui.data.time;
   notifyChanges(ui.data);
   if (force || !busyUI()) {

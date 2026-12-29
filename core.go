@@ -14,7 +14,9 @@ import (
 	"vpnguard/internal/storage"
 )
 
-const Version = "1.9.185"
+// Keep the numeric agent version for archive and installer compatibility.
+const Version = "1.9.186"
+const BuildID = Version + "-experimental.1"
 
 var (
 	DataDir       string

@@ -347,7 +347,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		pres = append(pres, map[string]string{"id": k, "title": presets[k][0], "match": matchText(Rule{Preset: k})})
 	}
 	title := []string{"Всё работает", "Есть предупреждения", "Сбой"}[panel.level]
-	out := map[string]any{"version": Version, "sim": Sim, "routingReady": !routesStarting.Load(), "time": time.Now().Format("15:04:05"), "modules": panel.mods,
+	out := map[string]any{"version": Version, "buildID": BuildID, "sim": Sim, "routingReady": !routesStarting.Load(), "time": time.Now().Format("15:04:05"), "modules": panel.mods,
 		"hero":          map[string]any{"level": panel.level, "title": title, "text": strings.Join(panel.problems, " · ")},
 		"webSSHEnabled": webSSHEnabled(),
 		"routes":        map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "applyStats": routeStatistics(), "flowChanges": info.Flows, "unresolvedDNS": appliedDNS.Load(), "kernelPolicy": observedRules.Load(), "canRollback": info.CanRollback, "undoReason": info.UndoReason, "pending": pendingRouteView(), "events": routeHistory()},

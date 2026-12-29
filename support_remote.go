@@ -166,7 +166,7 @@ func supportReport(ctx context.Context) ([]byte, error) {
 		}
 	}
 	return json.Marshal(map[string]any{
-		"schemaVersion": 1, "at": now.UTC(), "agent": snapshot, "explanation": explainDiagnosticSnapshot(snapshot),
+		"schemaVersion": 1, "buildID": BuildID, "at": now.UTC(), "agent": snapshot, "explanation": explainDiagnosticSnapshot(snapshot),
 		"network": supportNetwork(ctx), "resources": gatewayResources(), "logLevels": levels, "events": supportEvents(), "core": observeCore(now), "storageBytes": storage,
 		"flows": flowsMod.snapshotCounts(), "dpi": flowsMod.diagnosticDPI(), "linkQuality": diagnosticQualityWindow(),
 		"applications": summarizeApplications(now), "egress": summarizeEgress(now.Unix()),
