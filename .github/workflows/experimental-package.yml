@@ -1,0 +1,39 @@
+name: Package verified VpnGuard experimental kits
+on:
+  push:
+    branches: ['experimental/package-1.9.186-1']
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: release/1.9.186-experimental.1
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Reproduce both test kits from the fixed source revision
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = 42a76782de0262ca5ddf810d4179c937e71cdab8
+          bash deploy/build_experimental.sh "$RUNNER_TEMP/kits"
+          cd "$RUNNER_TEMP/kits"
+          cat SHA256SUMS
+          echo '3267ab0aba7b54d908d5d71c967471dae39bc99f0487ee93429b123a8476bff8  SHA256SUMS' | sha256sum --strict -c -
+          sha256sum --strict -c SHA256SUMS
+      - name: Attach verified archives to this draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/Fogiku/VpnGuard_linux/releases/502672572 | jq -e '.draft and .prerelease and .tag_name == "v1.9.186-experimental.1" and .target_commitish == "42a76782de0262ca5ddf810d4179c937e71cdab8"'
+          cd "$RUNNER_TEMP/kits"
+          gh release upload v1.9.186-experimental.1 --repo Fogiku/VpnGuard_linux SHA256SUMS *.tar.gz
