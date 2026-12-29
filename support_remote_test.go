@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -192,6 +193,14 @@ func TestSupportSession(t *testing.T) {
 	if e != nil || !json.Valid(out) || !strings.Contains(string(out), `"Revision":42`) {
 		t.Fatalf("ssh report %v", e)
 	}
+	// The SSH transport must stay alive long enough to finish cleanly, but
+	// another channel on it must never deliver a second report.
+	_, err := c.NewSession()
+	var denied *ssh.OpenChannelError
+	if !errors.As(err, &denied) || denied.Reason != ssh.Prohibited {
+		t.Fatalf("expected a channel rejection over a live transport, got %v", err)
+	}
+	c.Close()
 	pending, e := f.dial(f.key)
 	if e != nil {
 		t.Fatal(e)

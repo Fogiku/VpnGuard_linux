@@ -77,8 +77,20 @@ func (s *Session) handleSSH(c net.Conn, cfg *ssh.ServerConfig) {
 			if r.Reply(true, nil) != nil {
 				return
 			}
-			if _, e = channel.Write(b); e == nil {
-				channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			if _, e = channel.Write(b); e != nil {
+				return
+			}
+			if _, e = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0})); e != nil {
+				return
+			}
+			// Finish the channel, but let the client send its final DISCONNECT.
+			// Closing TCP first can make OpenSSH return 255 after a valid report.
+			// The original deadline and session revocation still bound this wait.
+			if channel.CloseWrite() != nil || channel.Close() != nil {
+				return
+			}
+			for extra := range channels {
+				extra.Reject(ssh.Prohibited, "one report per connection")
 			}
 			return
 		}
