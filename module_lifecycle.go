@@ -253,6 +253,9 @@ func validateLifecycleExclusion(model Routes, id string, controller adaptiveCont
 }
 
 func setModuleLifecycle(id string, enabled bool) error {
+	if id == "tailscale" {
+		return remMod.setTailscale(enabled)
+	}
 	if id == "strategies" {
 		if m := mod(id); m != nil {
 			return m.Set(strategyModuleKey, strconv.FormatBool(enabled))

@@ -476,7 +476,7 @@ func addPanelDetails(out map[string]any, page string, zones []IngressZone, now t
 				paths = append(paths, path)
 			}
 		}
-		out["externalAPI"] = map[string]any{"enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
+		out["externalAPI"] = map[string]any{"tailscale": tailscaleEnabled(), "enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
 	}
 	if page == "" {
 		out["releases"] = releases

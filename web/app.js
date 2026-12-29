@@ -1274,7 +1274,10 @@ function pExternalAPI() {
   const remote = M('remote'), api = ui.data.externalAPI || {};
   const description = {snapshot:'Обезличенный снимок шлюза',explanation:'Объяснение состояния',events:'Поток событий',telemetry:'Агрегаты телеметрии',
     flows:'Число соединений','flow-lifecycle':'Агрегаты жизненного цикла соединений','link-quality':'Потери и задержка',dpi:'Агрегаты выборок nDPI',egress:'Состояние интернет-выходов',applications:'Сводка проверок приложений'};
-  const content = (remote ? moduleBlock(remote) : '<div class="card">Удалённая диагностика недоступна.</div>') +
+  const content = `<div class="card"><div class="sec">Tailscale · ${api.tailscale ? 'модуль включён' : 'модуль выключен'}</div>
+    <p>Подключите шлюз к Tailscale, подготовьте ключи через <code>prepare_support.py server</code> с флагом <code>--tailscale</code> и задайте <code>VPNGUARD_SUPPORT_DIR</code> для службы. Затем включите модуль в разделе <a href="#modules">Управление модулями</a> и откройте сеанс здесь.</p>
+    <p>Порты по умолчанию — HTTPS 38473/TCP и дополнительный SSH 38474/TCP. Адреса появятся после запуска. Для Tailscale проброс не требуется. Отключение модуля закрывает сеанс и оставляет системный Tailscale работающим.</p></div>` +
+    (remote ? moduleBlock(remote) : '<div class="card">Удалённая диагностика недоступна.</div>') +
     (api.protected ? `<div class="card"><div class="sec">Защищённая диагностика</div>
       <p>${api.running ? 'Сеанс открыт. Отключение закроет все соединения.' : 'Сеанс закрыт.'}</p>
       <p>HTTPS · <code>GET /v1/diagnostics/report</code> с отдельным Bearer-токеном. При настроенном SSH доступна только команда <code>report</code>.</p>

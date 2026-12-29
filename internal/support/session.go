@@ -28,6 +28,7 @@ const Path = "/v1/diagnostics/report"
 var ErrConfig = errors.New("invalid or unavailable support configuration")
 
 type Session struct {
+	link               tailLink
 	ctx                context.Context
 	cancel             context.CancelFunc
 	mu                 sync.Mutex
@@ -76,7 +77,7 @@ func permission(dir string) os.FileInfo {
 	return f
 }
 func (s *Session) allowed() bool {
-	return time.Now().Before(s.until) && os.SameFile(s.permit, permission(s.dir))
+	return time.Now().Before(s.until) && os.SameFile(s.permit, permission(s.dir)) && s.link.valid()
 }
 
 func endpoint(v string, private bool) (string, error) {
@@ -90,6 +91,10 @@ func endpoint(v string, private bool) (string, error) {
 
 // Start opens all requested sockets or none. There is no auto-resume.
 func Start(dir string, ttl time.Duration, report func(context.Context) ([]byte, error), audit func(string)) (*Session, error) {
+	return StartWithTransport(dir, ttl, report, audit, false)
+}
+
+func StartWithTransport(dir string, ttl time.Duration, report func(context.Context) ([]byte, error), audit func(string), tailscale bool) (*Session, error) {
 	if !filepath.IsAbs(dir) || ttl <= 0 || ttl > time.Hour || report == nil || audit == nil {
 		return nil, ErrConfig
 	}
@@ -113,13 +118,28 @@ func Start(dir string, ttl time.Duration, report func(context.Context) ([]byte, 
 		}
 		return b
 	}
-	addr, e := endpoint(string(read("https.addr")), false)
+	httpsValue := string(read("https.addr"))
+	if tailscale {
+		if !strings.HasPrefix(httpsValue, "tailscale:") {
+			return nil, ErrTailConfig
+		}
+		s.link, e = currentLink()
+		if e != nil {
+			return nil, e
+		}
+	}
+	addr, e := s.link.resolve(httpsValue, false)
 	if e != nil {
-		return nil, ErrConfig
+		return nil, e
 	}
 	cert, e := tls.X509KeyPair(read("server.crt"), read("server.key"))
 	if e != nil || cert.Leaf == nil || time.Now().Before(cert.Leaf.NotBefore) || !s.until.Before(cert.Leaf.NotAfter) {
 		return nil, ErrConfig
+	}
+	// A certificate generated for a previous tailnet IP cannot authenticate
+	// this address. An operator-provided DNS certificate uses its own name.
+	if tailscale && len(cert.Leaf.DNSNames) == 0 && cert.Leaf.VerifyHostname(s.link.addr.String()) != nil {
+		return nil, ErrTailCert
 	}
 	s.digest, e = hex.DecodeString(strings.TrimSpace(string(read("token.sha256"))))
 	if e != nil || len(s.digest) != sha256.Size {
@@ -128,7 +148,7 @@ func Start(dir string, ttl time.Duration, report func(context.Context) ([]byte, 
 	var cfg *ssh.ServerConfig
 	var sshAddr string
 	if _, e = root.Lstat("ssh.addr"); !os.IsNotExist(e) {
-		sshAddr, e = endpoint(string(read("ssh.addr")), true)
+		sshAddr, e = s.link.resolve(string(read("ssh.addr")), true)
 		if e != nil {
 			return nil, ErrConfig
 		}
@@ -137,18 +157,24 @@ func Start(dir string, ttl time.Duration, report func(context.Context) ([]byte, 
 			return nil, ErrConfig
 		}
 	}
-	s.https, e = net.Listen("tcp", addr)
+	s.https, e = s.link.listen(addr)
 	if e != nil {
-		return nil, ErrConfig
+		return nil, ErrListen
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if cfg != nil {
-		s.sshListener, e = net.Listen("tcp", sshAddr)
+		s.sshListener, e = s.link.listen(sshAddr)
 		if e != nil {
 			s.cancel()
 			s.https.Close()
-			return nil, ErrConfig
+			return nil, ErrListen
 		}
+	}
+	if !s.link.valid() {
+		s.Close()
+		return nil, ErrTailnet
+	}
+	if cfg != nil {
 		go s.serveSSH(cfg)
 	}
 	server := &http.Server{Handler: http.HandlerFunc(s.serveHTTP), ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0)}
@@ -201,6 +227,10 @@ func (l limited) Accept() (net.Conn, error) {
 			return nil, e
 		}
 		s := l.s
+		if s.Tailscale() && (!tailRange.Contains(conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr()) || !s.link.valid()) {
+			conn.Close()
+			continue
+		}
 		s.mu.Lock()
 		if s.closed || len(s.active) >= 16 {
 			s.mu.Unlock()

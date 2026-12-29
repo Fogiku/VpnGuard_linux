@@ -41,12 +41,15 @@ func (m *remoteMod) protectedAction(id string) (string, error) {
 	if err := setConfigValues(map[string]string{"remote.enabled": "false", "remote.allowActions": "false", "remote.token": "", "remote.until": ""}); err != nil {
 		return "", err
 	}
-	s, err := support.Start(dir, time.Hour, supportReport, func(event string) {
+	s, err := support.StartWithTransport(dir, time.Hour, supportReport, func(event string) {
 		if !strings.HasSuffix(event, "denied") || allow("support.rejections", 6, time.Minute) {
 			Log("INFO", "Диагностика · %s", event)
 		}
-	})
+	}, tailscaleEnabled())
 	if err != nil {
+		if errors.Is(err, support.ErrTailCert) || errors.Is(err, support.ErrTailnet) || errors.Is(err, support.ErrTailConfig) || errors.Is(err, support.ErrListen) {
+			return "", err
+		}
 		return "", errors.New("не удалось открыть диагностику. Проверьте допуск, права каталога, ключи, сертификат и адреса")
 	}
 	activeSupport.Store(s)
@@ -66,11 +69,19 @@ func (m *remoteMod) protectedAction(id string) (string, error) {
 
 func (m *remoteMod) protectedStatus() {
 	if s := activeSupport.Load(); s != nil {
+		https, ssh := s.Endpoints()
+		kv := [][2]string{{"HTTPS", "https://" + https + support.Path}}
 		transport := "HTTPS"
+		if s.Tailscale() {
+			transport = "Tailscale · HTTPS"
+		}
 		if s.SSHEnabled() {
 			transport += " и SSH"
+			kv = append(kv, [2]string{"SSH", ssh})
 		}
-		m.setSt(0, true, transport+" до "+s.End().Format("02.01 15:04 MST"), "Только чтение. Доступ отключится через час или при перезапуске агента.")
+		m.setSt(0, true, transport+" до "+s.End().Format("02.01 15:04 MST"), "Только чтение. Доступ отключится через час или при перезапуске агента.", kv...)
+	} else if filepath.IsAbs(supportMode()) && tailscaleEnabled() {
+		m.setSt(-1, false, "Tailscale · сеанс закрыт", "При открытии сеанса проверяются адрес tailscale0, сертификат, ключи и доступность портов.")
 	} else if filepath.IsAbs(supportMode()) {
 		m.setSt(-1, false, "Выключена", "Защищённый режим. Оба порта закрыты. Обычный доступ по X-Token отключён.")
 	} else {

@@ -3,12 +3,14 @@
 import argparse
 import hashlib
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
 import secrets
 import ssl
 import subprocess
+import tempfile
 
 
 def endpoint(value, private=False):
@@ -23,6 +25,55 @@ def endpoint(value, private=False):
     return f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
 
 
+def addresses(args):
+    if args.https or args.ssh:
+        if args.tailscale or args.bind or args.https_port is not None or args.ssh_port is not None:
+            raise ValueError("Do not mix explicit endpoints with bind or port options")
+        if bool(args.ssh) != bool(args.operator):
+            raise ValueError("Provide both --ssh and --operator or neither")
+        return (endpoint(args.https or "127.0.0.1:38473"),
+                endpoint(args.ssh, private=True) if args.ssh else None)
+    if args.ssh_port is not None and not args.operator:
+        raise ValueError("--ssh-port requires --operator")
+    https = args.https_port if args.https_port is not None else 38473
+    ssh = args.ssh_port if args.ssh_port is not None else 38474
+    if not 1 <= https <= 65535 or not 1 <= ssh <= 65535 or (args.operator and https == ssh):
+        raise ValueError("Use separate TCP ports in 1..65535")
+    if args.tailscale:
+        return f"tailscale:{https}", f"tailscale:{ssh}" if args.operator else None
+    host = args.bind or "127.0.0.1"
+    return endpoint(f"{host}:{https}"), endpoint(f"{host}:{ssh}", private=True) if args.operator else None
+
+
+def tail_ip():
+    result = subprocess.run(["ip", "-j", "-4", "addr", "show", "dev", "tailscale0"],
+                            check=True, stdout=subprocess.PIPE, timeout=5)
+    ips = [ipaddress.ip_address(a["local"]) for dev in json.loads(result.stdout)
+           if "UP" in dev.get("flags", []) for a in dev.get("addr_info", [])
+           if a.get("family") == "inet"]
+    ips = [ip for ip in ips if ip in ipaddress.ip_network("100.64.0.0/10")]
+    if len(ips) != 1:
+        raise ValueError("Connect tailscale0 first")
+    return str(ips[0])
+
+
+def tls_files(args):
+    with tempfile.TemporaryDirectory() as work:
+        cert, key = args.cert, args.key
+        if args.tailscale and not cert and not key:
+            ip = tail_ip()
+            cert, key = Path(work)/"server.crt", Path(work)/"server.key"
+            subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "ec",
+                            "-pkeyopt", "ec_paramgen_curve:prime256v1", "-days", "90",
+                            "-subj", "/CN=VpnGuard", "-addext", "subjectAltName=IP:" + ip,
+                            "-keyout", key, "-out", cert], check=True, timeout=15)
+        if not cert or not key:
+            raise ValueError("Supply both --cert and --key, or use --tailscale")
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key, password=lambda: b"")
+        return {"server.key": key.read_bytes(), "server.crt": cert.read_bytes()}
+
+
 def provision(args):
     files = {}
     if args.role == "client":
@@ -30,18 +81,13 @@ def provision(args):
         files["token"] = token
         files["token.sha256"] = hashlib.sha256(token).hexdigest().encode("ascii")
     else:
-        if bool(args.ssh) != bool(args.operator):
-            raise ValueError("Provide both --ssh and --operator or neither")
-        addr = endpoint(args.https)
+        addr, ssh = addresses(args)
         digest = args.digest.read_bytes().strip()
         if not re.fullmatch(b"[a-f0-9]{64}", digest):
             raise ValueError("Expected SHA-256 digest")
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(args.cert, args.key, password=lambda: b"")
-        files.update({"server.key": args.key.read_bytes(), "server.crt": args.cert.read_bytes(),
-                      "token.sha256": digest, "https.addr": addr.encode()})
-        if args.ssh:
-            ssh = endpoint(args.ssh, private=True)
+        files.update(tls_files(args))
+        files.update({"token.sha256": digest, "https.addr": addr.encode()})
+        if ssh:
             operator = args.operator.read_bytes().strip()
             if ssh == addr or not operator.startswith(b"ssh-ed25519 ") or b"\n" in operator:
                 raise ValueError("Use a separate address and one Ed25519 public key")
@@ -52,9 +98,10 @@ def provision(args):
     root = args.directory.absolute()
     root.mkdir(mode=0o700)
     for name, data in files.items():
+        (root / name).touch(mode=0o600, exist_ok=False)
         (root / name).write_bytes(data)
     if args.role == "server":
-        if args.ssh:
+        if "ssh.addr" in files:
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "vpnguard",
                             "-f", str(root / "ssh_host_key")], check=True)
         # Write the local permit only after all files have been created.
@@ -70,13 +117,18 @@ if __name__ == "__main__":
     client.add_argument("directory", type=Path)
     server = roles.add_parser("server")
     server.add_argument("directory", type=Path)
-    server.add_argument("--cert", required=True, type=Path)
-    server.add_argument("--key", required=True, type=Path)
+    server.add_argument("--cert", type=Path)
+    server.add_argument("--key", type=Path)
     server.add_argument("--digest", required=True, type=Path)
-    server.add_argument("--https", default="127.0.0.1:9443")
+    mode = server.add_mutually_exclusive_group()
+    mode.add_argument("--tailscale", action="store_true", help="Bind only to tailscale0")
+    mode.add_argument("--bind", help="Management IP (default 127.0.0.1)")
+    server.add_argument("--https-port", type=int, help="HTTPS port (default 38473)")
+    server.add_argument("--ssh-port", type=int, help="SSH port with --operator (default 38474)")
+    server.add_argument("--https")
     server.add_argument("--ssh")
     server.add_argument("--operator", type=Path)
     try:
         provision(parser.parse_args())
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         parser.error(str(error))
