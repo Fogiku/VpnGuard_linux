@@ -62,14 +62,14 @@ func private(path string, directory bool) (*os.File, error) {
 	return f, nil
 }
 
-func (i Installer) lock(ctx context.Context) (*os.File, error) {
+func lockDirectory(ctx context.Context, path string) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !filepath.IsAbs(i.Directory) || filepath.Clean(i.Directory) != i.Directory {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, store.ErrIntegrity
 	}
-	d, err := private(i.Directory, true)
+	d, err := private(path, true)
 	if err != nil {
 		return nil, err
 	}
@@ -149,8 +149,8 @@ func (i Installer) load(root *os.File) (record, error) {
 			r.Highest <= r.Active.Manifest.Version || r.Trial.Deadline.IsZero()) {
 		return record{}, store.ErrIntegrity
 	}
-	if r.Highest < i.AttemptFloor {
-		return record{}, store.ErrDiverged
+	if err := i.checkAttempt(r.Highest); err != nil {
+		return record{}, err
 	}
 	return r, root.Sync()
 }

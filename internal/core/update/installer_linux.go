@@ -23,6 +23,8 @@ type Installer struct {
 	// AttemptFloor is the highest attempted version independently recorded
 	// by the host. Unlike Trust.Minimum it must not exclude a valid fallback.
 	AttemptFloor uint64 `json:",omitempty"`
+	// Optional independent, pre-provisioned 0700 host directory per installation.
+	AttemptDirectory string `json:",omitempty"`
 }
 
 // Pin is supplied independently of the restored files, including the highest
@@ -65,11 +67,17 @@ func (i Installer) Restore(ctx context.Context, b Bundle, pin Pin) (Slot, error)
 		pin.ManifestHash != sha256.Sum256(b.Manifest.SigningBytes()) {
 		return Slot{}, store.ErrDiverged
 	}
-	d, err := i.lock(ctx)
+	d, floor, err := i.lock(ctx)
 	if err != nil {
 		return Slot{}, err
 	}
 	defer d.Close()
+	if floor != nil {
+		defer floor.Close()
+	}
+	if err = i.checkAttempt(pin.Highest); err != nil {
+		return Slot{}, err
+	}
 	files, err := d.Readdirnames(1)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return Slot{}, err
@@ -99,11 +107,14 @@ func (i Installer) Apply(ctx context.Context, b Bundle, timeout time.Duration, p
 	if err := i.Trust.Verify(b); err != nil {
 		return Slot{}, err
 	}
-	d, err := i.lock(ctx)
+	d, floor, err := i.lock(ctx)
 	if err != nil {
 		return Slot{}, err
 	}
 	defer d.Close()
+	if floor != nil {
+		defer floor.Close()
+	}
 	r, err := i.load(d)
 	if err != nil {
 		return Slot{}, err
@@ -137,6 +148,9 @@ func (i Installer) Apply(ctx context.Context, b Bundle, timeout time.Duration, p
 	trial, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	r.Trial = &attempt{Candidate: next, Deadline: deadline.UTC()}
+	if err = i.publishAttempt(trial, floor, r.Highest); err != nil {
+		return Slot{}, err
+	}
 	if err := r.save(trial, d); err != nil {
 		return Slot{}, err
 	}
@@ -176,11 +190,14 @@ func (i Installer) RecoverChecked(ctx context.Context, check func(context.Contex
 }
 
 func (i Installer) recover(ctx context.Context, check func(context.Context, Slot, []byte) error) (Slot, error) {
-	d, err := i.lock(ctx)
+	d, floor, err := i.lock(ctx)
 	if err != nil {
 		return Slot{}, err
 	}
 	defer d.Close()
+	if floor != nil {
+		defer floor.Close()
+	}
 	r, err := i.load(d)
 	if err != nil {
 		return Slot{}, err

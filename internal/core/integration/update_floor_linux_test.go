@@ -64,3 +64,107 @@ func TestUpdateAttemptFloor(t *testing.T) {
 		t.Fatal("wrote stale installation", e)
 	}
 }
+
+func TestUpdateIndependentAttempt(t *testing.T) {
+	ctx := t.Context()
+	u := updateFixture(t)
+	u.AttemptDirectory = updateDir(t)
+	u.AttemptFloor = 1
+	if _, err := u.Restore(ctx, u.release(1), u.pin); !errors.Is(err, store.ErrDiverged) {
+		t.Fatal("missing host mark", err)
+	}
+	if err := u.InitializeAttemptFloor(ctx); err != nil {
+		t.Fatal(err)
+	}
+	old := u.install(t)
+	journal := filepath.Join(u.Directory, "update.v1")
+	external := filepath.Join(u.AttemptDirectory, "attempt.v1")
+	read := func(path string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	restore := func(path string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	initial, mark := read(journal), read(external)
+	// A canceled supervisor loses the trial response. Reopen using the
+	// original policy without updating its static floor from stdout.
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	_, err := u.Apply(work, u.release(2), time.Minute, func(c context.Context, slot update.Slot) error {
+		if _, err := u.TrialCore(c, slot); err != nil {
+			t.Fatal(err)
+		}
+		other := u.Installer
+		other.Directory = updateDir(t)
+		if _, err := other.Recover(ctx); !errors.Is(err, store.ErrBusy) {
+			t.Fatal("parallel root", err)
+		}
+		cancel()
+		return c.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	advanced, trial := read(external), read(journal)
+	if string(advanced) == string(mark) {
+		t.Fatal("host floor did not advance")
+	}
+	if err = u.InitializeAttemptFloor(ctx); !errors.Is(err, store.ErrDiverged) {
+		t.Fatal("reinitialized", err)
+	}
+	blocked := func() {
+		t.Helper()
+		if _, err := u.RecoverChecked(ctx, func(context.Context, update.Slot, []byte) error { t.Fatal("started inconsistent slot"); return nil }); !errors.Is(err, store.ErrDiverged) {
+			t.Fatal(err)
+		}
+		if _, err := u.Apply(ctx, u.release(3), time.Minute, func(context.Context, update.Slot) error { t.Fatal("started trial"); return nil }); !errors.Is(err, store.ErrDiverged) {
+			t.Fatal(err)
+		}
+	}
+	restore(journal, initial) // crash after the external rename, before trial publication
+	blocked()
+	restore(journal, trial)
+	restore(external, mark)
+	blocked()
+	restore(external, advanced)
+	slot, err := u.Recover(ctx)
+	if err != nil || slot.Manifest != old.Manifest || slot.Highest != 2 {
+		t.Fatal(slot, err)
+	}
+	if _, err = u.Apply(ctx, u.release(2), time.Minute, func(context.Context, update.Slot) error { t.Fatal("duplicate"); return nil }); !errors.Is(err, update.ErrRelease) {
+		t.Fatal(err)
+	}
+	if _, err = u.Apply(ctx, u.release(3), time.Minute, func(context.Context, update.Slot) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	restore(journal, trial)
+	blocked()
+}
+
+func TestUpdateAttemptDirectory(t *testing.T) {
+	u := updateFixture(t)
+	u.AttemptFloor = 1
+	for _, dir := range []string{u.Directory, u.Backups.Archive, u.Backups.Catalog, u.Backups.Receiver.Directory, filepath.Join(u.Directory, "attempts"), "relative"} {
+		u.AttemptDirectory = dir
+		if err := u.InitializeAttemptFloor(t.Context()); !errors.Is(err, store.ErrIntegrity) {
+			t.Fatal(dir, err)
+		}
+	}
+	u.AttemptDirectory = updateDir(t)
+	if err := u.InitializeAttemptFloor(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	u.Backups.Receiver.Installation = "another"
+	u.pin.Installation = "another"
+	if _, err := u.Restore(t.Context(), u.release(1), u.pin); !errors.Is(err, store.ErrDiverged) {
+		t.Fatal(err)
+	}
+}
