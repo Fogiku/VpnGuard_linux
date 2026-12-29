@@ -103,6 +103,9 @@ func (p *Process) stillIsolated() bool {
 	if i.Cgroup == nil {
 		return true
 	}
+	if p.exclusive {
+		return slotGroup(int(i.Cgroup.Fd()), p.child.cmd.Process.Pid)
+	}
 	want := strconv.Itoa(p.child.cmd.Process.Pid)
 	for member := range strings.Lines(controller(int(i.Cgroup.Fd()), "cgroup.procs")) {
 		if strings.TrimSpace(member) == want {
@@ -113,14 +116,18 @@ func (p *Process) stillIsolated() bool {
 }
 
 func controller(fd int, name string) string {
+	return readControl(fd, name, 128)
+}
+
+func readControl(fd int, name string, limit int) string {
 	n, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return ""
 	}
 	f := os.NewFile(uintptr(n), name)
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 128))
-	if err != nil || len(data) == 128 {
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)))
+	if err != nil || len(data) == limit {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
@@ -157,7 +164,7 @@ const launcher = "vpnguard-private-probe-launcher-v1"
 
 func (p *Process) command() (*exec.Cmd, error) {
 	l := p.installed.Verified().Manifest().Limits
-	if !p.isolation.valid(l) || l.FDs < 4 || l.MemoryMiB > math.MaxInt64>>20 {
+	if !p.isolation.valid(l) || p.exclusive && !slotGroup(int(p.isolation.Cgroup.Fd()), 0) || l.FDs < 4 || l.MemoryMiB > math.MaxInt64>>20 {
 		return nil, rpc.Denied
 	}
 	// Only the installer chooses the executable descriptor. Re-exec the

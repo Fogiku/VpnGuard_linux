@@ -13,26 +13,6 @@ import (
 
 // A failed RPC alone could be a bad executable, an unrelated permission
 // failure or a protocol mismatch. Require unique kernel counter evidence.
-func eventCounter(events, key string) (uint64, bool) {
-	var count uint64
-	found := false
-	for line := range strings.SplitSeq(events, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 || fields[0] != key {
-			continue
-		}
-		if len(fields) != 2 || found {
-			return 0, false
-		}
-		n, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
-			return 0, false
-		}
-		count, found = n, true
-	}
-	return count, found
-}
-
 func TestPidsDenialEvidence(t *testing.T) {
 	if count, ok := eventCounter("other 4\nmax 3\n", "max"); !ok || count != 3 {
 		t.Fatal("missing denial counter")

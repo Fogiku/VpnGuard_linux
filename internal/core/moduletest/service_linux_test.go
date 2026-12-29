@@ -193,6 +193,17 @@ func TestPermanentServiceCombined(t *testing.T) {
 		reject(preflight)
 		must(os.WriteFile(path, []byte(previous), 0600))
 	}
+	// Opening the very same cgroup twice must not let two installations
+	// share the budget, even when both were discovered while it was empty.
+	duplicate, err := os.Open(group)
+	must(err)
+	defer duplicate.Close()
+	other := serviceFixture(t, os.Getenv("VPNGUARD_LANDLOCK_PROBE"), "1.0.9")
+	other.Isolation = iso
+	other.Isolation.Cgroup = duplicate
+	if g, err := modulehost.Discover(ctx, "home", []modulehost.Registration{{ID: "a", Config: preflight}, {ID: "b", Config: other}}); g != nil || !errors.Is(err, rpc.Conflict) {
+		t.Fatal("duplicate cgroup admitted", err)
+	}
 	for _, scenario := range []string{"stop", "credential", "trust", "memory", "cpu", "tasks", "task-increase"} {
 		c := serviceFixture(t, os.Getenv("VPNGUARD_LANDLOCK_PROBE"), "1.0.9")
 		c.Isolation = iso
@@ -220,6 +231,20 @@ func TestPermanentServiceCombined(t *testing.T) {
 		pid := read("cgroup.procs")
 		if n, e := strconv.Atoi(pid); e != nil || n <= 1 {
 			t.Fatal("missing unique service process")
+		}
+		if scenario == "stop" {
+			before, e := modulehost.LoadDesired(other.Directory)
+			must(e)
+			competitor, e := modulehost.NewService(other)
+			must(e)
+			denied := competitor.Start(ctx)
+			must(competitor.Close())
+			after, e := modulehost.LoadDesired(other.Directory)
+			must(e)
+			if !errors.Is(denied, rpc.Denied) || before != after || read("cgroup.procs") != pid {
+				t.Fatal("occupied cgroup changed resident or restart budget", denied)
+			}
+			must(s.Check(ctx))
 		}
 		status, e := os.ReadFile("/proc/" + pid + "/status")
 		must(e)

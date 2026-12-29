@@ -23,9 +23,15 @@ func TestDelegatedProbe(t *testing.T) {
 	f := delegateProbeGroup(t, unit)
 	read := func(name string) string { return readProbeControl(t, f, name) }
 	write := func(name, value string) { must(t, os.WriteFile(filepath.Join(f.Name(), name), []byte(value), 0600)) }
-	p, err := NewWithIsolation(probe(t, manifest.PolicyObserve).installed, 10*time.Second, Isolation{Cgroup: f, RequireCgroup: true, MaxTasks: 32})
+	isolation := Isolation{Cgroup: f, RequireCgroup: true, MaxTasks: 32}
+	fixture := probe(t, manifest.PolicyObserve)
+	p, err := NewForSlot(fixture.installed, 10*time.Second, isolation)
 	must(t, err)
 	t.Cleanup(func() { p.Close() })
+	// Simulate a replacement prepared while the group was still empty.
+	replacement, err := NewForSlot(fixture.installed, 10*time.Second, isolation)
+	must(t, err)
+	t.Cleanup(func() { must(t, replacement.Close()) })
 	ctx, r := t.Context(), request()
 	_, err = p.Start(ctx, r)
 	must(t, err)
@@ -33,12 +39,25 @@ func TestDelegatedProbe(t *testing.T) {
 	if read("cgroup.procs") != pid || read("cpu.max") != "10000 100000" || read("memory.max") != "67108864" || read("pids.max") != "32" {
 		t.Fatal("unexpected placement or ceilings")
 	}
+	if isolation.CheckSlot() != rpc.Denied {
+		t.Fatal("occupied group passed admission")
+	}
+	if other, err := NewForSlot(fixture.installed, 10*time.Second, isolation); err != rpc.Denied || other != nil {
+		t.Fatal("occupied group passed preparation", err)
+	}
+	if _, err := replacement.Start(ctx, r); err != rpc.Unavailable || replacement.child != nil || read("cgroup.procs") != pid {
+		t.Fatal("launched a concurrent replacement or displaced the resident", err)
+	}
 	_, err = p.Health(ctx, r)
 	must(t, err)
 	must(t, p.Stop(ctx, r))
 	if read("cgroup.procs") != "" {
 		t.Fatal("probe still running")
 	}
+	must(t, isolation.CheckSlot())
+	_, err = replacement.Start(ctx, r)
+	must(t, err)
+	must(t, replacement.Stop(ctx, r))
 	// A finite increase also invalidates the process. Do not send an
 	// acknowledgement after losing the task ceiling.
 	r.Generation++

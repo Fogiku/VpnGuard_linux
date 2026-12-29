@@ -99,7 +99,7 @@ func discover(ctx context.Context, profile string, entries []Registration, creat
 		}
 	}
 
-	var seen []os.FileInfo
+	var seen, groups []os.FileInfo
 	for i := range g.slots {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -136,6 +136,18 @@ func discover(ctx context.Context, profile string, entries []Registration, creat
 				if !g.slots[dep].want.Enabled {
 					return nil, fmt.Errorf("%s requires disabled %s: %w", slot.id, g.slots[dep].id, manifest.ErrDependency)
 				}
+			}
+			if fd := c.Isolation.Cgroup; fd != nil {
+				info, err := fd.Stat()
+				if err != nil || !info.IsDir() {
+					return nil, rpc.Denied
+				}
+				for _, other := range groups {
+					if os.SameFile(info, other) {
+						return nil, fmt.Errorf("%s shares a module cgroup: %w", slot.id, rpc.Conflict)
+					}
+				}
+				groups = append(groups, info)
 			}
 			if _, err := create(c); err != nil {
 				return nil, fmt.Errorf("%s isolation: %w", slot.id, err)

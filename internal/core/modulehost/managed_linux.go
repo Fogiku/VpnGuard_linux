@@ -62,7 +62,7 @@ func (s State) checkLaunch(call lifecycle.Call, allow rpc.Authorize, isolation m
 	}
 	if s.RequireCgroup && isolation.Cgroup == nil ||
 		s.MaxTasks != 0 && (isolation.MaxTasks == 0 || isolation.MaxTasks > s.MaxTasks) ||
-		isolation.CheckTasks() != nil {
+		isolation.CheckSlot() != nil {
 		return rpc.Denied
 	}
 	return nil

@@ -97,7 +97,7 @@ func prepare(ctx context.Context, dir string, trust map[string]manifest.Key, wan
 	if err != nil || sha256.Sum256(raw) != want.ManifestSHA256 {
 		return nil, rpc.Conflict
 	}
-	proc, err := moduleipc.NewWithIsolation(unit, policy.CallTimeout, isolation)
+	proc, err := moduleipc.NewForSlot(unit, policy.CallTimeout, isolation)
 	if err != nil {
 		return nil, err
 	}

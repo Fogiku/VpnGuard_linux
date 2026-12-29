@@ -17,6 +17,7 @@ import (
 
 type Process struct {
 	isolation Isolation
+	exclusive bool
 	observe   bool
 	session   rpc.Request
 	mu        sync.Mutex
@@ -135,6 +136,10 @@ func (p *Process) call(parent context.Context, method rpc.Method, r rpc.Request)
 	if err == nil && method != rpc.Stop && !p.stillIsolated() {
 		p.discard()
 		return rpc.Ready{}, rpc.Unavailable
+	}
+	if err == nil && method == rpc.Stop && reply.Error == "" && p.exclusive && !slotGroup(int(p.isolation.Cgroup.Fd()), 0) {
+		// Acknowledging Stop requires a clean exit and an empty slot.
+		err = rpc.Unavailable
 	}
 	if err != nil || (method == rpc.Stop && reply.Error == "") {
 		p.discard()
