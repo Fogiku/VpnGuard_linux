@@ -257,3 +257,22 @@ func TestObservedSelectors(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectMissingIsScoped(t *testing.T) {
+	e, _, q, u := lab(t)
+	if _, err := e.Inspect(t.Context(), q.OperationID, q.Phase); err != netapi.ErrNoAttempt {
+		t.Fatal(err)
+	}
+	if _, err := e.Inspect(t.Context(), "other", q.Phase); err != netapi.ErrConflict {
+		t.Fatal(err)
+	}
+	if _, err := e.Inspect(t.Context(), u.OperationID, "other"); err != netapi.ErrConflict {
+		t.Fatal(err)
+	}
+	if err := e.Revoke(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Inspect(t.Context(), u.OperationID, u.Phase); err != netapi.ErrDenied {
+		t.Fatal(err)
+	}
+}

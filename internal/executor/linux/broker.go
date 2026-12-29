@@ -167,17 +167,55 @@ func refused(q netapi.Command, err error) (netapi.Receipt, error) {
 	return reply(q, "refused", code), err
 }
 
+// InspectBound authenticates the requested observation against the trusted
+// local projection before reporting absence. Expired commands can still be
+// inspected, but never applied or recovered after expiry.
+func (e *Executor) InspectBound(ctx context.Context, q netapi.Command) (netapi.Receipt, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	deadline, err := time.Parse(time.RFC3339, q.Deadline)
+	if err != nil || q.Validate() != nil {
+		return netapi.Receipt{}, netapi.ErrInvalid
+	}
+	a := e.authority
+	expected, err := e.program.Plan(q.Phase).Command(a.OperationID, a.CorrelationID, deadline)
+	if err != nil || expected != q || q.Epoch != a.Epoch || q.Generation != a.Generation {
+		return netapi.Receipt{}, netapi.ErrConflict
+	}
+	attempt := e.apply
+	if q.Phase == netapi.Compensate {
+		attempt = e.undo
+	}
+	if attempt.q.Kind != "" && attempt.q != q {
+		return netapi.Receipt{}, netapi.ErrConflict
+	}
+	return e.lookup(ctx, q.OperationID, q.Phase)
+}
+
 func (e *Executor) Inspect(ctx context.Context, id string, phase netapi.Phase) (netapi.Receipt, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.lookup(ctx, id, phase)
+}
+
+func (e *Executor) lookup(ctx context.Context, id string, phase netapi.Phase) (netapi.Receipt, error) {
 	a := &e.apply
 	if phase == netapi.Compensate {
 		a = &e.undo
 	}
-	if e.closed {
+	if e.closed || !e.authority.Enabled || e.authority.Peer != netapi.Owner {
 		return netapi.Receipt{}, netapi.ErrDenied
 	}
-	if id == "" || a.q.OperationID != id || a.q.Phase != phase {
+	if err := ctx.Err(); err != nil {
+		return netapi.Receipt{}, err
+	}
+	if id == "" || id != e.authority.OperationID || phase != netapi.Apply && phase != netapi.Compensate {
+		return netapi.Receipt{}, netapi.ErrConflict
+	}
+	if a.q.Kind == "" {
+		return netapi.Receipt{}, netapi.ErrNoAttempt
+	}
+	if a.q.OperationID != id || a.q.Phase != phase {
 		return netapi.Receipt{}, netapi.ErrConflict
 	}
 	if phase == netapi.Apply && e.undo.q.Kind != "" {

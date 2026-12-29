@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"regexp"
 	"time"
 )
@@ -22,8 +23,12 @@ const (
 )
 
 var (
-	ErrInvalid      = errors.New("invalid broker contract")
-	ErrConflict     = errors.New("broker reference mismatch")
+	ErrInvalid  = errors.New("invalid broker contract")
+	ErrConflict = errors.New("broker reference mismatch")
+	// ErrNoAttempt is affirmative evidence of absence for the authenticated
+	// operation only. A timeout, mismatch or unreadable journal never implies it.
+	ErrNoAttempt    = fmt.Errorf("%w: no durable attempt", ErrConflict)
+	ErrTransport    = errors.New("broker response unavailable")
 	ErrDenied       = errors.New("broker authority unavailable")
 	ErrExpired      = errors.New("broker deadline expired")
 	ErrIncompatible = errors.New("missing network capability")
