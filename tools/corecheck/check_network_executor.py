@@ -125,6 +125,7 @@ def continuity(binary, lan, wg, a, b):
         run("nsenter", "-t", str(pid), "-n", "nft", "-f", "-", data=("\n".join(rules) + "\n").encode())
     subprocess.run([binary, "-test.run=^TestGuardedContinuity$", "-test.v", "-test.timeout=45s"],
                    check=True, timeout=50, env=dict(os.environ, VG_LAB_CONTINUITY="1",
+                   VG_LAB_EXECUTOR=str(Path(binary).resolve().with_name("vpnguard-net")),
                    VG_LAB_LAN=str(lan), VG_LAB_WG=str(wg), VG_LAB_A=str(a), VG_LAB_B=str(b)))
 
 

@@ -1,17 +1,21 @@
 package integration
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
-	"vpnguard/internal/core/routing"
 	"vpnguard/internal/executor/linux"
 	"vpnguard/internal/netapi"
 )
@@ -108,6 +112,102 @@ func TestContinuityCounters(t *testing.T) {
 	}
 }
 
+// The host supplies the exact staged object over a private pipe. Pin both
+// endpoints on each connection, including after process replacement.
+type launchPolicy struct {
+	Root, Socket string
+	Peer         netapi.Peer
+	Policy       [32]byte
+	Authority    netapi.Authority
+	Window       netapi.Window
+	Entries      []linux.Entry
+}
+
+type labProcess struct {
+	netapi.Client
+	cmd    *exec.Cmd
+	input  io.WriteCloser
+	output *bufio.Reader
+}
+
+func launchLab(t *testing.T, c launchPolicy, refuse bool) *labProcess {
+	t.Helper()
+	bin := os.Getenv("VG_LAB_EXECUTOR")
+	if !filepath.IsAbs(bin) {
+		t.Fatal("missing standalone executor")
+	}
+	c.Socket = filepath.Join(updateDir(t), "n")
+	cmd := exec.CommandContext(t.Context(), bin, "--lab")
+	if refuse {
+		raw, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stdin = bytes.NewReader(append(raw, '\n'))
+		out, err := cmd.Output()
+		var status *exec.ExitError
+		if !errors.As(err, &status) || status.ExitCode() != 1 || len(out) != 0 {
+			t.Fatalf("unexpected grant %s %v", out, err)
+		}
+		return nil
+	}
+	p, err := linux.CompileGuarded(c.Policy, c.Authority.Epoch, c.Authority.Generation, c.Window, c.Entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := func(phase netapi.Phase) netapi.Command {
+		q, err := p.Plan(phase).Command(c.Authority.OperationID, c.Authority.CorrelationID, time.Unix(c.Window.Until, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	client := netapi.Client{Socket: c.Socket, Server: c.Peer, Apply: command(netapi.Apply), Compensate: command(netapi.Compensate)}
+	w, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	})
+	client.Server.PID = int32(cmd.Process.Pid)
+	out := bufio.NewReader(r)
+	if err = json.NewEncoder(w).Encode(c); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := out.ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatal("launch", line, err)
+	}
+	return &labProcess{client, cmd, w, out}
+}
+
+func (e *labProcess) release(t *testing.T) {
+	t.Helper()
+	if r, err := e.Execute(t.Context(), e.Compensate); err != nil || r.Status != "executed" {
+		t.Fatal("compensation", r, err)
+	}
+	if _, err := io.WriteString(e.input, "release\n"); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := e.output.ReadString('\n'); err != nil || line != "released\n" {
+		t.Fatal("release", line, err)
+	}
+	if err := e.cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestGuardedContinuity(t *testing.T) {
 	if os.Getenv("VG_LAB_CONTINUITY") != "1" {
 		t.Skip("requires isolated packet harness")
@@ -120,7 +220,8 @@ func TestGuardedContinuity(t *testing.T) {
 			t.Fatal("missing peer", name)
 		}
 	}
-	var programs [2]linux.Program
+	root := updateDir(t)
+	var programs [2]launchPolicy
 	for i := range programs {
 		var entries []linux.Entry
 		for j, ingress := range []string{"vglan", "vgwg"} {
@@ -131,22 +232,19 @@ func TestGuardedContinuity(t *testing.T) {
 			}
 		}
 		now := time.Now().Unix()
-		var err error
-		programs[i], err = linux.CompileGuarded([32]byte{byte(i + 1)}, 1, uint64(i+1), netapi.Window{From: now, Until: now + 60}, entries)
-		if err != nil {
-			t.Fatal(err)
-		}
+		epoch := uint64(i + 1)
+		programs[i] = launchPolicy{Root: root, Peer: netapi.Peer{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()), PID: int32(os.Getpid())},
+			Policy: [32]byte{byte(epoch)}, Window: netapi.Window{From: now, Until: now + 60}, Entries: entries,
+			Authority: netapi.Authority{Enabled: true, Peer: netapi.Owner, Supported: netapi.Linux | netapi.IPv4 | netapi.IPv6 | netapi.Conntrack | netapi.NAT, OperationID: fmt.Sprintf("handoff-%d", epoch), CorrelationID: "session", Epoch: epoch, Generation: epoch}}
 	}
-	start := func(i int) (*linux.Executor, netapi.Command) {
-		now := time.Now().Unix()
-		open, apply, undo := labCommands(t, programs[i], routing.Fence{Epoch: 1, Generation: uint64(i + 1)}, now+45)
-		e := open()
-		if r, err := e.Execute(ctx, apply); err != nil || r.Status != "executed" {
+	start := func(i int) *labProcess {
+		e := launchLab(t, programs[i], false)
+		if r, err := e.Execute(ctx, e.Apply); err != nil || r.Status != "executed" {
 			t.Fatal("activate", r, err)
 		}
-		return e, undo
+		return e
 	}
-	e, undo := start(0)
+	e := start(0)
 	for _, pid := range nodes[:2] {
 		sender := exec.CommandContext(ctx, "/usr/bin/nsenter", "-t", pid, "-n", "/usr/bin/python3", "-I", "-c", continuitySender)
 		sender.Stderr = os.Stderr
@@ -183,15 +281,30 @@ func TestGuardedContinuity(t *testing.T) {
 		}
 	}
 	measure("before", true)
-	if r, err := e.Execute(ctx, undo); err != nil || r.Status != "executed" {
-		t.Fatal("compensation", r, err)
-	}
-	if err := e.Revoke(); err != nil {
+	launchLab(t, programs[1], true)
+	failure := time.Now()
+	if err := e.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Close(); err != nil {
-		t.Fatal(err)
+	if err := e.cmd.Wait(); err == nil {
+		t.Fatal("executor did not crash")
 	}
+	if _, err := e.Inspect(ctx, e.Apply.OperationID, netapi.Apply); !errors.Is(err, netapi.ErrTransport) {
+		t.Fatal("lost socket", err)
+	}
+	launchLab(t, programs[1], true)
+	measure("without-worker", true)
+	e = launchLab(t, programs[0], false)
+	receipt, err := e.Inspect(ctx, e.Apply.OperationID, netapi.Apply)
+	if err != nil || receipt.Status != "executed" {
+		t.Fatal("restart", receipt, err)
+	}
+	if replay, err := e.Recover(ctx, e.Apply); err != nil || replay != receipt {
+		t.Fatal("replay", replay, err)
+	}
+	t.Logf("crash to confirmed read-back including packet observation: %v", time.Since(failure))
+	e.release(t)
+	launchLab(t, programs[0], true)
 	// Discard only the allowed in-flight probes to B. The denied counters
 	// and exit A must remain unchanged, including throughout compensation.
 	drain, err := countTraffic(ctx, nodes[3])
@@ -200,7 +313,7 @@ func TestGuardedContinuity(t *testing.T) {
 	}
 	copy(prev[3][:4], drain[:4])
 	measure("guarded", false)
-	second, _ := start(1)
-	defer second.Close()
+	second := start(1)
 	measure("after", true)
+	second.release(t)
 }
