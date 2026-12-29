@@ -110,6 +110,24 @@ def server(pid, label):
             proc.kill()
 
 
+def continuity(binary, lan, wg, a, b):
+    # Only the disposable clients and exits get counters. The gateway must
+    # continue to reject unknown nft tables in its own namespace.
+    for pid, hook in ((lan, "output"), (wg, "output"), (a, "input"), (b, "input")):
+        rules = ["add table inet vg_counts",
+                 "add chain inet vg_counts probe { type filter hook " + hook + " priority 0; policy accept; }"]
+        for port in (18080, 18081):
+            for family, addr in (("ip", "198.51.100.10"), ("ip6", "2001:db8:100::10")):
+                for proto in ("tcp", "udp"):
+                    # Count only initial SYNs, excluding old sessions and replies.
+                    flags = "tcp flags & (syn | ack) == syn " if proto == "tcp" else ""
+                    rules.append(f"add rule inet vg_counts probe {family} daddr {addr} {proto} dport {port} {flags}counter")
+        run("nsenter", "-t", str(pid), "-n", "nft", "-f", "-", data=("\n".join(rules) + "\n").encode())
+    subprocess.run([binary, "-test.run=^TestGuardedContinuity$", "-test.v", "-test.timeout=45s"],
+                   check=True, timeout=50, env=dict(os.environ, VG_LAB_CONTINUITY="1",
+                   VG_LAB_LAN=str(lan), VG_LAB_WG=str(wg), VG_LAB_A=str(a), VG_LAB_B=str(b)))
+
+
 def main(binary, recovery, *, veth_only=False):
     if (os.geteuid() != 0 or os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net")
             or run("ip", "-o", "link", "show").count(b"\n") != 1
@@ -140,6 +158,7 @@ def main(binary, recovery, *, veth_only=False):
                 subprocess.run([binary, "-test.run=^TestIsolatedPolicyPackets$", "-test.v",
                                 "-test.timeout=55s"], check=True, timeout=65,
                                env=dict(os.environ, VG_LAB_LAN=str(lan), VG_LAB_WG=str(wg)))
+                continuity(binary, lan, wg, a, b)
             except subprocess.CalledProcessError:
                 for family in ("-4", "-6"):
                     print(run("ip", family, "-o", "rule", "show").decode())
