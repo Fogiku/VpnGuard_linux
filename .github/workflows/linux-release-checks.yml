@@ -33,7 +33,9 @@ jobs:
         env:
           GOWORK: 'off'
         run: |
-          go list -buildvcs=false -mod=readonly -deps -test ./internal/core/store ./internal/core/moduleloader > /dev/null
+          # Include the migration checks (safecopy) and pilot-only dependencies.
+          go mod download
+          GOPROXY=off go list -buildvcs=false -mod=readonly -deps -test ./tools/corecheck ./cmd/vpnguard-core ./internal/core/... ./internal/netapi/... ./internal/executor/... ./contracts/... ./sdk/... > /dev/null
           go mod verify
           git diff --exit-code -- go.mod go.sum
       - name: Check package boundaries and isolated lifecycle
