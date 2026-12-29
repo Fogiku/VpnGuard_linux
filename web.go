@@ -347,7 +347,7 @@ func buildPageState(page string, flowOffset int, flowClient string) map[string]a
 		pres = append(pres, map[string]string{"id": k, "title": presets[k][0], "match": matchText(Rule{Preset: k})})
 	}
 	title := []string{"Всё работает", "Есть предупреждения", "Сбой"}[panel.level]
-	out := map[string]any{"version": Version, "sim": Sim, "routingReady": !routesStarting.Load(), "time": time.Now().Format("15:04:05"), "modules": panel.mods,
+	out := map[string]any{"version": Version, "buildID": BuildID, "sim": Sim, "routingReady": !routesStarting.Load(), "time": time.Now().Format("15:04:05"), "modules": panel.mods,
 		"hero":          map[string]any{"level": panel.level, "title": title, "text": strings.Join(panel.problems, " · ")},
 		"webSSHEnabled": webSSHEnabled(),
 		"routes":        map[string]any{"profiles": profs, "clients": clients, "exits": exits, "egressSchemaVersion": 2, "pinFlows": pinFlows, "presets": pres, "applyInfo": info.Text, "applyStats": routeStatistics(), "flowChanges": info.Flows, "unresolvedDNS": appliedDNS.Load(), "kernelPolicy": observedRules.Load(), "canRollback": info.CanRollback, "undoReason": info.UndoReason, "pending": pendingRouteView(), "events": routeHistory()},
@@ -476,7 +476,7 @@ func addPanelDetails(out map[string]any, page string, zones []IngressZone, now t
 				paths = append(paths, path)
 			}
 		}
-		out["externalAPI"] = map[string]any{"enabled": remoteOn(), "paths": paths}
+		out["externalAPI"] = map[string]any{"enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
 	}
 	if page == "" {
 		out["releases"] = releases
@@ -530,7 +530,7 @@ func sessionCookie(token, expires string) string {
 func (g *authThrottle) panelAccess(r *http.Request) (int, int) {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() && r.TLS == nil &&
-		os.Getenv("VPNGUARD_INSECURE_LOOPBACK_NO_AUTH") == "1" && os.Getenv("VPNGUARD_LOCAL_AUTH") != "required" &&
+		supportMode() == "" && os.Getenv("VPNGUARD_INSECURE_LOOPBACK_NO_AUTH") == "1" && os.Getenv("VPNGUARD_LOCAL_AUTH") != "required" &&
 		r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" {
 		return 0, 0
 	}
@@ -944,7 +944,7 @@ func registerExperimentsAPI(api apiRegistrar, str apiText) {
 
 func registerModuleAPI(api apiRegistrar, str apiText, routeProtocol apiProtocol) {
 	api("do", true, func(b map[string]json.RawMessage) (any, error) {
-		if err := requireNoNetplanChange(); err != nil {
+		if err := requireNoNetplanChange(); err != nil && !(str(b, "module") == "remote" && str(b, "action") == "disable") {
 			return nil, err
 		}
 		if str(b, "module") == "olcrtc-server" {

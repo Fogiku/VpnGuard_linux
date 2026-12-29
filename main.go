@@ -35,6 +35,7 @@ func main() {
 	imp := flag.String("import", "", "перенести WG-Server из Windows-версии и выйти")
 	writeWg := flag.Bool("write-wg-config", false, "вместе с --import записать /etc/wireguard; службы не запускать")
 	version := flag.Bool("version", false, "показать версию и выйти")
+	buildID := flag.Bool("build-id", false, "показать версию с каналом сборки и выйти")
 	panelPassword := flag.Bool("panel-password", false, "показать пароль веб-панели в терминале администратора и выйти")
 	networkCheck := flag.Bool("check-network-settings", false, "проверить сетевые настройки без запуска служб")
 	ingressGuard := flag.Bool("ingress-guard", false, "загрузить ранний сетевой guard для доверенных входов LAN")
@@ -122,6 +123,10 @@ func main() {
 			fmt.Println("FAILED")
 			os.Exit(1)
 		}
+		return
+	}
+	if *buildID {
+		fmt.Println(BuildID)
 		return
 	}
 	if *version {

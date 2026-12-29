@@ -27,7 +27,9 @@ var (
 	webSSHUser     = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]{0,31}$`)
 )
 
-func webSSHEnabled() bool { return !Sim && os.Getenv("VPNGUARD_WEB_SSH") == "1" }
+func webSSHEnabled() bool {
+	return !Sim && supportMode() != "off" && os.Getenv("VPNGUARD_WEB_SSH") == "1"
+}
 
 func webSSHOrigin(r *http.Request) bool {
 	scheme := "https"

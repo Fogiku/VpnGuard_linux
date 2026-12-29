@@ -420,7 +420,7 @@ async function refreshState(force, signal) {
       if (result.ok) ui.data.routes.pending = null;
     } catch (_) { /* Без отдельного ответа таймер восстановит прежние маршруты. */ }
   }
-  $('ver').textContent = 'Linux · ' + ui.data.version; $('simnote').hidden = !ui.data.sim;
+  $('ver').textContent = 'Linux · ' + (ui.data.buildID || ui.data.version); $('simnote').hidden = !ui.data.sim;
   $('adot').className = 'dot l' + ui.data.hero.level; $('agent').textContent = 'агент на связи · ' + ui.data.time;
   notifyChanges(ui.data);
   if (force || !busyUI()) {
@@ -1275,9 +1275,13 @@ function pExternalAPI() {
   const description = {snapshot:'Обезличенный снимок шлюза',explanation:'Объяснение состояния',events:'Поток событий',telemetry:'Агрегаты телеметрии',
     flows:'Число соединений','flow-lifecycle':'Агрегаты жизненного цикла соединений','link-quality':'Потери и задержка',dpi:'Агрегаты выборок nDPI',egress:'Состояние интернет-выходов',applications:'Сводка проверок приложений'};
   const content = (remote ? moduleBlock(remote) : '<div class="card">Удалённая диагностика недоступна.</div>') +
-    `<div class="card"><div class="sec">Диагностический API v1</div><p>Для обращения к маршрутам передайте действующий токен удалённой диагностики в заголовке <code>X-Token</code>.</p>
+    (api.protected ? `<div class="card"><div class="sec">Защищённая диагностика</div>
+      <p>${api.running ? 'Сеанс открыт. Отключение закроет все соединения.' : 'Сеанс закрыт.'}</p>
+      <p>HTTPS · <code>GET /v1/diagnostics/report</code> с отдельным Bearer-токеном. При настроенном SSH доступна только команда <code>report</code>.</p>
+      <p>Отчёт содержит состояние агента, ресурсов, сети и подключённого наблюдателя Core. Если нет свежих данных Core, поле core равно null. Доступ по X-Token отключён.</p></div>` :
+    `<div class="card"><div class="sec">Диагностический API v1</div><p>Отдельные порты HTTPS и SSH выключены. Для защищённого режима администратор должен подготовить ключи и указать VPNGUARD_SUPPORT_DIR в параметрах службы. Не открывайте порт панели в интернет.</p><p>Для обращения к маршрутам передайте действующий токен удалённой диагностики в заголовке <code>X-Token</code>.</p>
     <table><tr><th>Метод и путь</th><th>Данные</th></tr>${(api.paths || []).map(path => `<tr><td><code>GET ${esc(path)}</code></td><td>${esc(description[path.split('/').at(-1)] || 'Диагностика')}</td></tr>`).join('')}</table>
-    <p>Доступ ${api.enabled ? 'включён' : 'выключен'}. Срок действия и разрешённые источники настраиваются выше.</p></div>`;
+    <p>Доступ ${api.enabled ? 'включён' : 'выключен'}. Срок действия и разрешённые источники настраиваются выше.</p></div>`);
   if (setHtml(content) && remote) bindModule(remote, $('page'), 'x' + remote.id);
 }
 function pModuleLifecycle() {

@@ -132,6 +132,7 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/vpnguard-smoke" .
           python3 deploy/replay_gateway_boundary.py "$RUNNER_TEMP/vpnguard-smoke"
+          python3 deploy/replay_support.py "$RUNNER_TEMP/vpnguard-smoke"
       - name: Replay stage 0 regression baseline
         run: python3 deploy/replay_stage0.py > "$RUNNER_TEMP/stage0.json"
       - name: Measure HTTPS over QUIC and UDP application probes
