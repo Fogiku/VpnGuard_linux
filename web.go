@@ -530,7 +530,7 @@ func sessionCookie(token, expires string) string {
 func (g *authThrottle) panelAccess(r *http.Request) (int, int) {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() && r.TLS == nil &&
-		os.Getenv("VPNGUARD_INSECURE_LOOPBACK_NO_AUTH") == "1" && os.Getenv("VPNGUARD_LOCAL_AUTH") != "required" &&
+		supportMode() == "" && os.Getenv("VPNGUARD_INSECURE_LOOPBACK_NO_AUTH") == "1" && os.Getenv("VPNGUARD_LOCAL_AUTH") != "required" &&
 		r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" {
 		return 0, 0
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -236,7 +237,7 @@ func TestSupportFailsClosed(t *testing.T) {
 		}
 	}
 	start := func(ttl time.Duration) (*support.Session, error) {
-		return support.Start(f.dir, ttl, func() ([]byte, error) { return []byte("{}"), nil }, func(string) {})
+		return support.Start(f.dir, ttl, func(context.Context) ([]byte, error) { return []byte("{}"), nil }, func(string) {})
 	}
 	occupied, e := net.Listen("tcp", f.sshAddr)
 	if e != nil {

@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"vpnguard/internal/command"
 	"vpnguard/internal/support"
 )
 
@@ -95,12 +99,28 @@ func observeCore(now time.Time) *coreObservation {
 	if !filepath.IsAbs(dir) {
 		return nil
 	}
-	path := filepath.Join(dir, "latest.json")
-	info, e := os.Lstat(path)
+	root, e := os.OpenRoot(dir)
+	if e != nil {
+		return nil
+	}
+	defer root.Close()
+	info, e := root.Lstat("latest.json")
 	if e != nil || !info.Mode().IsRegular() || info.Size() > 65536 || info.Mode().Perm()&0077 != 0 {
 		return nil
 	}
-	data, e := os.ReadFile(path)
+	f, e := root.Open("latest.json")
+	if e != nil {
+		return nil
+	}
+	defer f.Close()
+	opened, e := f.Stat()
+	if e != nil || !os.SameFile(info, opened) {
+		return nil
+	}
+	data, e := io.ReadAll(io.LimitReader(f, 65537))
+	if len(data) > 65536 {
+		return nil
+	}
 	var r struct {
 		State string
 		Live  *coreObservation
@@ -114,7 +134,7 @@ func observeCore(now time.Time) *coreObservation {
 	}
 	return live
 }
-func supportReport() ([]byte, error) {
+func supportReport(ctx context.Context) ([]byte, error) {
 	now := time.Now()
 	snapshot := readDiagnosticSnapshotV1()
 	storage := map[string]int64{}
@@ -133,9 +153,57 @@ func supportReport() ([]byte, error) {
 	}
 	return json.Marshal(map[string]any{
 		"schemaVersion": 1, "at": now.UTC(), "agent": snapshot, "explanation": explainDiagnosticSnapshot(snapshot),
-		"resources": gatewayResources(), "logLevels": levels, "core": observeCore(now), "storageBytes": storage,
+		"network": supportNetwork(ctx), "resources": gatewayResources(), "logLevels": levels, "core": observeCore(now), "storageBytes": storage,
 		"flows": flowsMod.snapshotCounts(), "dpi": flowsMod.diagnosticDPI(), "linkQuality": diagnosticQualityWindow(),
 		"applications": summarizeApplications(now), "egress": summarizeEgress(now.Unix()),
 		"telemetry": telemetry.diagnosticWindow(now.Unix()),
 	})
+}
+
+// A failed command omits its measurement. Commands, arguments and the output
+// schema are fixed locally. Never include the raw ruleset or peer identifiers.
+func supportNetwork(parent context.Context) map[string]uint64 {
+	out := map[string]uint64{}
+	if wgEnabled() {
+		metrics := wgMod.Metrics()
+		if n, ok := metrics["clients"]; ok && n >= 0 {
+			out["wgClientsOnline"] = uint64(n)
+		}
+	}
+	if !liveKernel() {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	for _, q := range []struct {
+		name, program string
+		args          []string
+	}{
+		{"rulesIPv4", "ip", []string{"-4", "-o", "rule", "show"}},
+		{"rulesIPv6", "ip", []string{"-6", "-o", "rule", "show"}},
+		{"routesIPv4", "ip", []string{"-4", "-o", "route", "show", "table", "all"}},
+		{"routesIPv6", "ip", []string{"-6", "-o", "route", "show", "table", "all"}},
+		{"nftTables", "nft", []string{"list", "tables"}},
+	} {
+		if ctx.Err() != nil {
+			break
+		}
+		var n uint64
+		_, _, code := command.Run(ctx, 500*time.Millisecond, "", q.program, q.args, true, func(s string) {
+			if strings.TrimSpace(s) != "" {
+				n++
+			}
+		})
+		if code == 0 {
+			out[q.name] = n
+		}
+	}
+	for _, suffix := range []string{"count", "max"} {
+		if b, e := os.ReadFile("/proc/sys/net/netfilter/nf_conntrack_" + suffix); e == nil {
+			if n, e := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64); e == nil {
+				out["conntrack_"+suffix] = n
+			}
+		}
+	}
+	return out
 }

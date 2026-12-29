@@ -3,6 +3,7 @@
 package support
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -27,6 +28,8 @@ const Path = "/v1/diagnostics/report"
 var ErrConfig = errors.New("invalid or unavailable support configuration")
 
 type Session struct {
+	ctx                context.Context
+	cancel             context.CancelFunc
 	mu                 sync.Mutex
 	closed             bool
 	active             map[*tracked]bool
@@ -36,7 +39,7 @@ type Session struct {
 	permit             os.FileInfo
 	https, sshListener net.Listener
 	digest             []byte
-	report             func() ([]byte, error)
+	report             func(context.Context) ([]byte, error)
 	audit              func(string)
 	next               time.Time
 }
@@ -50,6 +53,7 @@ func (s *Session) Close() {
 		return
 	}
 	s.closed = true
+	s.cancel()
 	s.https.Close()
 	if s.sshListener != nil {
 		s.sshListener.Close()
@@ -85,7 +89,7 @@ func endpoint(v string, private bool) (string, error) {
 }
 
 // Start opens all requested sockets or none. There is no auto-resume.
-func Start(dir string, ttl time.Duration, report func() ([]byte, error), audit func(string)) (*Session, error) {
+func Start(dir string, ttl time.Duration, report func(context.Context) ([]byte, error), audit func(string)) (*Session, error) {
 	if !filepath.IsAbs(dir) || ttl <= 0 || ttl > time.Hour || report == nil || audit == nil {
 		return nil, ErrConfig
 	}
@@ -103,7 +107,10 @@ func Start(dir string, ttl time.Duration, report func() ([]byte, error), audit f
 		if e != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 65536 {
 			return nil
 		}
-		b, _ := root.ReadFile(name)
+		b, err := root.ReadFile(name)
+		if err != nil {
+			return nil
+		}
 		return b
 	}
 	addr, e := endpoint(string(read("https.addr")), false)
@@ -111,7 +118,7 @@ func Start(dir string, ttl time.Duration, report func() ([]byte, error), audit f
 		return nil, ErrConfig
 	}
 	cert, e := tls.X509KeyPair(read("server.crt"), read("server.key"))
-	if e != nil || time.Now().Before(cert.Leaf.NotBefore) || !s.until.Before(cert.Leaf.NotAfter) {
+	if e != nil || cert.Leaf == nil || time.Now().Before(cert.Leaf.NotBefore) || !s.until.Before(cert.Leaf.NotAfter) {
 		return nil, ErrConfig
 	}
 	s.digest, e = hex.DecodeString(strings.TrimSpace(string(read("token.sha256"))))
@@ -134,9 +141,11 @@ func Start(dir string, ttl time.Duration, report func() ([]byte, error), audit f
 	if e != nil {
 		return nil, ErrConfig
 	}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if cfg != nil {
 		s.sshListener, e = net.Listen("tcp", sshAddr)
 		if e != nil {
+			s.cancel()
 			s.https.Close()
 			return nil, ErrConfig
 		}
@@ -213,7 +222,7 @@ func (s *Session) snapshot() ([]byte, bool) {
 	}
 	s.next = time.Now().Add(time.Second)
 	s.mu.Unlock()
-	b, e := s.report()
+	b, e := s.report(s.ctx)
 	if e != nil || len(b) > 1<<20 || !s.allowed() {
 		return nil, false
 	}
