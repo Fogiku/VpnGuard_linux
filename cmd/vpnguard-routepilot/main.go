@@ -91,6 +91,12 @@ func review(ctx context.Context, meta, csv io.Reader, out io.Writer) error {
 	return json.NewEncoder(out).Encode(result)
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--watch-live" {
+		meta, feed := os.NewFile(3, "snapshot"), os.NewFile(4, "collector")
+		if meta != nil && feed != nil && watchFeed(context.Background(), meta, os.Stdin, feed, os.Stdout) == nil {
+			return
+		}
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "--review" || os.Args[1] == "--watch") {
 		meta := os.NewFile(3, "snapshot")
 		if meta != nil {

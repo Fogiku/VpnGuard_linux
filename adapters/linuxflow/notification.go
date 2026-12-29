@@ -128,3 +128,24 @@ func ParseNotification(raw []byte, zone uint16) (Notification, error) {
 	}
 	return n, nil
 }
+
+// InZone rejects malformed datagrams even when they arrive on a subscribed
+// multicast group. Only the dedicated nonzero zone is part of the stream.
+// The socket sees unrelated traffic as well, including the health probes.
+func InZone(raw []byte, zone uint16) (bool, error) {
+	if zone == 0 || len(raw) < 20 || len(raw) > 8192 || int(binary.NativeEndian.Uint32(raw)) != len(raw) || binary.NativeEndian.Uint64(raw[8:]) != 0 {
+		return false, ErrSnapshot
+	}
+	a, ok := attributes(raw[20:], 26)
+	if !ok {
+		return false, ErrSnapshot
+	}
+	b := a[18]
+	if b == nil {
+		return false, nil
+	}
+	if len(b) != 2 {
+		return false, ErrSnapshot
+	}
+	return binary.BigEndian.Uint16(b) == zone, nil
+}
