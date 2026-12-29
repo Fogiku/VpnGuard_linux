@@ -255,3 +255,28 @@ func (n nft) verifyGuard(ctx context.Context, p Program) error {
 	}
 	return nil
 }
+
+// ObserveGuardedLab reads a complete projection from the disposable namespace
+// independently of the executor, its journal and its IPC response. The lab
+// host must hold the exclusive writer lease during this read. Neither a
+// missing table nor a partially restored route group is a safe baseline.
+func ObserveGuardedLab(ctx context.Context, p Program) (netapi.Phase, error) {
+	if !p.hold || p.script == "" {
+		return "", netapi.ErrInvalid
+	}
+	ns, err := os.Readlink("/proc/thread-self/ns/net")
+	if err != nil {
+		return "", err
+	}
+	s, k, err := (nft{ns}).state(ctx, p, operations(p.features))
+	if err != nil {
+		return "", err
+	}
+	if s == active {
+		return netapi.Apply, nil
+	}
+	if s == guarded && k == 0 {
+		return netapi.Compensate, nil
+	}
+	return "", netapi.ErrConflict
+}

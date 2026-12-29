@@ -16,6 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"vpnguard/internal/core/netrecovery"
+	op "vpnguard/internal/core/operation"
+	"vpnguard/internal/core/recovery"
+	"vpnguard/internal/core/store"
 	"vpnguard/internal/executor/linux"
 	"vpnguard/internal/netapi"
 )
@@ -197,6 +201,10 @@ func (e *labProcess) release(t *testing.T) {
 	if r, err := e.Execute(t.Context(), e.Compensate); err != nil || r.Status != "executed" {
 		t.Fatal("compensation", r, err)
 	}
+	e.finish(t)
+}
+func (e *labProcess) finish(t *testing.T) {
+	t.Helper()
 	if _, err := io.WriteString(e.input, "release\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -283,15 +291,7 @@ func TestGuardedContinuity(t *testing.T) {
 	measure("before", true)
 	launchLab(t, programs[1], true)
 	failure := time.Now()
-	if err := e.cmd.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.cmd.Wait(); err == nil {
-		t.Fatal("executor did not crash")
-	}
-	if _, err := e.Inspect(ctx, e.Apply.OperationID, netapi.Apply); !errors.Is(err, netapi.ErrTransport) {
-		t.Fatal("lost socket", err)
-	}
+	e.crash(t)
 	launchLab(t, programs[1], true)
 	measure("without-worker", true)
 	e = launchLab(t, programs[0], false)
@@ -313,7 +313,111 @@ func TestGuardedContinuity(t *testing.T) {
 	}
 	copy(prev[3][:4], drain[:4])
 	measure("guarded", false)
-	second := start(1)
+	rehearseJournal(t, programs[1], measure)
+	drain, err = countTraffic(ctx, nodes[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(prev[3][:4], drain[:4])
+	measure("released", false)
+}
+
+// Drop the Core-side result only after the actual remote operation. A second
+// process must discover the successful write from both journals and Linux.
+type lostLabReply struct{ netapi.Client }
+
+func (b lostLabReply) Execute(ctx context.Context, q netapi.Command) (netapi.Receipt, error) {
+	if _, err := b.Client.Execute(ctx, q); err != nil {
+		return netapi.Receipt{}, err
+	}
+	return netapi.Receipt{}, netapi.ErrTransport
+}
+
+func (e *labProcess) crash(t *testing.T) {
+	t.Helper()
+	if err := e.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cmd.Wait(); err == nil {
+		t.Fatal("executor did not crash")
+	}
+	if _, err := e.Inspect(t.Context(), e.Apply.OperationID, netapi.Apply); !errors.Is(err, netapi.ErrTransport) {
+		t.Fatal("lost socket", err)
+	}
+}
+
+func rehearseJournal(t *testing.T, c launchPolicy, measure func(string, bool)) {
+	t.Helper()
+	ctx := t.Context()
+	file := filepath.Join(updateDir(t), "core.db")
+	db, err := store.Create(ctx, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if db != nil {
+			db.Close()
+		}
+	}()
+	a := c.Authority
+	p, err := linux.CompileGuarded(c.Policy, a.Epoch, a.Generation, c.Window, c.Entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := time.Unix(c.Window.Until, 0).UTC()
+	q := op.Request{Key: op.Key{Actor: "admin", Scope: "lab", Token: "handoff"}, Deadline: until}
+	target, err := json.Marshal(c.Entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := op.Plan{Epoch: int64(a.Epoch), Generation: int64(a.Generation), Resources: []string{"lab-route", "lab-rule", "lab-nft", "lab-marks"}, Previous: []byte("forward-guard"), Target: target}
+	if err = db.InitScope(ctx, q.Scope, plan.Previous); err != nil {
+		t.Fatal(err)
+	}
+	r, created, err := netrecovery.Admit(ctx, db, q, plan, p.Plan(netapi.Apply), p.Plan(netapi.Compensate), a.CorrelationID, until)
+	if err != nil || !created {
+		t.Fatal("admit", err)
+	}
+	c.Authority.OperationID = r.ID
+	worker := launchLab(t, c, false)
+	verify := func(ctx context.Context, probe recovery.Probe) (op.Evidence, error) {
+		if probe.ID != r.ID || probe.Epoch != plan.Epoch || probe.Generation != plan.Generation || worker.cmd.ProcessState != nil {
+			return op.Evidence{}, op.ErrConflict
+		}
+		phase, err := linux.ObserveGuardedLab(ctx, p)
+		if err != nil {
+			return op.Evidence{}, err
+		}
+		state := plan.Previous
+		if phase == netapi.Apply {
+			state = plan.Target
+		}
+		return op.Evidence{ID: r.ID, Epoch: plan.Epoch, Generation: plan.Generation, Fenced: true, Verified: true, Recorded: time.Now(), Expires: until, Digest: op.Digest(state)}, nil
+	}
+	coordinator := netrecovery.Coordinator{Journal: db, Broker: lostLabReply{worker.Client}, Verify: verify}
+	if got, e := coordinator.Dispatch(ctx, r.ID); !errors.Is(e, netapi.ErrTransport) || got.Terminal() {
+		t.Fatal("lost reply", got.Phase, e)
+	}
 	measure("after", true)
-	second.release(t)
+	worker.crash(t)
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	db, err = store.Open(ctx, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker = launchLab(t, c, false)
+	coordinator.Journal, coordinator.Broker = db, worker.Client
+	got, err := coordinator.Resume(ctx, r.ID, true)
+	if err != nil || got.Phase != op.Compensated {
+		t.Fatal("resume", got.Phase, err)
+	}
+	t.Logf("SQLite reopen, remote inspection and verified undo: %v", time.Since(start))
+	// Crash after compensation but before release. A terminal Core record
+	// cannot substitute for proving the actual guard to the new worker.
+	worker.crash(t)
+	worker = launchLab(t, c, false)
+	worker.finish(t)
 }
