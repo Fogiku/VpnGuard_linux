@@ -16,7 +16,8 @@ type eventJournal = linuxflow.Journal
 
 type trackedFlow struct {
 	lifetime
-	mark uint32
+	mark            uint32
+	observationOnly bool
 }
 
 type journalState struct {
@@ -74,7 +75,7 @@ func (old journalState) advance(l *linuxInput, rows []linuxflow.Entry, owners ma
 			if exists || tuples[n.Tuple] != 0 || len(next.flows) >= 8192 {
 				return invalid, routing.ErrConflict
 			}
-			next.flows[n.ID] = trackedFlow{lifetime: lifetime{Tuple: n.Tuple, StartedMS: ev.AtMS}, mark: n.Mark}
+			next.flows[n.ID] = trackedFlow{lifetime: lifetime{Tuple: n.Tuple, StartedMS: ev.AtMS}, mark: n.Mark, observationOnly: ev.ObservationOnly}
 			tuples[n.Tuple] = n.ID
 		}
 		next.through, last = ev.Number, ev.AtMS

@@ -1,5 +1,9 @@
 """One disposable namespace with real LAN/WireGuard clients and two return paths."""
+import base64
 import contextlib
+import json
+import socket
+import struct
 import os
 from pathlib import Path
 import subprocess
@@ -129,6 +133,121 @@ def continuity(binary, lan, wg, a, b):
                    VG_LAB_LAN=str(lan), VG_LAB_WG=str(wg), VG_LAB_A=str(a), VG_LAB_B=str(b)))
 
 
+FEED_CLIENT = """
+import socket, sys, time
+sockets = []
+for family, addr in ((socket.AF_INET,"10.1.0.1"), (socket.AF_INET6,"fd00:1::1")):
+    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+        s = socket.socket(family,kind)
+        s.settimeout(4)
+        s.connect((addr,18090))
+        s.sendall(b'x')
+        sockets.append(s)
+# The UDP stream must survive the initial kernel window before ASSURED.
+time.sleep(2.2)
+for s in sockets:
+    if s.recv(1) != b'x':
+        raise RuntimeError("echo failed")
+    s.sendall(b'y')
+print('ready',flush=True)
+sys.stdin.readline()
+"""
+
+
+def event_ids(events, kind):
+    ids = set()
+    for event in events:
+        raw = base64.b64decode(event["Message"], validate=True)
+        if struct.unpack_from("=H", raw, 4)[0] != kind:
+            raise RuntimeError("unexpected event type")
+        pos = 20
+        while pos < len(raw):
+            size, key = struct.unpack_from("=HH", raw, pos)
+            if size < 4 or size > len(raw) - pos:
+                raise RuntimeError("bad attribute")
+            if key == 12:
+                ids.add(struct.unpack_from(">I", raw, pos + 4)[0])
+            pos += (size + 3) & ~3
+    return ids
+
+
+def verify_feed(binary, lan):
+    # Fresh nonzero zone for locally terminated echo sessions. The sensor
+    # itself is read-only. Only the disposable lab creates and removes flows.
+    run("nft", "-f", "-", data=b"""
+add table inet vg_feed
+add chain inet vg_feed pre {type filter hook prerouting priority raw; policy accept;}
+add chain inet vg_feed out {type filter hook output priority raw; policy accept;}
+add chain inet vg_feed marks {type filter hook prerouting priority mangle; policy accept;}
+add rule inet vg_feed pre iifname "vglan" th dport 18090 ct zone set 23
+add rule inet vg_feed out oifname "vglan" th sport 18090 ct zone set 23
+add rule inet vg_feed marks iifname "vglan" ct zone 23 ct mark set 101
+""")
+    config = dict(NetNS=os.stat('/proc/self/ns/net').st_ino, Stream=1, Scope="home",
+                  Ingress="lan", Interface="vglan", Zone=23,
+                  Clients=["10.1.0.2", "fd00:1::2"], Tunnels={})
+    with contextlib.ExitStack() as stack:
+        def spawn(*args):
+            p = stack.enter_context(subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+            stack.callback(lambda: p.kill() if p.poll() is None else None)
+            return p
+
+        feed = spawn(str(Path(binary).resolve().with_name("vpnguard-flowfeed")), "--lab")
+        feed.stdin.write(json.dumps(config, separators=(',', ':')).encode() + b'\n')
+
+        def sample(seq, through):
+            feed.stdin.write(b"sample\n")
+            feed.stdin.flush()
+            size = int.from_bytes(feed.stdout.read(4), "big")
+            if not 0 < size <= 4 << 20:
+                raise RuntimeError("missing feed")
+            data = json.loads(feed.stdout.read(size))
+            j = data["Journal"]
+            if (data["Sequence"] != seq or j["Through"] != through or j["Overflow"]
+                    or j["Stream"] != config["Stream"] or data["Config"] != config):
+                raise RuntimeError("inconsistent feed")
+            return data["Conntrack"].splitlines(), j["Events"] or []
+
+        if sample(1, 0) != ([], []):
+            raise RuntimeError("nonempty zone")
+        servers = []
+        for family, addr in ((socket.AF_INET,"10.1.0.1"), (socket.AF_INET6,"fd00:1::1")):
+            for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                s = stack.enter_context(socket.socket(family, kind))
+                s.settimeout(5)
+                s.bind((addr,18090))
+                if kind == socket.SOCK_STREAM:
+                    s.listen()
+                servers.append(s)
+        client = spawn("nsenter", "-t", str(lan), "-n", "/usr/bin/python3", "-I", "-c", FEED_CLIENT)
+        for s in servers:
+            if s.type == socket.SOCK_STREAM:
+                conn = stack.enter_context(s.accept()[0])
+                conn.settimeout(4)
+                conn.sendall(conn.recv(1))
+            else:
+                data, peer_addr = s.recvfrom(1)
+                s.sendto(data, peer_addr)
+        if client.stdout.readline() != b"ready\n":
+            raise RuntimeError("client unavailable")
+        rows, born = sample(2, 4)
+        if (len(rows) != 4 or len(born) != 4 or
+                {(r.split()[0], r.split()[2]) for r in rows} !=
+                {(family, proto) for family in ("ipv4", "ipv6") for proto in ("tcp", "udp")}):
+            raise RuntimeError("incomplete ASSURED snapshot")
+        ids = {int(field[3:]) for row in rows for field in row.split() if field.startswith("id=")}
+        if len(ids) != 4 or ids != event_ids(born, 0x100):
+            raise RuntimeError("NEW and snapshot disagree")
+        run("conntrack", "-D", "--zone", "23")
+        rows, removed = sample(3, 8)
+        if rows or len(removed) != 4 or event_ids(removed, 0x102) != ids:
+            raise RuntimeError("unconfirmed destroy")
+        feed.stdin.close()
+        if feed.wait(timeout=3):
+            raise RuntimeError("feed failed")
+        print("PASS flowfeed NEW=4 ASSURED=4 DESTROY=4", flush=True)
+
+
 def main(binary, recovery, *, veth_only=False):
     if (os.geteuid() != 0 or os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net")
             or run("ip", "-o", "link", "show").count(b"\n") != 1
@@ -160,6 +279,7 @@ def main(binary, recovery, *, veth_only=False):
                                 "-test.timeout=55s"], check=True, timeout=65,
                                env=dict(os.environ, VG_LAB_LAN=str(lan), VG_LAB_WG=str(wg)))
                 continuity(binary, lan, wg, a, b)
+                verify_feed(binary, lan)
             except subprocess.CalledProcessError:
                 for family in ("-4", "-6"):
                     print(run("ip", family, "-o", "rule", "show").decode())

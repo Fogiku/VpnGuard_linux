@@ -309,6 +309,7 @@ jobs:
           go test -buildvcs=false -mod=readonly -c -o "$RUNNER_TEMP/network.test" ./internal/core/integration
           go test -buildvcs=false -mod=readonly -c -o "$RUNNER_TEMP/recovery.test" ./internal/executor/linux
           go build -buildvcs=false -mod=readonly -o "$RUNNER_TEMP/vpnguard-net" ./cmd/vpnguard-net
+          go build -buildvcs=false -mod=readonly -o "$RUNNER_TEMP/vpnguard-flowfeed" ./cmd/vpnguard-flowfeed
           log="$RUNNER_TEMP/network-packets.log"
           sudo -n unshare --net /usr/bin/python3 -I tools/corecheck/check_network_executor.py "$RUNNER_TEMP/network.test" "$RUNNER_TEMP/recovery.test" 2>&1 | tee "$log" || {
             failures=$(tail -c 6800 "$log" | tr '\r\n' '  ')
@@ -318,6 +319,7 @@ jobs:
           grep -q '^--- PASS: TestLabInterrupted ' "$log"
           grep -q '^--- PASS: TestIsolatedPolicyPackets ' "$log"
           grep -q '^--- PASS: TestGuardedContinuity ' "$log"
+          grep -q '^PASS flowfeed NEW=4 ASSURED=4 DESTROY=4' "$log"
       - name: Verify client tuple on an isolated Linux kernel network stack
         shell: bash
         run: |

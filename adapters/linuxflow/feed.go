@@ -24,9 +24,10 @@ type Endpoint struct {
 }
 
 type Event struct {
-	Number  uint64
-	AtMS    int64
-	Message []byte
+	Number          uint64
+	AtMS            int64
+	Message         []byte
+	ObservationOnly bool `json:",omitempty"`
 }
 
 type Journal struct {

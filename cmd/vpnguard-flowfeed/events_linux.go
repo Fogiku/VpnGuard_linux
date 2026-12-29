@@ -69,15 +69,21 @@ func drain(c lf.FeedConfig, recv receive, j *lf.Journal, prev int64) error {
 		if err == syscall.EAGAIN {
 			return nil
 		}
-		// ENOBUFS, missing ancillary data and truncated datagrams invalidate
+		// ENOBUFS, invalid ancillary data and truncated datagrams invalidate
 		// this entire stream. New subscriptions never resume its sequence.
 		sender, ok := from.(*syscall.SockaddrNetlink)
-		if err != nil || !ok || sender.Pid != 0 || sender.Family != syscall.AF_NETLINK || flags != 0 || n < 20 || n > len(raw) || k <= 0 || k > len(control) {
+		if err != nil || !ok || sender.Pid != 0 || sender.Family != syscall.AF_NETLINK || flags != 0 || n < 20 || n > len(raw) || k < 0 || k > len(control) {
 			return lf.ErrSnapshot
 		}
 		kind := binary.NativeEndian.Uint16(raw[4:])
 		if !(kind == 0x100 && sender.Groups == newGroup || kind == 0x102 && sender.Groups == destroyGroup) {
 			return lf.ErrSnapshot
+		}
+		// A kernel multicast triggered by an explicit deletion carries the
+		// requester's port ID in nlmsg_pid. Only normalize that field on
+		// DESTROY after authenticating the actual kernel sender and group.
+		if kind == 0x102 {
+			clear(raw[12:16])
 		}
 		match, e := lf.InZone(raw[:n], c.Zone)
 		if e != nil {
@@ -86,7 +92,13 @@ func drain(c lf.FeedConfig, recv receive, j *lf.Journal, prev int64) error {
 		if !match {
 			continue
 		}
+		// Some Linux netlink paths do not provide SCM_TIMESTAMPNS. In
+		// that case this is only an observation within the current cut.
+		// Never authorize classifier evidence using this time as a birth.
 		at := timestamp(control[:k])
+		if k == 0 {
+			at = j.UntilMS
+		}
 		msg, e := lf.ParseNotification(raw[:n], c.Zone)
 		wire += n
 		if e != nil || !clients[msg.Tuple.Source.Addr()] || at <= prev || at > j.UntilMS || len(j.Events) >= 4096 || wire > 1<<20 || j.Through == ^uint64(0) {
@@ -96,7 +108,7 @@ func drain(c lf.FeedConfig, recv receive, j *lf.Journal, prev int64) error {
 			return lf.ErrSnapshot
 		}
 		j.Through++
-		j.Events = append(j.Events, lf.Event{Number: j.Through, AtMS: at, Message: append([]byte(nil), raw[:n]...)})
+		j.Events = append(j.Events, lf.Event{Number: j.Through, AtMS: at, ObservationOnly: k == 0, Message: append([]byte(nil), raw[:n]...)})
 	}
 	return lf.ErrSnapshot
 }

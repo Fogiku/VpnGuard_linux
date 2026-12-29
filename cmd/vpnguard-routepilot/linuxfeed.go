@@ -148,7 +148,7 @@ func (r *linuxReader) normalize(e *envelope) error {
 	// The classifier independently verifies client, tuple, mapping, serial,
 	// and that the first observed packet belongs to this lifetime.
 	for _, w := range s.Witnesses {
-		if id, ok := live[w.Serial]; !ok || w.StartedMS != l.Generations[id].StartedMS {
+		if id, ok := live[w.Serial]; !ok || journal.flows[id].observationOnly || w.StartedMS != l.Generations[id].StartedMS {
 			return routing.ErrConflict
 		}
 	}
