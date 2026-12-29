@@ -134,6 +134,20 @@ func observeCore(now time.Time) *coreObservation {
 	}
 	return live
 }
+
+// Snapshot the fixed event ring without the cursor or free-form journal text.
+func supportEvents() []diagnosticEvent {
+	l := &controllerEvents
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	count := min(l.last, uint64(len(l.ring)))
+	out := make([]diagnosticEvent, 0, count)
+	for i := l.last - count; i < l.last; i++ {
+		out = append(out, l.ring[i%uint64(len(l.ring))])
+	}
+	return out
+}
+
 func supportReport(ctx context.Context) ([]byte, error) {
 	now := time.Now()
 	snapshot := readDiagnosticSnapshotV1()
@@ -153,7 +167,7 @@ func supportReport(ctx context.Context) ([]byte, error) {
 	}
 	return json.Marshal(map[string]any{
 		"schemaVersion": 1, "at": now.UTC(), "agent": snapshot, "explanation": explainDiagnosticSnapshot(snapshot),
-		"network": supportNetwork(ctx), "resources": gatewayResources(), "logLevels": levels, "core": observeCore(now), "storageBytes": storage,
+		"network": supportNetwork(ctx), "resources": gatewayResources(), "logLevels": levels, "events": supportEvents(), "core": observeCore(now), "storageBytes": storage,
 		"flows": flowsMod.snapshotCounts(), "dpi": flowsMod.diagnosticDPI(), "linkQuality": diagnosticQualityWindow(),
 		"applications": summarizeApplications(now), "egress": summarizeEgress(now.Unix()),
 		"telemetry": telemetry.diagnosticWindow(now.Unix()),

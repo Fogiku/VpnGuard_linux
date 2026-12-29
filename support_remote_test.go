@@ -139,6 +139,7 @@ func TestSupportSession(t *testing.T) {
 		t.Fatal("legacy bypass")
 	}
 	Log("WARN", "hidden-material")
+	controllerEvents.record("routes.changed", "hidden-material")
 	f.request(t, "GET", support.Path, "wrong", 401)
 	for _, p := range []string{"/", "/bundle", "/cmd?c=diagrun", support.Path + "?token=leak"} {
 		f.request(t, "GET", p, f.token, 404)
@@ -150,7 +151,7 @@ func TestSupportSession(t *testing.T) {
 			t.Fatal("unexpected private data")
 		}
 	}
-	for _, x := range []string{`"Revision":42`, `"wal":3`, `"dpi":`, `"linkQuality":`, `"resources":`} {
+	for _, x := range []string{`"Revision":42`, `"wal":3`, `"dpi":`, `"linkQuality":`, `"resources":`, `"type":"routes.changed"`} {
 		if !strings.Contains(b, x) {
 			t.Fatal("missing", x)
 		}
@@ -221,6 +222,16 @@ func TestSupportFailsClosed(t *testing.T) {
 	setup(t)
 	f := newSupportFixture(t)
 	t.Setenv("VPNGUARD_SUPPORT_DIR", "off")
+	t.Setenv("VPNGUARD_WEB_SSH", "1")
+	saved := gatewayConfig.snapshot()
+	t.Cleanup(func() { gatewayConfig.publish(saved) })
+
+	if e := setConfigValues(map[string]string{"remote.enabled": "true", "remote.token": f.token, "remote.until": time.Now().Add(time.Hour).Format(time.RFC3339)}); e != nil {
+		t.Fatal(e)
+	}
+	if code, _ := remoteGet("/bundle", f.token, "127.0.0.1"); code != 403 {
+		t.Fatal("old diagnostic token remained valid")
+	}
 	if _, e := remMod.Do("support", nil); e == nil || len(remMod.Actions()) != 0 || remoteOn() {
 		t.Fatal("operator lock bypassed")
 	}
