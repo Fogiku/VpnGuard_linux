@@ -60,28 +60,26 @@ func RunShadow(ctx context.Context, owner routing.Fence, producer, ingress strin
 	}
 	var current snapshot
 	var compare bool
-	var lastHealth int64
+	var tunnels TunnelMonitor
 	var exits []string
 	var health, changes map[string]string
 	return routing.WatchPrepared(ctx, owner, in, func(raw ShadowFrame, now int64) (routing.Frame, error) {
-		if raw.HealthSeen <= 0 || raw.HealthSeen > now || raw.HealthSeen < lastHealth || now-raw.HealthSeen >= healthTTL {
-			return routing.Frame{}, routing.ErrStale
-		}
 		if len(raw.Frame.Samples) > 4096 || len(raw.TunnelExits) > 1024 {
 			return routing.Frame{}, routing.ErrInvalid
 		}
-		if lastHealth == 0 {
+		if tunnels.sequence == 0 {
 			exits = slices.Clone(raw.TunnelExits)
 		} else if !slices.Equal(raw.TunnelExits, exits) {
 			return routing.Frame{}, routing.ErrScope
 		}
-		states, err := restrictTunnels(exits, raw.Probes, raw.Frame.Active.Up, raw.HealthSeen)
+		previous := tunnels.seen
+		checked, err := tunnels.review(raw.Frame.Sequence, exits, raw.Frame.Active.Up, raw.Probes, raw.HealthSeen, now, false)
 		if err != nil {
 			return routing.Frame{}, err
 		}
 		for i := range raw.Frame.Samples {
 			o := &raw.Frame.Samples[i].Observation
-			o.Until = min(o.Until, raw.HealthSeen+healthTTL)
+			o.Until = min(o.Until, checked.Until)
 			if raw.Observed19 && !(routing.Target{Action: o.Actual, Exit: o.Exit}).ValidObservation() {
 				return routing.Frame{}, routing.ErrInvalid
 			}
@@ -91,8 +89,8 @@ func RunShadow(ctx context.Context, owner routing.Fence, producer, ingress strin
 			return routing.Frame{}, err
 		}
 		changes = make(map[string]string)
-		if now < lastHealth+healthTTL {
-			for exit, nextState := range states {
+		if now < previous+healthTTL {
+			for exit, nextState := range checked.States {
 				if health[exit] == "ready" && nextState != "ready" {
 					changes[exit] = "lost"
 				} else if health[exit] != "ready" && nextState == "ready" {
@@ -100,15 +98,15 @@ func RunShadow(ctx context.Context, owner routing.Fence, producer, ingress strin
 				}
 			}
 		}
-		current, compare, lastHealth, health = next, raw.Observed19, raw.HealthSeen, states
+		current, compare, health = next, raw.Observed19, checked.States
 		return current.frame, nil
 	}, func(ctx context.Context, b routing.ReviewBatch) error {
 		r := ShadowReport{Shadow: true, DenyAll: true, Reset: b.Reset, Sequence: b.Sequence, Next: b.Next}
 		now := time.Now().Unix()
-		if !b.Reset && len(health) > 0 && now < lastHealth+healthTTL {
+		if !b.Reset && len(health) > 0 && now < tunnels.seen+healthTTL {
 			r.Tunnels = health
 			r.TunnelChanges, changes = changes, nil
-			r.HealthUntil = lastHealth + healthTTL
+			r.HealthUntil = tunnels.seen + healthTTL
 		}
 		for _, t := range b.Changes {
 			d := ShadowDecision{ID: t.ID, Classification: current.findings[t.ID], Change: t.Change, Target: t.Target}

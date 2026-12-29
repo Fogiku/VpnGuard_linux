@@ -46,7 +46,7 @@ func TestLinuxExitRecovery(t *testing.T) {
 		serial     uint64
 		mark       int
 		down       bool
-	}{{7, 12, 10, 101, false}, {6, 12, 10, 101, true}, {3, 5, 11, 102, true}, {2, 5, 11, 102, false}, {0, 5, 11, 102, false}} {
+	}{{7, 12, 10, 101, false}, {6, 12, 10, 101, true}, {3, 5, 11, 102, true}, {2, 5, 11, 102, false}, {0, 5, 11, 102, false}, {0, 5, 11, 102, false}} {
 		e, csv := linuxExample(now-tc.ago, uint64(i+1), tc.serial, now-tc.birth, tc.mark)
 		if tc.down {
 			e.Linux.LatestHandshakes = ""
@@ -55,7 +55,7 @@ func TestLinuxExitRecovery(t *testing.T) {
 		input.WriteString(csv)
 	}
 	rows, err := runStream(t, meta.Bytes(), input.String())
-	if err != nil || len(rows) != 5 {
+	if err != nil || len(rows) != 6 {
 		t.Fatal(err, rows)
 	}
 	for i, tc := range []struct {
@@ -65,12 +65,16 @@ func TestLinuxExitRecovery(t *testing.T) {
 		{routing.Keep, "primary", "primary", "", "same"},
 		{routing.Reconnect, "primary", "backup", "lost", "different"},
 		{routing.Keep, "backup", "backup", "", "same"},
+		{routing.Keep, "backup", "backup", "", "same"},
 		{routing.Reconnect, "backup", "primary", "recovered", "different"},
 		{routing.Stop, "backup", "", "", "unavailable"},
 	} {
 		r := rows[i]
 		if len(r.Decisions) != 1 {
 			t.Fatal(i, r)
+		}
+		if i == 3 && r.Tunnels["primary"] != "recovering" {
+			t.Fatal("failed to hold unstable primary", r)
 		}
 		d := r.Decisions[0]
 		if d.Change != tc.change || d.ObservedExit != tc.observed || d.Target.Exit != tc.desired || r.TunnelChanges["primary"] != tc.tunnel || d.Against19 != tc.compare || r.DenyAll != (tc.change != routing.Keep) {

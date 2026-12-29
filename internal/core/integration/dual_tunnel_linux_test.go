@@ -25,9 +25,9 @@ import (
 
 // Freeze the measured inventory into a single bounded dual-stack projection.
 // Never infer that failure of both exits authorizes a direct connection.
-func dualPlan(t *testing.T, root string, c lf.FeedConfig, f lf.Feed) (launchPolicy, routing.Decision) {
+func dualPlan(t *testing.T, root string, monitor *routebridge.TunnelMonitor, f lf.Feed, now int64) (launchPolicy, routing.Decision) {
 	t.Helper()
-	now := time.Now().Unix()
+	c := f.Config
 	seen := f.Journal.UntilMS / 1000
 	stamps, err := lf.Handshakes(f.LatestHandshakes, seen)
 	if err != nil {
@@ -39,7 +39,7 @@ func dualPlan(t *testing.T, root string, c lf.FeedConfig, f lf.Feed) (launchPoli
 		ts := stamps[tunnel.Peer]
 		probes[name] = routebridge.TunnelProbe{LinkUp: p.LinkUp, RouteReady: p.RouteReady, Reachable: p.Reachable, Handshake: &ts}
 	}
-	up, end, err := routebridge.CheckedTunnels(map[string]bool{"a": true, "b": true}, probes, seen, now)
+	health, err := monitor.Observe(f.Sequence, map[string]bool{"a": true, "b": true}, probes, seen, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func dualPlan(t *testing.T, root string, c lf.FeedConfig, f lf.Feed) (launchPoli
 	for i, addr := range []string{"198.51.100.10", "2001:db8:100::10"} {
 		for _, proto := range []string{"tcp", "udp"} {
 			flow := routing.Flow{Member: member, Direction: "out", Protocol: proto, Src: c.Clients[i], Dst: netip.MustParseAddr(addr), DstPort: 18080}
-			decision, e := policy.PreviewAt(fence, flow, up, now)
+			decision, e := policy.PreviewAt(fence, flow, health.Up, now)
 			if e != nil || len(entries) > 0 && decision != chosen {
 				t.Fatal("inconsistent decision", decision, e)
 			}
@@ -72,7 +72,7 @@ func dualPlan(t *testing.T, root string, c lf.FeedConfig, f lf.Feed) (launchPoli
 			entries = append(entries, linux.Entry{Ingress: c.Interface, Protocol: proto, Source: flow.Src, Destination: flow.Dst, Port: flow.DstPort, Path: path})
 		}
 	}
-	return launchPolicy{Root: root, Peer: netapi.Peer{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()), PID: int32(os.Getpid())}, Policy: policy.Digest(), Window: netapi.Window{From: seen, Until: end}, Entries: entries, Authority: netapi.Authority{Enabled: true, Peer: netapi.Owner, Supported: netapi.Linux | netapi.IPv4 | netapi.IPv6 | netapi.Conntrack | netapi.NAT, OperationID: fmt.Sprintf("dual-%d", epoch), CorrelationID: "failover", Epoch: epoch, Generation: epoch}}, chosen
+	return launchPolicy{Root: root, Peer: netapi.Peer{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()), PID: int32(os.Getpid())}, Policy: policy.Digest(), Window: netapi.Window{From: seen, Until: health.Until}, Entries: entries, Authority: netapi.Authority{Enabled: true, Peer: netapi.Owner, Supported: netapi.Linux | netapi.IPv4 | netapi.IPv6 | netapi.Conntrack | netapi.NAT, OperationID: fmt.Sprintf("dual-%d", epoch), CorrelationID: "failover", Epoch: epoch, Generation: epoch}}, chosen
 }
 
 // Probe a 1380-byte IP packet without fragmentation. The far end
@@ -162,7 +162,9 @@ func TestDualTunnelFailover(t *testing.T) {
 		}
 		return strings.TrimSpace(string(res))
 	}
-	for step, want := range []string{"a", "b", "", "a"} {
+	var monitor routebridge.TunnelMonitor
+	var confirmAfter time.Time
+	for step, want := range []string{"a", "b", "", "", "a"} {
 		switch step {
 		case 1, 2:
 			// Leave the tunnel and its fresh handshake intact. Only the peer
@@ -170,6 +172,8 @@ func TestDualTunnelFailover(t *testing.T) {
 			run(nodes[step+1], "/usr/sbin/nft", "add table inet outage; add chain inet outage input {type filter hook input priority 5; policy accept;}; add rule inet outage input tcp dport 19001 drop")
 		case 3:
 			run(nodes[2], "/usr/sbin/nft", "delete table inet outage")
+		case 4:
+			time.Sleep(time.Until(confirmAfter))
 		}
 		if _, err = fmt.Fprintln(w, "sample"); err != nil {
 			t.Fatal(err)
@@ -178,7 +182,13 @@ func TestDualTunnelFailover(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(f.Config, c) || f.Sequence != uint64(step+1) || f.Journal.Stream != c.Stream || f.Journal.Overflow || f.Journal.Through != 0 || f.Conntrack != "" {
 			t.Fatal("sensor", step, err)
 		}
-		cfg, d := dualPlan(t, root, c, f)
+		cfg, d := dualPlan(t, root, &monitor, f, time.Now().Unix())
+		if step == 3 {
+			if !f.Probes["a"].Reachable {
+				t.Fatal("missing initial recovery probe")
+			}
+			confirmAfter = time.Unix(cfg.Window.From+2, 0)
+		}
 		if d.Exit != want || want == "" && d.Action != routing.Block {
 			t.Fatal("selection", step, d, f.Probes)
 		}
@@ -230,5 +240,47 @@ func TestDualTunnelFailover(t *testing.T) {
 	}
 	if err = cmd.Wait(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Drive the same IPv4/IPv6 packet projection without network privileges.
+// A flapping primary must not dislodge B or create a direct route.
+func TestDualTunnelRecovery(t *testing.T) {
+	var monitor routebridge.TunnelMonitor
+	const key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+	c := lf.FeedConfig{Scope: "home", Interface: "vglan", Clients: []netip.Addr{
+		netip.MustParseAddr("10.1.0.2"), netip.MustParseAddr("fd00:1::2"),
+	}, Tunnels: map[string]lf.Endpoint{
+		"a": {Peer: lf.Peer{Device: "wg1", PublicKey: key}},
+		"b": {Peer: lf.Peer{Device: "wg2", PublicKey: key}},
+	}}
+	ok := lf.Probe{LinkUp: true, RouteReady: true, Reachable: true}
+	down := ok
+	down.Reachable = false
+	for i, tc := range []struct {
+		a, b lf.Probe
+		path linux.Path
+	}{
+		{ok, ok, linux.ExitA},
+		{down, ok, linux.ExitB},
+		{ok, ok, linux.ExitB},
+		{down, ok, linux.ExitB},
+		{ok, ok, linux.ExitB},
+		{ok, down, linux.Block},
+		{ok, down, linux.ExitA},
+	} {
+		now := int64(1000 + i)
+		f := lf.Feed{Config: c, Sequence: uint64(i + 1), Journal: lf.Journal{UntilMS: now * 1000},
+			LatestHandshakes: "wg1\t" + key + "\t990\nwg2\t" + key + "\t990\n",
+			Probes:           map[string]lf.Probe{"a": tc.a, "b": tc.b}}
+		plan, _ := dualPlan(t, "", &monitor, f, now)
+		if len(plan.Entries) != 4 || plan.Window.From != now || plan.Window.Until != now+10 {
+			t.Fatal(i, plan)
+		}
+		for _, entry := range plan.Entries {
+			if entry.Path != tc.path {
+				t.Fatal(i, entry)
+			}
+		}
 	}
 }
