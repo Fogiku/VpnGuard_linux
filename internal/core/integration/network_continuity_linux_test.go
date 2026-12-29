@@ -294,6 +294,16 @@ func TestGuardedContinuity(t *testing.T) {
 	e.crash(t)
 	launchLab(t, programs[1], true)
 	measure("without-worker", true)
+	// A launcher may replace the dead Core. The old PID must then be
+	// rejected even with the right UID, GID, operation and socket path.
+	replacement := programs[0]
+	peerPID, _ := strconv.Atoi(nodes[0])
+	replacement.Peer.PID = int32(peerPID)
+	other := launchLab(t, replacement, false)
+	if _, err := other.Inspect(ctx, other.Apply.OperationID, netapi.Apply); !errors.Is(err, netapi.ErrTransport) {
+		t.Fatal("old client accepted", err)
+	}
+	other.crash(t)
 	e = launchLab(t, programs[0], false)
 	receipt, err := e.Inspect(ctx, e.Apply.OperationID, netapi.Apply)
 	if err != nil || receipt.Status != "executed" {

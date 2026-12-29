@@ -90,7 +90,10 @@ func run(in io.ReadCloser, out io.Writer, open opener) error {
 	if err != nil {
 		return err
 	}
-	identity, _ := json.Marshal([]any{"net-v1", a, c.Peer, q, c.Window, boot})
+	// The trusted launcher can replace a crashed Core process. Persist
+	// its account, not the ephemeral PID. Serve still verifies this launch's
+	// exact PID on every socket, and acquire excludes concurrent owners.
+	identity, _ := json.Marshal([]any{"net-v2", a, c.Peer.UID, c.Peer.GID, q, c.Window, boot})
 	grant, err := acquire(c.Root, selection{Namespace: ns, Epoch: a.Epoch, Generation: a.Generation, Binding: sha256.Sum256(identity)})
 	if err != nil {
 		return err
