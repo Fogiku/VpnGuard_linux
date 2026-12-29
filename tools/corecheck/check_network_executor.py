@@ -95,7 +95,9 @@ while True:
             poll.unregister(sock)
             sock.close()
         else:
-            body, peer = sock.recvfrom(32)
+            body, peer = sock.recvfrom(2048)
+            if body.startswith(b"size"):
+                body = str(len(body)).encode()
             sock.sendto(sys.argv[1].encode() + body + b"@" + peer[0].encode(), peer)
 """
 
@@ -114,7 +116,7 @@ def server(pid, label):
             proc.kill()
 
 
-def continuity(binary, lan, wg, a, b):
+def counters(lan, wg, a, b):
     # Only the disposable clients and exits get counters. The gateway must
     # continue to reject unknown nft tables in its own namespace.
     for pid, hook in ((lan, "output"), (wg, "output"), (a, "input"), (b, "input")):
@@ -127,6 +129,10 @@ def continuity(binary, lan, wg, a, b):
                     flags = "tcp flags & (syn | ack) == syn " if proto == "tcp" else ""
                     rules.append(f"add rule inet vg_counts probe {family} daddr {addr} {proto} dport {port} {flags}counter")
         run("nsenter", "-t", str(pid), "-n", "nft", "-f", "-", data=("\n".join(rules) + "\n").encode())
+
+
+def continuity(binary, lan, wg, a, b):
+    counters(lan, wg, a, b)
     subprocess.run([binary, "-test.run=^TestGuardedContinuity$", "-test.v", "-test.timeout=45s"],
                    check=True, timeout=50, env=dict(os.environ, VG_LAB_CONTINUITY="1",
                    VG_LAB_EXECUTOR=str(Path(binary).resolve().with_name("vpnguard-net")),
@@ -255,7 +261,74 @@ insert rule inet vg_feed out oifname "vglan" th sport 18090 drop
         print("PASS flowfeed NEW=4 ASSURED=4 DESTROY=4", flush=True)
 
 
-def main(binary, recovery, *, veth_only=False):
+def wireguard_exit(pid, name, subnet):
+    # The two UDP endpoints share the gateway's private loopback. Only
+    # the peer interface moves. Restrict allowed IPs in both directions.
+    port = 45100 + 2 * subnet
+    for interface, listen in ((name, port), ("guest", port+1)):
+        run("ip", "link", "add", interface, "type", "wireguard")
+        run("wg", "set", interface, "listen-port", str(listen), "private-key", "/dev/stdin",
+            data=run("wg", "genkey"))
+        run("ip", "link", "set", interface, "mtu", "1380")
+    keys = [run("wg", "show", interface, "public-key").decode().strip() for interface in (name, "guest")]
+    run("wg", "set", name, "peer", keys[1], "endpoint", f"127.0.0.1:{port+1}",
+        "allowed-ips", f"10.{subnet}.0.2/32,fd00:{subnet}::2/128,198.51.100.10/32,2001:db8:100::10/128")
+    run("wg", "set", "guest", "peer", keys[0], "endpoint", f"127.0.0.1:{port}",
+        "allowed-ips", f"10.{subnet}.0.1/32,fd00:{subnet}::1/128,10.1.0.2/32,fd00:1::2/128")
+    run("ip", "link", "set", "guest", "netns", str(pid))
+    configure(pid, name, subnet)
+    return keys[1]
+
+
+ECHO = """
+import socket, sys
+with socket.socket() as listener:
+    listener.bind((sys.argv[1],19001))
+    listener.listen()
+    print('ready',flush=True)
+    while True:
+        with listener.accept()[0] as c:
+            c.settimeout(2)
+            try:
+                data = c.makefile('rb').read(24)
+                if len(data) == 24:
+                    c.sendall(data)
+            except OSError:
+                pass
+"""
+
+
+@contextlib.contextmanager
+def echo(address, pid=None):
+    cmd = ["nsenter", "-t", str(pid), "-n"] if pid else []
+    with subprocess.Popen(cmd+["/usr/bin/python3", "-I", "-c", ECHO, address],
+                          stdout=subprocess.PIPE) as proc:
+        try:
+            if proc.stdout.readline() != b"ready\n":
+                raise RuntimeError("echo service unavailable")
+            yield
+        finally:
+            proc.kill()
+
+
+def dual_check(binary, lan, admin, a, b, keys):
+    counters(lan, admin, a, b)
+    base = Path(binary).resolve()
+    env = dict(os.environ, VG_LAB_EXECUTOR=str(base.with_name("vpnguard-net")),
+               VG_LAB_SENSOR=str(base.with_name("vpnguard-flowfeed")),
+               VG_LAB_LAN=str(lan), VG_LAB_ADMIN=str(admin), VG_LAB_A=str(a), VG_LAB_B=str(b),
+               VG_LAB_DUAL="1", VG_LAB_KEY_A=keys[0], VG_LAB_KEY_B=keys[1])
+    with echo("10.3.0.2", a), echo("10.4.0.2", b), echo("10.2.0.1"):
+        run_test = subprocess.run([binary, "-test.run=^TestDualTunnelFailover$", "-test.v",
+                                   "-test.timeout=55s"], check=False, timeout=60, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        sys.stdout.buffer.write(run_test.stdout)
+        run_test.check_returncode()
+        if b"--- PASS: TestDualTunnelFailover " not in run_test.stdout:
+            raise RuntimeError("dual tunnel test was not executed")
+
+
+def main(binary, recovery, *, veth_only=False, dual=False):
     if (os.geteuid() != 0 or os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net")
             or run("ip", "-o", "link", "show").count(b"\n") != 1
             or run("nft", "list", "tables").strip()):
@@ -267,17 +340,23 @@ def main(binary, recovery, *, veth_only=False):
         Path(f"/proc/sys/net/ipv4/conf/{name}/rp_filter").write_text("0")
     with peer() as lan, peer() as wg, peer() as a, peer() as b:
         link(lan, "vglan", 1)
-        if veth_only:
+        if dual:
+            link(wg, "vgwg", 2)
+            keys = [wireguard_exit(a, "vgouta", 3), wireguard_exit(b, "vgoutb", 4)]
+        elif veth_only:
             print("LAB: two veth clients, WireGuard transport NOT tested", flush=True)
             link(wg, "vgwg", 2)
         else:
             wireguard(wg)
-        link(a, "vgouta", 3)
-        link(b, "vgoutb", 4)
+        if not dual:
+            link(a, "vgouta", 3)
+            link(b, "vgoutb", 4)
         # Explicit control path. Removing route 102 would otherwise leak to A.
         run("ip", "route", "add", "198.51.100.10/32", "via", "10.3.0.2")
         run("ip", "-6", "route", "add", "2001:db8:100::10/128", "via", "fd00:3::2")
         with server(a, "A"), server(b, "B"):
+            if dual:
+                return dual_check(binary, lan, wg, a, b, keys)
             try:
                 subprocess.run([recovery, "-test.run=^TestLabInterrupted$", "-test.v",
                                 "-test.timeout=30s"], check=True, timeout=35,
@@ -298,6 +377,7 @@ def main(binary, recovery, *, veth_only=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--veth-only"):
-        raise SystemExit("usage: check_network_executor.py INTEGRATION RECOVERY [--veth-only]")
-    main(sys.argv[1], sys.argv[2], veth_only=len(sys.argv) == 4)
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--veth-only", "--dual-wireguard")):
+        raise SystemExit("usage: check_network_executor.py INTEGRATION RECOVERY [--veth-only|--dual-wireguard]")
+    main(sys.argv[1], sys.argv[2], veth_only=sys.argv[3:] == ["--veth-only"],
+         dual=sys.argv[3:] == ["--dual-wireguard"])

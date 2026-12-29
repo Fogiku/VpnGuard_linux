@@ -320,6 +320,7 @@ jobs:
           grep -q '^--- PASS: TestIsolatedPolicyPackets ' "$log"
           grep -q '^--- PASS: TestGuardedContinuity ' "$log"
           grep -q '^PASS flowfeed NEW=4 ASSURED=4 DESTROY=4' "$log"
+          sudo -n unshare --net /usr/bin/python3 -I tools/corecheck/check_network_executor.py "$RUNNER_TEMP/network.test" "$RUNNER_TEMP/recovery.test" --dual-wireguard
       - name: Verify client tuple on an isolated Linux kernel network stack
         shell: bash
         run: |

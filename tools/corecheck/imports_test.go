@@ -137,6 +137,11 @@ func allowed(dir, target string) bool {
 		pkg, err := build.Default.Import(target, "", build.FindOnly)
 		return err == nil && pkg.Goroot
 	}
+	// The test-only lab consumes the same bounded sensor frames as
+	// routepilot. It cannot import any other adapter.
+	if from == "internal/core/integration" && target == module+"/adapters/linuxflow" {
+		return true
+	}
 	dst := strings.TrimPrefix(target, module+"/")
 	to := role(dst)
 	if from == to {
@@ -246,6 +251,9 @@ func TestBoundaryFixtures(t *testing.T) {
 		{"internal/gateway/spool", "vpnguard/internal/core/store", false},
 		{"internal/core/management", "net", false},
 		{"internal/core/routebridge", "net", false},
+		{"internal/core/integration", "vpnguard/adapters/linuxflow", true},
+		{"internal/core/integration", "vpnguard/adapters/ndpi42", false},
+		{"internal/core/routebridge", "vpnguard/adapters/linuxflow", false},
 		{"cmd/vpnguard-routepilot", "os/exec", false},
 		{"cmd/vpnguard-routepilot", "net", false},
 		{"cmd/vpnguard-routepilot", "net/netip", true},

@@ -52,3 +52,27 @@ func restrictTunnels(exits []string, probes map[string]TunnelProbe, up map[strin
 	}
 	return states, nil
 }
+
+// CheckedTunnels intersects the host's enabled inventory with authenticated
+// measurements. A missing handshake cannot authorize a WireGuard route. Bind
+// the executor's deadline to the returned expiry, including after a restart.
+func CheckedTunnels(enabled map[string]bool, probes map[string]TunnelProbe, seen, now int64) (map[string]bool, int64, error) {
+	if seen <= 0 || seen > now || now-seen >= healthTTL || seen > 1<<40 {
+		return nil, 0, routing.ErrStale
+	}
+	if len(enabled) == 0 || len(enabled) > 1024 {
+		return nil, 0, routing.ErrInvalid
+	}
+	up := make(map[string]bool, len(enabled))
+	names := make([]string, 0, len(enabled))
+	for name, on := range enabled {
+		names = append(names, name)
+		if on && probes[name].Handshake != nil {
+			up[name] = true
+		}
+	}
+	if _, err := restrictTunnels(names, probes, up, seen); err != nil {
+		return nil, 0, err
+	}
+	return up, seen + healthTTL, nil
+}
