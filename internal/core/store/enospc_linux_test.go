@@ -22,6 +22,11 @@ func TestWALTmpfsENOSPC(t *testing.T) {
 		t.Skip("requires tools/corecheck/check_storage_enospc.sh on a disposable CI runner")
 	}
 	requireDisposableTmpfs(t)
+	exerciseTmpfsENOSPC(t)
+}
+
+func exerciseTmpfsENOSPC(t *testing.T) {
+	t.Helper()
 	exerciseFailedWAL(t, scratchMount, func() func() {
 		f, err := os.OpenFile(filepath.Join(scratchMount, "pressure"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
@@ -70,12 +75,20 @@ func requireDisposableTmpfs(t *testing.T) {
 	if ns, err := os.Readlink("/proc/self/ns/mnt"); err != nil || !strings.HasPrefix(parent, "mnt:[") || ns == parent {
 		t.Fatal("expected a private mount namespace", err)
 	}
+	parentDev, err := strconv.ParseUint(os.Getenv("VPNGUARD_STORAGE_PARENT_DEV"), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEmptyVolume(t, parentDev)
+}
+
+func requireEmptyVolume(t *testing.T, parentDev uint64) {
+	t.Helper()
 	info, err := os.Lstat(scratchMount)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
 		t.Fatal("unsafe scratch directory", info, err)
 	}
-	parentDev, err := strconv.ParseUint(os.Getenv("VPNGUARD_STORAGE_PARENT_DEV"), 10, 64)
-	if err != nil || parentDev == uint64(info.Sys().(*syscall.Stat_t).Dev) {
+	if parentDev == uint64(info.Sys().(*syscall.Stat_t).Dev) {
 		t.Fatal("scratch mount must not use the host device", err)
 	}
 	const tmpfsMagic = 0x01021994
