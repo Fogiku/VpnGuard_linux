@@ -34,7 +34,17 @@ func (i Installer) attemptLock(ctx context.Context) (*os.File, error) {
 	if path == "" || i.Backups.Receiver.Installation == "" {
 		return nil, store.ErrIntegrity
 	}
+	// Reject aliases through a parent symlink as well as symlink leaves.
+	// The host is still responsible for excluding bind-mounted aliases.
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || resolved != path {
+		return nil, store.ErrIntegrity
+	}
 	for _, domain := range []string{i.Directory, i.Backups.Archive, i.Backups.Catalog, i.Backups.Receiver.Directory} {
+		real, err := filepath.EvalSymlinks(domain)
+		if err != nil || real != domain {
+			return nil, store.ErrIntegrity
+		}
 		if !filepath.IsAbs(domain) || filepath.Clean(domain) != domain || domain == "/" || path == "/" ||
 			strings.HasPrefix(path+"/", domain+"/") || strings.HasPrefix(domain+"/", path+"/") {
 			return nil, store.ErrIntegrity

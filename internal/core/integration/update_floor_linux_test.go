@@ -152,6 +152,15 @@ func TestUpdateIndependentAttempt(t *testing.T) {
 func TestUpdateAttemptDirectory(t *testing.T) {
 	u := updateFixture(t)
 	u.AttemptFloor = 1
+	parent := updateDir(t)
+	alias := filepath.Join(parent, "alias")
+	if err := os.Symlink(filepath.Dir(u.Directory), alias); err != nil {
+		t.Fatal(err)
+	}
+	u.AttemptDirectory = filepath.Join(alias, filepath.Base(u.Directory))
+	if err := u.InitializeAttemptFloor(t.Context()); !errors.Is(err, store.ErrIntegrity) {
+		t.Fatal("alias", err)
+	}
 	for _, dir := range []string{u.Directory, u.Backups.Archive, u.Backups.Catalog, u.Backups.Receiver.Directory, filepath.Join(u.Directory, "attempts"), "relative"} {
 		u.AttemptDirectory = dir
 		if err := u.InitializeAttemptFloor(t.Context()); !errors.Is(err, store.ErrIntegrity) {
