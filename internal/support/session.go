@@ -291,6 +291,10 @@ func (s *Session) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if s.DirectMode() == "sealed" {
+		s.serveSealed(w, r)
+		return
+	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	digest := sha256.Sum256([]byte(token))
 	if !ok || len(token) != 64 || len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare(digest[:], s.digest) != 1 {

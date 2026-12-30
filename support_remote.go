@@ -83,7 +83,7 @@ func (m *remoteMod) protectedStatus() {
 		transport := ""
 		if https != "" {
 			transport = "HTTPS"
-			if s.DirectMode() == "http" {
+			if s.DirectMode() == "http" || s.DirectMode() == "sealed" {
 				transport = "HTTP"
 			}
 			kv = append(kv, [2]string{transport, strings.ToLower(transport) + "://" + https + support.Path})
@@ -94,6 +94,9 @@ func (m *remoteMod) protectedStatus() {
 			}
 			transport += "SSH"
 			kv = append(kv, [2]string{"SSH", ssh})
+		}
+		if s.DirectMode() == "sealed" {
+			transport = "Внешний HTTP · AES-GCM"
 		}
 		if s.Tailscale() {
 			transport = "Tailscale · " + transport

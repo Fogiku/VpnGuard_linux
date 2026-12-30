@@ -28,6 +28,7 @@ export function connectionFile(info, token) {
     file[scheme]={method:'GET',url:scheme+'://'+info[scheme]+'/v1/diagnostics/report',authorization:'Bearer '+token};
     if (scheme==='https') file.https.certificatePEM=info.certificate;
   }
+  if (info.sealed) file.sealed={protocol:'VG1',url:'http://'+info.sealed+'/v1/diagnostics/report',serverKey:info.serverKey};
   if (info.ssh) file.ssh={endpoint:info.ssh,user:'diagnostics',command:'report',hostKey:info.hostKey};
   return file;
 }
@@ -35,9 +36,10 @@ export function connectionFile(info, token) {
 function directCard(api) {
   if (!api.tailWeb || api.running) return '';
   return `<div class="card"><div class="sec">Прямой доступ без Tailscale</div>
-    <p>Один сеанс для чтения отчёта. Для внешнего подключения выберите HTTPS или SSH. Домен не нужен.</p>
+    <p>Один сеанс для чтения отчёта. Для внешнего подключения выберите HTTPS, SSH или HTTP с зашифрованным отчётом. Домен не нужен.</p>
     ${api.enabled ? '<p>Сначала выключите доступ по X-Token ниже.</p>' : `<div class="row">
       <button class="p" data-tail="https">HTTPS · 38473</button>
+      <button data-tail="sealed">Внешний HTTP · 38473</button>
       <button data-tail="ssh">SSH · 38474</button>
       <button data-tail="http">HTTP · только на шлюзе</button></div>`}
     <p>Панель и системный SSH остаются закрыты для этого сеанса. Правила маршрутизатора и межсетевого экрана не меняются.</p></div>`;
@@ -128,21 +130,24 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
     };
   }
   async function direct(mode) {
-    const id=generation, local=mode==='http', ssh=mode==='ssh', port=ssh?38474:38473;
+    const id=generation, local=mode==='http', ssh=mode==='ssh', sealed=mode==='sealed', port=ssh?38474:38473;
+    const title=sealed?'Внешний HTTP':mode.toUpperCase();
     const ips=local?[]:await post('support/direct',{operation:'addresses'},true);
     if (!ips || !visible() || id!==generation) return;
     if (!local && !ips.length) return toast('На шлюзе нет активного интерфейса с частным IPv4.',true);
-    modal(`<div class="sec">${mode.toUpperCase()} · чтение отчёта</div>
+    modal(`<div class="sec">${title} · чтение отчёта</div>
       ${local?`<p>Без шифрования, только на самом шлюзе по адресу 127.0.0.1:38473. Не перенаправляйте этот порт в интернет.</p>`:`
       <p>Доступ откроется на выбранном интерфейсе. Если TCP ${port} уже проброшен, подключение станет возможным из интернета. Ограничьте источники на маршрутизаторе.</p>
       <label>Адрес шлюза, на который направлен порт <select id="direct-bind">${ips.map(ip=>'<option>'+esc(ip)+'</option>').join('')}</select></label>
       <label>Внешний IPv4 маршрутизатора без порта<input type="text" id="direct-ip" autocomplete="off"></label>
-      ${ssh?`<p>Только команда report. Системный SSH не используется. Закрытый ключ остаётся у оператора.</p>
+      ${sealed?`<p>Без TLS. Запрос заверяется кодом HMAC, отчёт шифруется AES-GCM. Адрес и время запроса видны в сети. Нужен клиент VpnGuard для HTTP, браузер без ключа получит 401.</p>
+        <label>Открытый ключ X25519 оператора<input type="text" id="direct-key" placeholder="Base64, 44 символа" maxlength="44" autocomplete="off"></label>
+        <p>Получите публичный ключ у оператора. Не вводите токен, закрытый ключ или ключ Tailscale.</p>`:ssh?`<p>Только команда report. Системный SSH не используется. Закрытый ключ остаётся у оператора.</p>
         <label>Открытый ключ оператора <input type="text" id="direct-key" placeholder="ssh-ed25519 …" maxlength="1024" autocomplete="off"></label>`:
         '<p>Шлюз создаст временный сертификат на внешний IP. Оператор должен проверить его перед отправкой токена.</p>'}`}
       <label>Срок доступа <select id="direct-ttl"><option value="1">1 час</option><option value="6">6 часов</option><option value="24">24 часа</option></select></label>
       <p>После окончания срока или перезапуска доступ закроется.</p>
-      <div class="row"><button id="direct-start" class="p">Открыть ${mode.toUpperCase()} и скачать данные</button><button id="direct-cancel">Отмена</button></div>`);
+      <div class="row"><button id="direct-start" class="p">Открыть ${title} и скачать данные</button><button id="direct-cancel">Отмена</button></div>`);
     $('direct-cancel').onclick=closeModal;
     $('direct-start').onclick=async ev=>{
       const options={operation:'open',mode,confirm:'read-report',hours:$('direct-ttl').value};
@@ -150,6 +155,10 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
         options.bind=$('direct-bind').value;
         options.external=$('direct-ip').value.trim();
         if (!options.external) return toast('Укажите внешний IPv4',true);
+      }
+      if (sealed){
+        options.operator=$('direct-key').value.trim();
+        if (!/^[A-Za-z0-9+/]{43}=$/.test(options.operator)) return toast('Нужен открытый ключ X25519 в Base64',true);
       }
       if (ssh){
         options.operator=$('direct-key').value.trim();
@@ -165,14 +174,14 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
     creating=true;
     btn.disabled=true;
     try {
-      const {token,digest}=options.mode==='ssh'?{}:await makeToken(globalThis.crypto);
+      const {token,digest}=['ssh','sealed'].includes(options.mode)?{}:await makeToken(globalThis.crypto);
       if(id!==generation || !visible() || !btn.isConnected)return;
       const info=await post(options.mode?'support/direct':'tailscale',{...options,digest},true);
       if(!info)return;
       if(id!==generation || !visible())return toast('Сеанс открыт. Чтобы получить новые реквизиты, завершите его и откройте заново.',true);
       const bundle=connectionFile(info,token);
       const web=bundle.https || bundle.http;
-      const save=()=>download(web?'vpnguard-access-SECRET.json':'vpnguard-ssh.json',JSON.stringify(bundle,null,2));
+      const save=()=>download(web?'vpnguard-access-SECRET.json':info.sealed?'vpnguard-http.json':'vpnguard-ssh.json',JSON.stringify(bundle,null,2));
       modal(`<div class="sec">Доступ до ${esc(new Date(info.expiresAt).toLocaleString('ru-RU'))}</div>
         ${web?`<p>Файл содержит токен. Передайте его оператору по защищённому каналу. Не прикладывайте к чату.</p>
         <p>${esc(web.url)}</p>
@@ -181,6 +190,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
           <button id="tail-reveal">Показать токен</button>
           ${info.certificate?'<button id="tail-cert">Скачать сертификат TLS</button>':''}
         </details>`:''}
+        ${info.sealed?'<p>Внешний HTTP · зашифрованный отчёт</p><p>'+esc(bundle.sealed.url)+'</p><p>Передайте оператору vpnguard-http.json. В файле адрес, срок и открытый ключ шлюза. Закрытых ключей и токенов в нём нет.</p>':''}
         ${info.ssh?'<p>SSH · '+esc(info.ssh)+' · пользователь diagnostics · команда report</p><p>Публичный ключ сервера для сверки</p><pre>'+esc(info.hostKey)+'</pre>':''}
         <button id="tail-access" class="p">Скачать данные подключения</button>
         <p>Закрытие окна не завершает сеанс. Для отзыва нажмите «${options.mode?'Закрыть прямой доступ':'Отключить HTTPS и SSH'}».</p>
@@ -201,7 +211,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
     finally {creating=false;btn.disabled=false;}
   }
   async function act(op,btn) {
-    if(['http','https','ssh'].includes(op))return direct(op);
+    if(['http','https','ssh','sealed'].includes(op))return direct(op);
     if(op==='quick')return startSession(btn,{operation:'quick'});
     if(op==='export'){
       btn.disabled=true;

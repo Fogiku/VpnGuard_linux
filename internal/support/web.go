@@ -1,7 +1,9 @@
 package support
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/hex"
@@ -22,6 +24,8 @@ import (
 // The browser supplies a token digest and optionally a public SSH key.
 // Neither operator secret is accepted or stored on the gateway.
 type PublicInfo struct {
+	Sealed      string    `json:"sealed,omitempty"`
+	ServerKey   string    `json:"serverKey,omitempty"`
 	ExpiresAt   time.Time `json:"expiresAt"`
 	Certificate string    `json:"certificate,omitempty"`
 	HostKey     string    `json:"hostKey,omitempty"`
@@ -104,13 +108,14 @@ func operatorKeys(operator string) (ssh.PublicKey, *hostKey, error) {
 }
 
 func webCertificate(addr netip.Addr, ttl time.Duration) ([]byte, []byte, error) {
-	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	// Keep Ed25519 for SSH. Chromium TLS clients advertise ECDSA P-256.
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, err
 	}
 	now := time.Now()
 	cert := &x509.Certificate{SerialNumber: big.NewInt(now.UnixNano()), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(ttl + 5*time.Minute), IPAddresses: []net.IP{addr.AsSlice()}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, private)
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &private.PublicKey, private)
 	if err != nil {
 		return nil, nil, err
 	}

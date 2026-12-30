@@ -49,7 +49,7 @@ test('connection file contains a single HTTPS permission and only public server 
 
 test('direct access is independent of the tailnet, respects admin lock and other sessions',()=>{
   const card=api=>tailCard({tailWeb:true,...api},{state:'missing'},String);
-  for(const mode of ['http','https','ssh']){
+  for(const mode of ['http','https','ssh','sealed']){
     const action='data-tail="'+mode+'"';
     assert.ok(card({}).includes(action));
     for (const api of [{tailWeb:false},{tailBlocked:true},{running:true},{enabled:true}]) {
@@ -69,4 +69,11 @@ test('direct SSH exports no bearer and loopback HTTP exports no certificate',asy
   assert.equal(local.http.url,'http://127.0.0.1:38473/v1/diagnostics/report');
   assert.equal(local.http.authorization,'Bearer local');
   assert.equal(local.http.certificatePEM,undefined);
+});
+
+test('external HTTP connection contains a gateway public key without authorization data',async()=>{
+  const {connectionFile}=await import('../web/tailscale.js');
+  const file=connectionFile({sealed:'203.0.113.8:38473',serverKey:'public',network:'direct',privateKey:'secret'},'token');
+  assert.deepEqual(file.sealed,{protocol:'VG1',serverKey:'public',url:'http://203.0.113.8:38473/v1/diagnostics/report'});
+  assert.doesNotMatch(JSON.stringify(file),/Bearer|token|secret|privateKey|authorization/i);
 });

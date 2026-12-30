@@ -20,6 +20,7 @@ type DirectOptions struct {
 }
 
 type directAccess struct {
+	sealed     *sealedHTTP
 	mode       string
 	bind       netip.Addr
 	device     int
@@ -115,7 +116,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		d.bind = netip.MustParseAddr("127.0.0.1")
 		info.Network = "loopback"
 		info.HTTP = net.JoinHostPort(d.bind.String(), port)
-	case "https", "ssh":
+	case "https", "ssh", "sealed":
 		d.bind, _ = netip.ParseAddr(o.Bind)
 		d.device = d.interfaces()[d.bind]
 		if d.device == 0 {
@@ -132,7 +133,16 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	var cert *tls.Certificate
 	var config *ssh.ServerConfig
 	var e error
-	if o.Mode == "ssh" {
+	if o.Mode == "sealed" {
+		if o.Digest != "" {
+			return nil, info, ErrConfig
+		}
+		d.sealed, info.ServerKey, e = newSealedHTTP(o.Operator)
+		if e != nil {
+			return nil, info, e
+		}
+		info.Sealed = net.JoinHostPort(external.String(), port)
+	} else if o.Mode == "ssh" {
 		if o.Digest != "" {
 			return nil, info, ErrConfig
 		}
