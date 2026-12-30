@@ -335,6 +335,30 @@ jobs:
           assert not state['panelFeatures']['wg']['enabled']
           assert not {'wg', 'meduza', 'awg', 'whitelist-bypass'} & {m['id'] for m in state['modules']}
           assert config['web.token'] not in json.dumps(state)
+          # Exercise the authenticated panel on this disposable Ubuntu host.
+          # Stop before enrollment. No tailnet credentials are supplied.
+          import time, subprocess
+          def tail(operation):
+              request = urllib.request.Request('http://127.0.0.1:8765/api/tailscale',
+                  data=json.dumps(dict(operation=operation)).encode(),
+                  headers={'X-VG':'1', 'Content-Type':'application/json', 'X-VG-Token':config['web.token']})
+              with urllib.request.urlopen(request, timeout=12) as result:
+                  obj = json.load(result)
+                  assert obj.get('ok'), obj.get('error')
+                  return obj['result']
+          assert tail('install')
+          for _ in range(240):
+              status = tail('status')
+              assert not status.get('problem'), status.get('problem')
+              if not status['busy'] and status['state'] in ('NeedsLogin','Stopped'):
+                  break
+              time.sleep(2)
+          else:
+              raise RuntimeError('Tailscale did not reach sign-in')
+          subprocess.run(['systemctl','is-active','--quiet','tailscaled.service'], check=True)
+          subprocess.run(['/usr/bin/tailscale','version'], check=True)
+          assert not json.loads(Path('/var/lib/vpnguard/config.json').read_text()).get('remote.enabled') == 'true'
+          print('PASS authenticated Tailscale install, waiting for user enrollment')
           PY
       - name: Report gateway startup failures
         if: failure()

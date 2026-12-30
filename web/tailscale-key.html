@@ -1,0 +1,21 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>VpnGuard · Одноразовый токен</title>
+<style>body{font:18px system-ui;max-width:48rem;margin:10vh auto;padding:1rem;background:#11202a;color:#e0f3f5}input{width:100%;font:16px monospace;padding:.6rem;box-sizing:border-box}h1{color:#55ddd3}</style>
+<h1>VpnGuard · Токен сеанса</h1>
+<p id="status">Сохраните файл и откройте его с диска в современном браузере.</p>
+<div hidden id="values"><label>Токен для оператора. Сохраните его отдельно, он понадобится для HTTPS.<input readonly id="token"></label>
+<p><label>Вставьте в панель только эту строку SHA-256<input readonly id="digest"></label></p>
+<p>Повторное открытие файла создаст другую пару.</p></div>
+<script>
+if(location.protocol==='file:' && crypto.subtle){
+ const hex=b=>Array.from(b,v=>v.toString(16).padStart(2,'0')).join('');
+ const t=hex(crypto.getRandomValues(new Uint8Array(32)));
+ crypto.subtle.digest('SHA-256',new TextEncoder().encode(t)).then(hash=>{
+ document.getElementById('token').value=t;
+ document.getElementById('digest').value=hex(new Uint8Array(hash));
+ document.getElementById('values').hidden=false;
+ document.getElementById('status').textContent='Токен создан локально. Файл не отправляет данные в сеть.';
+ });
+}
+</script></html>

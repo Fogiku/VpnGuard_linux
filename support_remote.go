@@ -16,9 +16,14 @@ import (
 	"vpnguard/internal/support"
 )
 
-// The operator sets this outside the configuration store. Selecting the
-// protected listener also disables every legacy X-Token route.
-func supportMode() string { return os.Getenv("VPNGUARD_SUPPORT_DIR") }
+// An explicit service override (including off) always wins over panel setup.
+func supportMode() string {
+	dir := os.Getenv("VPNGUARD_SUPPORT_DIR")
+	if dir == "" && tailscaleEnabled() {
+		return "web-tailnet"
+	}
+	return dir
+}
 
 var activeSupport atomic.Pointer[support.Session]
 
@@ -37,6 +42,10 @@ func (m *remoteMod) protectedAction(id string) (string, error) {
 	if id != "support" || supportRunning() || !filepath.IsAbs(dir) {
 		return "", errors.New("защищённая диагностика недоступна")
 	}
+	return m.startProtectedLocked(dir)
+}
+
+func (m *remoteMod) startProtectedLocked(dir string) (string, error) {
 	// Do not let old credentials return after removing the service override.
 	if err := setConfigValues(map[string]string{"remote.enabled": "false", "remote.allowActions": "false", "remote.token": "", "remote.until": ""}); err != nil {
 		return "", err
@@ -80,7 +89,7 @@ func (m *remoteMod) protectedStatus() {
 			kv = append(kv, [2]string{"SSH", ssh})
 		}
 		m.setSt(0, true, transport+" до "+s.End().Format("02.01 15:04 MST"), "Только чтение. Доступ отключится через час или при перезапуске агента.", kv...)
-	} else if filepath.IsAbs(supportMode()) && tailscaleEnabled() {
+	} else if (filepath.IsAbs(supportMode()) || webTailMode()) && tailscaleEnabled() {
 		m.setSt(-1, false, "Tailscale · сеанс закрыт", "При открытии сеанса проверяются адрес tailscale0, сертификат, ключи и доступность портов.")
 	} else if filepath.IsAbs(supportMode()) {
 		m.setSt(-1, false, "Выключена", "Защищённый режим. Оба порта закрыты. Обычный доступ по X-Token отключён.")

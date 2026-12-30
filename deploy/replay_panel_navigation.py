@@ -1,6 +1,7 @@
 """Exercise the administrator's navigation against the real loopback simulator."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ GROUPS = {
     ],
     "СИСТЕМА": [
         "Управление модулями", "Мониторинг", "Диагностика", "Журнал событий",
-        "Зависимости и обновления", "Настройки",
+        "Зависимости и обновления", "Настройки", "Внешний API",
     ],
 }
 
@@ -65,6 +66,11 @@ def replay(binary, executable):
                     assert authenticated.json()["ok"], "simulator login failed"
                     rejected = context.request.post(preview, data={"zone": {**zone, "interface": "eth0"}}, headers={"X-VG": "1"})
                     assert rejected.json()["error"], "WAN must not be assigned as a trusted input"
+                    keys = context.new_page()
+                    keys.goto((Path(__file__).resolve().parents[1]/"web/tailscale-key.html").as_uri())
+                    expect(keys.locator("#values")).to_be_visible()
+                    assert hashlib.sha256(keys.locator("#token").input_value().encode()).hexdigest() == keys.locator("#digest").input_value()
+                    keys.close()
                     page = context.new_page()
                     page.set_default_timeout(12000)
                     errors = []
@@ -640,7 +646,7 @@ def replay(binary, executable):
                     assert change.value.json()["ok"]
                     assert json.loads((root / "config.json").read_text())["vpn.probeUrl"] == expected
 
-                    expect(nav.get_by_role("link", name="Внешний API", exact=True)).to_have_count(0)
+                    expect(nav.get_by_role("link", name="Внешний API", exact=True)).to_be_visible()
                     content.get_by_role("link", name="Доступ к внешнему API · выключен", exact=True).click()
                     expect(page.locator("#title")).to_have_text("Внешний API")
                     expect(content.get_by_text("GET /v1/diagnostics/egress", exact=True)).to_be_visible()

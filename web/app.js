@@ -1,5 +1,6 @@
 import { $, esc, rate, displayDate, stateLabel } from './common.js';
 import { routeGroups } from './routing-model.js';
+import { tailPanel } from './tailscale.js';
 import { createRequests } from './requests.js';
 import { createTerminalPage } from './terminal.js';
 import { createClientsPage } from './clients.js';
@@ -435,7 +436,7 @@ function renderNavigation() {
   const sections = basicInterface() ? NAVIGATION.slice(0, 1) : NAVIGATION;
   const navHtml = sections.map(([title, configured]) => {
     const items = configured.some(([id]) => id === 'add-egress') ? [...configured.slice(0,-1),...adapters,configured.at(-1)] : configured;
-    const visible = items.filter(([id]) => featureVisible(id));
+    const visible = items.filter(([id]) => id === 'remote-api' || featureVisible(id));
     return (title && visible.length ? `<hr><div class="n3 nav-heading">${title}</div>` : '') +
     visible.map(([id, name]) => {
       const level = M(id)?.status.level ?? ui.data.routes.exits.find(e => e.id === id)?.level;
@@ -448,11 +449,13 @@ function renderNavigation() {
   }
 }
 window.addEventListener('hashchange', () => {
+  tails.reset();
   ui.page = effectivePage(); ui.lastKey = ''; ui.lastPage = ''; DIAGNEW = true;
   $('nav').classList.remove('open');
   if (ui.data) refresh(true);
 });
 function render() {
+  if (ui.page !== 'remote-api' && ui.lastPage === 'remote-api') tails.reset();
   if (!ui.data) return;
   const provider = ui.data.routes.exits.find(e => e.id === ui.page);
   $('title').textContent = (ui.page === 'setup' ? 'Первичная настройка' : ui.page === 'ssh-console' ? 'SSH-консоль' : NAV_NAMES.get(ui.page)) || M(ui.page)?.name || provider?.name || 'Главная';
@@ -1274,23 +1277,24 @@ function pExternalAPI() {
   const remote = M('remote'), api = ui.data.externalAPI || {};
   const description = {snapshot:'Обезличенный снимок шлюза',explanation:'Объяснение состояния',events:'Поток событий',telemetry:'Агрегаты телеметрии',
     flows:'Число соединений','flow-lifecycle':'Агрегаты жизненного цикла соединений','link-quality':'Потери и задержка',dpi:'Агрегаты выборок nDPI',egress:'Состояние интернет-выходов',applications:'Сводка проверок приложений'};
-  const content = `<div class="card"><div class="sec">Tailscale · ${api.tailscale ? 'модуль включён' : 'модуль выключен'}</div>
-    <p>Подключите шлюз к Tailscale, подготовьте ключи через <code>prepare_support.py server</code> с флагом <code>--tailscale</code> и задайте <code>VPNGUARD_SUPPORT_DIR</code> для службы. Затем включите модуль в разделе <a href="#modules">Управление модулями</a> и откройте сеанс здесь.</p>
-    <p>Порты по умолчанию — HTTPS 38473/TCP и дополнительный SSH 38474/TCP. Адреса появятся после запуска. Для Tailscale проброс не требуется. Отключение модуля закрывает сеанс и оставляет системный Tailscale работающим.</p></div>` +
+  const content = tails.card(api) +
     (remote ? moduleBlock(remote) : '<div class="card">Удалённая диагностика недоступна.</div>') +
     (api.protected ? `<div class="card"><div class="sec">Защищённая диагностика</div>
       <p>${api.running ? 'Сеанс открыт. Отключение закроет все соединения.' : 'Сеанс закрыт.'}</p>
       <p>HTTPS · <code>GET /v1/diagnostics/report</code> с отдельным Bearer-токеном. При настроенном SSH доступна только команда <code>report</code>.</p>
       <p>Отчёт содержит состояние агента, ресурсов, сети и подключённого наблюдателя Core. Если нет свежих данных Core, поле core равно null. Доступ по X-Token отключён.</p></div>` :
-    `<div class="card"><div class="sec">Диагностический API v1</div><p>Отдельные порты HTTPS и SSH выключены. Для защищённого режима администратор должен подготовить ключи и указать VPNGUARD_SUPPORT_DIR в параметрах службы. Не открывайте порт панели в интернет.</p><p>Для обращения к маршрутам передайте действующий токен удалённой диагностики в заголовке <code>X-Token</code>.</p>
+    `<div class="card"><div class="sec">Диагностический API v1</div><p>Отдельные порты HTTPS и SSH выключены. Включите модуль Tailscale выше для временного доступа по HTTPS и SSH. Не открывайте порт панели в интернет.</p><p>Для обращения к маршрутам передайте действующий токен удалённой диагностики в заголовке <code>X-Token</code>.</p>
     <table><tr><th>Метод и путь</th><th>Данные</th></tr>${(api.paths || []).map(path => `<tr><td><code>GET ${esc(path)}</code></td><td>${esc(description[path.split('/').at(-1)] || 'Диагностика')}</td></tr>`).join('')}</table>
     <p>Доступ ${api.enabled ? 'включён' : 'выключен'}. Срок действия и разрешённые источники настраиваются выше.</p></div>`);
-  if (setHtml(content) && remote) bindModule(remote, $('page'), 'x' + remote.id);
+  if (setHtml(content)) {
+    if (remote) bindModule(remote, $('page'), 'x' + remote.id);
+    tails.bind();
+  }
 }
 function pModuleLifecycle() {
   const modules = ui.data.lifecycle || [];
   const content = `<div class="card"><table><tr><th>Модуль</th><th>Состояние</th><th>Маршрутизация</th><th>Управление</th></tr>
-    ${modules.map(m => `<tr><td>${esc(m.title)}</td><td>${esc(m.state || 'Ожидание проверки')}</td>
+    ${modules.map(m => `<tr><td>${m.id==='tailscale'?'<a href="#remote-api">Tailscale · установка и вход</a>':esc(m.title)}</td><td>${esc(m.state || 'Ожидание проверки')}</td>
       <td>${m.routed ? (m.excluded ? 'Исключён' : 'Разрешён политикой') : '—'}</td>
       <td>${m.available ? `<button data-lifecycle="${esc(m.id)}" data-enable="${!m.enabled}" ${m.enabled && m.routed && !m.excluded ? 'disabled' : ''}>${m.enabled ? 'Отключить' : 'Включить'}</button>` : 'Управляется владельцем службы'}</td></tr>`).join('')}</table>
     <p>Перед отключением исходящего модуля исключите его из маршрутизации и проверьте резерв. <a href="#routes">Маршруты</a></p></div>`;
@@ -1718,6 +1722,7 @@ $('video-trace').onclick = async () => {
 };
 window.addEventListener('hashchange',refreshWatch);
 const { get, post, requestCoreReport, requestCoreLabels } = createRequests({ login, toast, refresh });
+const tails = tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render});
 const { pSSHConsole, closeWebTerminal } = createTerminalPage({ ui, setHtml });
 const { pClients, lanProfileOptions, selectClientTab } = createClientsPage({ ui, profileNote, lanStatus, setHtml, M, blockHtml, profileOrigin, moduleLink, bindManagedFlowReset, render, modal, post, closeModal });
 const { pRouteServices, trafficOptions } = createServicesPage({ ui, hero, setHtml, RT, ask, saveRT, modal, closeModal, get, post, toast });
