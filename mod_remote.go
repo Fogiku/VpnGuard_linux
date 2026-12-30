@@ -27,9 +27,10 @@ import (
 type remoteReq struct{ T, From, Path string }
 type remoteMod struct {
 	base
-	rmu  sync.Mutex
-	reqs []remoteReq
-	n    int
+	rmu       sync.Mutex
+	reqs      []remoteReq
+	auditRows [][]string
+	n         int
 }
 
 var (
@@ -139,7 +140,11 @@ func (m *remoteMod) Set(k, v string) error {
 func (m *remoteMod) Actions() []Action {
 	if supportMode() != "" {
 		if supportRunning() {
-			return []Action{{ID: "disable", Title: "Отключить HTTPS и SSH", Danger: true}}
+			title := "Отключить HTTPS и SSH"
+			if s := activeSupport.Load(); s != nil && s.DirectMode() != "" {
+				title = "Закрыть прямой доступ"
+			}
+			return []Action{{ID: "disable", Title: title, Danger: true}}
 		}
 		if !filepath.IsAbs(supportMode()) {
 			return nil
@@ -186,6 +191,11 @@ func (m *remoteMod) Do(id string, _ map[string]string) (string, error) {
 	return map[string]string{"enable": "Удалённая диагностика включена до " + remoteUntil().Local().Format("02.01 15:04"), "newtoken": "Создан новый токен", "disable": "Удалённая диагностика выключена"}[id], nil
 }
 func (m *remoteMod) Tables() []Table {
+	if supportRunning() {
+		m.rmu.Lock()
+		defer m.rmu.Unlock()
+		return []Table{{Title: "Журнал диагностики", Cols: []string{"Когда", "Протокол", "Событие"}, Rows: append([][]string(nil), m.auditRows...), Empty: "Запросов ещё не было", Note: "Последние 15 событий с запуска агента. Повторные отказы ограничены."}}
+	}
 	if !remoteOn() {
 		return nil
 	}

@@ -46,3 +46,27 @@ test('connection file contains a single HTTPS permission and only public server 
   assert.equal(data.ssh,undefined);
   assert(!JSON.stringify(data).includes('secret'));
 });
+
+test('direct access is independent of the tailnet, respects admin lock and other sessions',()=>{
+  const card=api=>tailCard({tailWeb:true,...api},{state:'missing'},String);
+  for(const mode of ['http','https','ssh']){
+    const action='data-tail="'+mode+'"';
+    assert.ok(card({}).includes(action));
+    for (const api of [{tailWeb:false},{tailBlocked:true},{running:true},{enabled:true}]) {
+      assert.ok(!card(api).includes(action));
+    }
+  }
+  assert.doesNotMatch(card({running:true,directMode:'ssh'}),/Tailscale · доступ открыт/);
+});
+
+test('direct SSH exports no bearer and loopback HTTP exports no certificate',async()=>{
+  const {connectionFile}=await import('../web/tailscale.js');
+  const data=connectionFile({network:'direct',ssh:'203.0.113.1:38474',hostKey:'ssh-ed25519 test'},'hidden');
+  assert.equal(data.ssh.command,'report');
+  assert.equal(data.ssh.user,'diagnostics');
+  assert.doesNotMatch(JSON.stringify(data),/hidden|https|Bearer|privateKey/);
+  const local=connectionFile({network:'loopback',http:'127.0.0.1:38473'},'local');
+  assert.equal(local.http.url,'http://127.0.0.1:38473/v1/diagnostics/report');
+  assert.equal(local.http.authorization,'Bearer local');
+  assert.equal(local.http.certificatePEM,undefined);
+});

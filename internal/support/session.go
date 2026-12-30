@@ -28,6 +28,10 @@ const Path = "/v1/diagnostics/report"
 var ErrConfig = errors.New("invalid or unavailable support configuration")
 
 type Session struct {
+	direct             *directAccess
+	window             time.Time
+	attempts           map[netip.Addr]int
+	total              int
 	link               tailLink
 	ctx                context.Context
 	cancel             context.CancelFunc
@@ -55,7 +59,9 @@ func (s *Session) Close() {
 	}
 	s.closed = true
 	s.cancel()
-	s.https.Close()
+	if s.https != nil {
+		s.https.Close()
+	}
 	if s.sshListener != nil {
 		s.sshListener.Close()
 	}
@@ -77,7 +83,13 @@ func permission(dir string) os.FileInfo {
 	return f
 }
 func (s *Session) allowed() bool {
-	return time.Now().Before(s.until) && os.SameFile(s.permit, permission(s.dir)) && s.link.valid()
+	if !time.Now().Before(s.until) {
+		return false
+	}
+	if s.direct != nil {
+		return s.direct.valid()
+	}
+	return os.SameFile(s.permit, permission(s.dir)) && s.link.valid()
 }
 
 func endpoint(v string, private bool) (string, error) {
@@ -174,13 +186,23 @@ func StartWithTransport(dir string, ttl time.Duration, report func(context.Conte
 		s.Close()
 		return nil, ErrTailnet
 	}
+	s.run(cfg, &cert)
+	return s, nil
+}
+
+func (s *Session) run(cfg *ssh.ServerConfig, cert *tls.Certificate) {
 	if cfg != nil {
 		go s.serveSSH(cfg)
 	}
-	server := &http.Server{Handler: http.HandlerFunc(s.serveHTTP), ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0)}
-	server.SetKeepAlivesEnabled(false)
-	secure := tls.NewListener(limited{s.https, s}, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13})
-	go func() { defer s.Close(); _ = server.Serve(secure) }()
+	if s.https != nil {
+		server := &http.Server{Handler: http.HandlerFunc(s.serveHTTP), ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0)}
+		server.SetKeepAlivesEnabled(false)
+		var web net.Listener = limited{s.https, s}
+		if cert != nil {
+			web = tls.NewListener(web, &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS13})
+		}
+		go func() { defer s.Close(); _ = server.Serve(web) }()
+	}
 	go func() {
 		timer := time.NewTimer(time.Until(s.until))
 		defer timer.Stop()
@@ -201,7 +223,6 @@ func StartWithTransport(dir string, ttl time.Duration, report func(context.Conte
 			}
 		}
 	}()
-	return s, nil
 }
 
 type limited struct {
@@ -232,7 +253,7 @@ func (l limited) Accept() (net.Conn, error) {
 			continue
 		}
 		s.mu.Lock()
-		if s.closed || len(s.active) >= 16 {
+		if s.closed || len(s.active) >= 16 || !s.admit(conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap(), time.Now()) {
 			s.mu.Unlock()
 			conn.Close()
 			continue
@@ -273,7 +294,7 @@ func (s *Session) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	digest := sha256.Sum256([]byte(token))
 	if !ok || len(token) != 64 || len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare(digest[:], s.digest) != 1 {
-		s.audit("HTTPS denied")
+		s.audit(s.webProtocol() + " denied")
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -282,7 +303,7 @@ func (s *Session) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
-	s.audit("HTTPS report")
+	s.audit(s.webProtocol() + " report")
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(b)
 }

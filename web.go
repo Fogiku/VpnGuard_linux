@@ -477,7 +477,11 @@ func addPanelDetails(out map[string]any, page string, zones []IngressZone, now t
 				paths = append(paths, path)
 			}
 		}
-		out["externalAPI"] = map[string]any{"tailWeb": webTailMode(), "tailBlocked": !webTailMode() && !filepath.IsAbs(supportMode()), "tailscale": tailscaleEnabled(), "enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
+		directMode := ""
+		if s := activeSupport.Load(); s != nil {
+			directMode = s.DirectMode()
+		}
+		out["externalAPI"] = map[string]any{"directMode": directMode, "tailWeb": webTailMode(), "tailBlocked": !webTailMode() && !filepath.IsAbs(supportMode()), "tailscale": tailscaleEnabled(), "enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
 	}
 	if page == "" {
 		out["releases"] = releases
@@ -627,7 +631,7 @@ func webHandler(addr string) http.Handler {
 				authError(w, r, code, retry, "нужен пароль")
 				return
 			}
-			if path == "support/export" || path == "tailscale" || path == "flows/reset" || path == "diag/core-report" || path == "diag/core-labels" || path == "diag/core-pair" || path == "backup/check" {
+			if path == "support/direct" || path == "support/export" || path == "tailscale" || path == "flows/reset" || path == "diag/core-report" || path == "diag/core-labels" || path == "diag/core-pair" || path == "backup/check" {
 				token := webToken()
 				if !panelSessionValid(r, token) && (token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-VG-Token")), []byte(token)) != 1) {
 					authError(w, r, http.StatusUnauthorized, 0, "нужен вход в панель")
@@ -687,6 +691,7 @@ func webHandler(addr string) http.Handler {
 	registerExperimentsAPI(api, str)
 	registerModuleAPI(api, str, routeProtocol)
 	registerTailAPI(api, str)
+	registerDirectAPI(api, str)
 	apiContext("support/export", true, func(ctx context.Context, _ map[string]json.RawMessage) (any, error) {
 		if !webTailMode() && !filepath.IsAbs(supportMode()) {
 			return nil, errors.New("диагностика запрещена в параметрах службы")

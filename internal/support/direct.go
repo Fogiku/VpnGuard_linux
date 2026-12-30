@@ -1,0 +1,186 @@
+package support
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/hex"
+	"errors"
+	"net"
+	"net/netip"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// Each session owns one socket. The public NAT address is only used for
+// operator instructions and certificate verification, never for binding.
+type DirectOptions struct {
+	Mode, Bind, External, Digest, Operator string
+	Hours                                  int
+}
+
+type directAccess struct {
+	mode       string
+	bind       netip.Addr
+	device     int
+	interfaces func() map[netip.Addr]int
+}
+
+func privateInterfaces() map[netip.Addr]int {
+	result := make(map[netip.Addr]int)
+	devices, _ := net.Interfaces()
+	for _, dev := range devices {
+		if dev.Flags&net.FlagUp == 0 || dev.Flags&net.FlagLoopback != 0 || dev.Name == tailDevice {
+			continue
+		}
+		addrs, _ := dev.Addrs()
+		for _, a := range addrs {
+			p, e := netip.ParsePrefix(a.String())
+			if e == nil && p.Addr().Is4() && p.Addr().IsPrivate() {
+				result[p.Addr()] = dev.Index
+			}
+		}
+	}
+	return result
+}
+
+func DirectAddresses() []string {
+	out := []string{}
+	for ip := range privateInterfaces() {
+		out = append(out, ip.String())
+	}
+	return out
+}
+
+func (d *directAccess) valid() bool {
+	if d.mode == "http" {
+		return d.bind == netip.MustParseAddr("127.0.0.1")
+	}
+	return d.device != 0 && d.interfaces()[d.bind] == d.device
+}
+
+func (s *Session) DirectMode() string {
+	if s.direct == nil {
+		return ""
+	}
+	return s.direct.mode
+}
+func (s *Session) webProtocol() string {
+	if s.DirectMode() == "http" {
+		return "HTTP"
+	}
+	return "HTTPS"
+}
+
+// Called under s.mu before TLS/SSH handshakes. Bound both the number of
+// attempts per source and memory consumption under many different sources.
+func (s *Session) admit(ip netip.Addr, now time.Time) bool {
+	if s.direct == nil {
+		return true
+	}
+	if s.direct.mode == "http" && !ip.IsLoopback() {
+		return false
+	}
+	if !now.Before(s.window) {
+		s.window = now.Add(10 * time.Second)
+		s.attempts = make(map[netip.Addr]int)
+		s.total = 0
+	}
+	if s.total >= 64 || s.attempts[ip] >= 12 {
+		return false
+	}
+	s.total++
+	s.attempts[ip]++
+	return true
+}
+
+func StartDirect(o DirectOptions, report func(context.Context) ([]byte, error), audit func(string)) (*Session, PublicInfo, error) {
+	return startDirect(o, report, audit, privateInterfaces, net.Listen)
+}
+func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), audit func(string), interfaces func() map[netip.Addr]int, listen func(string, string) (net.Listener, error)) (*Session, PublicInfo, error) {
+	var info PublicInfo
+	if report == nil || audit == nil || (o.Hours != 1 && o.Hours != 6 && o.Hours != 24) {
+		return nil, info, ErrConfig
+	}
+	d := &directAccess{mode: o.Mode, interfaces: interfaces}
+	ttl := time.Duration(o.Hours) * time.Hour
+	s := &Session{direct: d, until: time.Now().Add(ttl), done: make(chan struct{}), active: make(map[*tracked]bool), report: report, audit: audit}
+	var external netip.Addr
+	port := "38473"
+	switch o.Mode {
+	case "http":
+		if o.Bind != "" || o.External != "" {
+			return nil, info, ErrConfig
+		}
+		d.bind = netip.MustParseAddr("127.0.0.1")
+		info.Network = "loopback"
+		info.HTTP = net.JoinHostPort(d.bind.String(), port)
+	case "https", "ssh":
+		d.bind, _ = netip.ParseAddr(o.Bind)
+		d.device = d.interfaces()[d.bind]
+		if d.device == 0 {
+			return nil, info, errors.New("выберите действующий частный IPv4 интерфейса шлюза")
+		}
+		external, _ = netip.ParseAddr(o.External)
+		if !external.Is4() || !external.IsGlobalUnicast() || external.IsPrivate() || tailRange.Contains(external) || external.As4()[0] == 0 || external.As4()[0] >= 240 {
+			return nil, info, errors.New("укажите внешний IPv4 маршрутизатора без порта")
+		}
+		info.Network = "direct"
+	default:
+		return nil, info, ErrConfig
+	}
+	var cert *tls.Certificate
+	var config *ssh.ServerConfig
+	var e error
+	if o.Mode == "ssh" {
+		if o.Digest != "" {
+			return nil, info, ErrConfig
+		}
+		pub, host, err := operatorKeys(o.Operator)
+		if err != nil {
+			return nil, info, err
+		}
+		config, e = configureSSH(host.private, ssh.MarshalAuthorizedKey(pub))
+		if e != nil {
+			return nil, info, e
+		}
+		port = "38474"
+		info.HostKey = host.public
+		info.SSH = net.JoinHostPort(external.String(), port)
+	} else {
+		s.digest, e = hex.DecodeString(o.Digest)
+		if e != nil || len(s.digest) != 32 || o.Operator != "" {
+			return nil, info, ErrConfig
+		}
+		if o.Mode == "https" {
+			key, crt, err := webCertificate(external, ttl)
+			if err != nil {
+				return nil, info, err
+			}
+			pair, err := tls.X509KeyPair(crt, key)
+			if err != nil {
+				return nil, info, err
+			}
+			cert = &pair
+			info.Certificate = string(crt)
+			info.HTTPS = net.JoinHostPort(external.String(), port)
+		}
+	}
+	l, err := listen("tcp4", net.JoinHostPort(d.bind.String(), port))
+	if err != nil {
+		return nil, PublicInfo{}, ErrListen
+	}
+	if !d.valid() {
+		l.Close()
+		return nil, PublicInfo{}, ErrConfig
+	}
+	if config != nil {
+		s.sshListener = l
+	} else {
+		s.https = l
+	}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	info.ExpiresAt = s.until.UTC()
+	s.run(config, cert)
+	return s, info, nil
+}

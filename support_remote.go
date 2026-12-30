@@ -50,17 +50,18 @@ func (m *remoteMod) startProtectedLocked(dir string, tail bool) (string, error) 
 	if err := setConfigValues(map[string]string{"remote.enabled": "false", "remote.allowActions": "false", "remote.token": "", "remote.until": ""}); err != nil {
 		return "", err
 	}
-	s, err := support.StartWithTransport(dir, time.Hour, supportReport, func(event string) {
-		if !strings.HasSuffix(event, "denied") || allow("support.rejections", 6, time.Minute) {
-			Log("INFO", "Диагностика · %s", event)
-		}
-	}, tail)
+	s, err := support.StartWithTransport(dir, time.Hour, supportReport, m.supportAudit, tail)
 	if err != nil {
 		if errors.Is(err, support.ErrTailCert) || errors.Is(err, support.ErrTailnet) || errors.Is(err, support.ErrTailConfig) || errors.Is(err, support.ErrListen) {
 			return "", err
 		}
 		return "", errors.New("не удалось открыть диагностику. Проверьте допуск, права каталога, ключи, сертификат и адреса")
 	}
+	m.trackSupport(s)
+	return m.Status().State, nil
+}
+
+func (m *remoteMod) trackSupport(s *support.Session) {
 	activeSupport.Store(s)
 	go func() {
 		<-s.Done()
@@ -73,22 +74,31 @@ func (m *remoteMod) startProtectedLocked(dir string, tail bool) (string, error) 
 	}()
 	m.tickLocked()
 	Decide("WARN", "Защищённая диагностика включена до %s", s.End().Format(time.RFC3339))
-	return m.Status().State, nil
 }
 
 func (m *remoteMod) protectedStatus() {
 	if s := activeSupport.Load(); s != nil {
 		https, ssh := s.Endpoints()
-		kv := [][2]string{{"HTTPS", "https://" + https + support.Path}}
-		transport := "HTTPS"
-		if s.Tailscale() {
-			transport = "Tailscale · HTTPS"
+		var kv [][2]string
+		transport := ""
+		if https != "" {
+			transport = "HTTPS"
+			if s.DirectMode() == "http" {
+				transport = "HTTP"
+			}
+			kv = append(kv, [2]string{transport, strings.ToLower(transport) + "://" + https + support.Path})
 		}
 		if s.SSHEnabled() {
-			transport += " и SSH"
+			if transport != "" {
+				transport += " и "
+			}
+			transport += "SSH"
 			kv = append(kv, [2]string{"SSH", ssh})
 		}
-		m.setSt(0, true, transport+" до "+s.End().Format("02.01 15:04 MST"), "Только чтение. Доступ отключится через час или при перезапуске агента.", kv...)
+		if s.Tailscale() {
+			transport = "Tailscale · " + transport
+		}
+		m.setSt(0, true, transport+" до "+s.End().Format("02.01 15:04 MST"), "Только чтение. Указаны адреса прослушивания на шлюзе. Перезапуск агента завершит сеанс.", kv...)
 	} else if (filepath.IsAbs(supportMode()) || webTailMode()) && tailscaleEnabled() {
 		m.setSt(-1, false, "Tailscale · сеанс закрыт", "При открытии сеанса проверяются адрес tailscale0, сертификат, ключи и доступность портов.")
 	} else if filepath.IsAbs(supportMode()) {

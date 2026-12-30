@@ -86,6 +86,9 @@ func (s *Session) Endpoints() (string, string) {
 	if s.sshListener != nil {
 		sshAddr = s.sshListener.Addr().String()
 	}
+	if s.https == nil {
+		return "", sshAddr
+	}
 	return s.https.Addr().String(), sshAddr
 }
 

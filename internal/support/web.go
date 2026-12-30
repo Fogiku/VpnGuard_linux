@@ -23,9 +23,11 @@ import (
 // Neither operator secret is accepted or stored on the gateway.
 type PublicInfo struct {
 	ExpiresAt   time.Time `json:"expiresAt"`
-	Certificate string    `json:"certificate"`
+	Certificate string    `json:"certificate,omitempty"`
 	HostKey     string    `json:"hostKey,omitempty"`
-	HTTPS       string    `json:"https"`
+	HTTPS       string    `json:"https,omitempty"`
+	HTTP        string    `json:"http,omitempty"`
+	Network     string    `json:"network,omitempty"`
 	SSH         string    `json:"ssh,omitempty"`
 }
 
@@ -48,43 +50,20 @@ func makeWebFiles(parent string, addr netip.Addr, digest, operator string, https
 	}
 	files := map[string][]byte{"allow": nil, "https.addr": []byte("tailscale:" + strconv.Itoa(httpsPort)), "token.sha256": []byte(digest)}
 	if operator != "" {
-		pub, _, opts, rest, err := ssh.ParseAuthorizedKey([]byte(operator))
-		if len(operator) > 1024 || strings.ContainsAny(operator, "\r\n") || err != nil || pub.Type() != ssh.KeyAlgoED25519 || len(opts) > 0 || len(rest) > 0 {
-			return "", info, errors.New("для SSH нужен один открытый ключ ssh-ed25519")
-		}
-		_, secret, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return "", info, err
-		}
-		host, err := ssh.NewSignerFromKey(secret)
-		if err != nil {
-			return "", info, err
-		}
-		block, err := ssh.MarshalPrivateKey(secret, "vpnguard")
+		pub, block, err := operatorKeys(operator)
 		if err != nil {
 			return "", info, err
 		}
 		files["operator.pub"] = ssh.MarshalAuthorizedKey(pub)
-		files["ssh_host_key"] = pem.EncodeToMemory(block)
+		files["ssh_host_key"] = block.private
 		files["ssh.addr"] = []byte("tailscale:" + strconv.Itoa(sshPort))
-		info.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(host.PublicKey())))
+		info.HostKey = block.public
 	}
-	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	key, crt, err := webCertificate(addr, time.Hour)
 	if err != nil {
 		return "", info, err
 	}
-	now := time.Now()
-	cert := &x509.Certificate{SerialNumber: big.NewInt(now.UnixNano()), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(65 * time.Minute), IPAddresses: []net.IP{addr.AsSlice()}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, private)
-	if err != nil {
-		return "", info, err
-	}
-	key, err := x509.MarshalPKCS8PrivateKey(private)
-	if err != nil {
-		return "", info, err
-	}
-	files["server.key"] = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})
-	files["server.crt"] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	files["server.key"], files["server.crt"] = key, crt
 	info.Certificate = string(files["server.crt"])
 	dir, err := os.MkdirTemp(parent, "vpnguard-support-")
 	if err != nil {
@@ -97,4 +76,47 @@ func makeWebFiles(parent string, addr netip.Addr, digest, operator string, https
 		}
 	}
 	return dir, info, nil
+}
+
+type hostKey struct {
+	private []byte
+	public  string
+}
+
+func operatorKeys(operator string) (ssh.PublicKey, *hostKey, error) {
+	pub, _, opts, rest, err := ssh.ParseAuthorizedKey([]byte(operator))
+	if len(operator) > 1024 || strings.ContainsAny(operator, "\r\n") || err != nil || pub.Type() != ssh.KeyAlgoED25519 || len(opts) > 0 || len(rest) > 0 {
+		return nil, nil, errors.New("для SSH нужен один открытый ключ ssh-ed25519")
+	}
+	_, secret, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	host, err := ssh.NewSignerFromKey(secret)
+	if err != nil {
+		return nil, nil, err
+	}
+	block, err := ssh.MarshalPrivateKey(secret, "vpnguard")
+	if err != nil {
+		return nil, nil, err
+	}
+	return pub, &hostKey{pem.EncodeToMemory(block), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(host.PublicKey())))}, nil
+}
+
+func webCertificate(addr netip.Addr, ttl time.Duration) ([]byte, []byte, error) {
+	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	now := time.Now()
+	cert := &x509.Certificate{SerialNumber: big.NewInt(now.UnixNano()), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(ttl + 5*time.Minute), IPAddresses: []net.IP{addr.AsSlice()}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, private)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
 }
