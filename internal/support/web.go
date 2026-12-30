@@ -22,10 +22,11 @@ import (
 // The browser supplies a token digest and optionally a public SSH key.
 // Neither operator secret is accepted or stored on the gateway.
 type PublicInfo struct {
-	Certificate string `json:"certificate"`
-	HostKey     string `json:"hostKey,omitempty"`
-	HTTPS       string `json:"https"`
-	SSH         string `json:"ssh,omitempty"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+	Certificate string    `json:"certificate"`
+	HostKey     string    `json:"hostKey,omitempty"`
+	HTTPS       string    `json:"https"`
+	SSH         string    `json:"ssh,omitempty"`
 }
 
 func WebFiles(digest, operator string, httpsPort, sshPort int) (string, PublicInfo, error) {

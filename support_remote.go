@@ -19,7 +19,7 @@ import (
 // An explicit service override (including off) always wins over panel setup.
 func supportMode() string {
 	dir := os.Getenv("VPNGUARD_SUPPORT_DIR")
-	if dir == "" && tailscaleEnabled() {
+	if dir == "" && (tailscaleEnabled() || supportRunning()) {
 		return "web-tailnet"
 	}
 	return dir
@@ -42,10 +42,10 @@ func (m *remoteMod) protectedAction(id string) (string, error) {
 	if id != "support" || supportRunning() || !filepath.IsAbs(dir) {
 		return "", errors.New("защищённая диагностика недоступна")
 	}
-	return m.startProtectedLocked(dir)
+	return m.startProtectedLocked(dir, tailscaleEnabled())
 }
 
-func (m *remoteMod) startProtectedLocked(dir string) (string, error) {
+func (m *remoteMod) startProtectedLocked(dir string, tail bool) (string, error) {
 	// Do not let old credentials return after removing the service override.
 	if err := setConfigValues(map[string]string{"remote.enabled": "false", "remote.allowActions": "false", "remote.token": "", "remote.until": ""}); err != nil {
 		return "", err
@@ -54,7 +54,7 @@ func (m *remoteMod) startProtectedLocked(dir string) (string, error) {
 		if !strings.HasSuffix(event, "denied") || allow("support.rejections", 6, time.Minute) {
 			Log("INFO", "Диагностика · %s", event)
 		}
-	}, tailscaleEnabled())
+	}, tail)
 	if err != nil {
 		if errors.Is(err, support.ErrTailCert) || errors.Is(err, support.ErrTailnet) || errors.Is(err, support.ErrTailConfig) || errors.Is(err, support.ErrListen) {
 			return "", err

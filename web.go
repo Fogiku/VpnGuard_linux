@@ -627,7 +627,7 @@ func webHandler(addr string) http.Handler {
 				authError(w, r, code, retry, "нужен пароль")
 				return
 			}
-			if path == "tailscale" || path == "flows/reset" || path == "diag/core-report" || path == "diag/core-labels" || path == "diag/core-pair" || path == "backup/check" {
+			if path == "support/export" || path == "tailscale" || path == "flows/reset" || path == "diag/core-report" || path == "diag/core-labels" || path == "diag/core-pair" || path == "backup/check" {
 				token := webToken()
 				if !panelSessionValid(r, token) && (token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-VG-Token")), []byte(token)) != 1) {
 					authError(w, r, http.StatusUnauthorized, 0, "нужен вход в панель")
@@ -687,6 +687,19 @@ func webHandler(addr string) http.Handler {
 	registerExperimentsAPI(api, str)
 	registerModuleAPI(api, str, routeProtocol)
 	registerTailAPI(api, str)
+	apiContext("support/export", true, func(ctx context.Context, _ map[string]json.RawMessage) (any, error) {
+		if !webTailMode() && !filepath.IsAbs(supportMode()) {
+			return nil, errors.New("диагностика запрещена в параметрах службы")
+		}
+		if !allow("support.export", 6, time.Minute) {
+			return nil, errors.New("повторите выгрузку отчёта через минуту")
+		}
+		report, err := supportReport(ctx)
+		if err != nil || len(report) > 1<<20 {
+			return nil, errors.New("не удалось подготовить отчёт")
+		}
+		return json.RawMessage(report), nil
+	})
 	registerNetworkAPI(api, str, routeProtocol)
 	api("sim", true, func(b map[string]json.RawMessage) (any, error) {
 		sim, ok := S.(*simSys)
