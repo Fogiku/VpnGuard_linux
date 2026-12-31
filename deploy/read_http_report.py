@@ -61,9 +61,16 @@ def read(args):
     record = json.loads(args.connection.read_text(encoding="utf-8-sig"))
     ip = ipaddress.IPv4Address(args.address)
     url = f"http://{ip}:38473{PATH}"
+    sealed = record["sealed"]
+    # Addressless sessions require a separately supplied public destination.
+    # A URL in an existing file must still match exactly.
+    if "url" in sealed:
+        if sealed["url"] != url or "path" in sealed or "port" in sealed:
+            raise ValueError("wrong address")
+    elif sealed["path"] != PATH or sealed["port"] != 38473:
+        raise ValueError("wrong endpoint")
     if (not ip.is_global or ip.is_multicast or record["format"] != "vpnguard-support-v1"
-            or record["network"] != "direct" or record["sealed"]["url"] != url
-            or record["sealed"]["protocol"] != "VG1"):
+            or record["network"] != "direct" or sealed["protocol"] != "VG1"):
         raise ValueError("wrong address or file")
     expiry = datetime.datetime.fromisoformat(record["expiresAt"])
     if expiry <= datetime.datetime.now(datetime.timezone.utc):

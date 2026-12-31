@@ -2,7 +2,12 @@ package support
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -176,22 +181,27 @@ func checkProtectedRoutes(t *testing.T, cmd func(...string), enter []string, id 
 	}
 	for _, via := range []string{"direct", id} {
 		opts.ReplyVia = via
+		target := external
+		if via == id {
+			opts.External = ""
+			target = bind
+		}
 		s, info, err := StartDirect(opts, report, audit)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(s.Close)
-		if addr, ssh := s.Endpoints(); addr != bind+":38473" || ssh != "" || info.ReplyVia != via {
+		if addr, ssh := s.Endpoints(); addr != bind+":38473" || ssh != "" || info.ReplyVia != via || info.HTTPS != target+":38473" || info.LocalTarget != (opts.External == "") {
 			t.Fatal("HTTPS binding")
 		}
 		crt := write("server.crt", info.Certificate)
 		get := func(path, bearer, want string) {
 			t.Helper()
-			args := append(enter, "curl", "-q", "--noproxy", "*", "-sS", "--max-time", "3", "--cacert", crt, "--connect-to", external+":38473:"+bind+":38473", "-w", "%{http_code}")
+			args := append(enter, "curl", "-q", "--noproxy", "*", "-sS", "--max-time", "3", "--cacert", crt, "--connect-to", target+":38473:"+bind+":38473", "-w", "%{http_code}")
 			if bearer != "" {
 				args = append(args, "-H", "Authorization: Bearer "+bearer)
 			}
-			data, err := exec.Command(args[0], append(args[1:], "https://"+external+":38473"+path)...).CombinedOutput()
+			data, err := exec.Command(args[0], append(args[1:], "https://"+target+":38473"+path)...).CombinedOutput()
 			if err != nil || !strings.HasSuffix(string(data), want) || (want != "safe200" && strings.Contains(string(data), "safe")) {
 				t.Fatalf("HTTPS %s: %v %q", path, err, data)
 			}
@@ -201,6 +211,64 @@ func checkProtectedRoutes(t *testing.T, cmd func(...string), enter []string, id 
 		get(Path, token, "safe200")
 		if _, tcp, reports := s.ReplyStatus(); tcp != 3 || reports != 1 {
 			t.Fatal("HTTPS counters", tcp, reports)
+		}
+		s.Close()
+	}
+	private, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, via := range []string{"direct", id} {
+		opts := DirectOptions{Mode: "sealed", Hours: 1, Bind: bind, ReplyVia: via, Operator: base64.StdEncoding.EncodeToString(private.PublicKey().Bytes())}
+		if via == id {
+			bad := opts
+			bad.Bind = "10.88.0.1"
+			if wrong, _, err := StartDirect(bad, report, audit); !errors.Is(err, ErrReplyInterface) {
+				if wrong != nil {
+					wrong.Close()
+				}
+				t.Fatal("wrong HTTP interface accepted", err)
+			}
+		}
+		s, info, err := StartDirect(opts, report, audit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		if info.ReplyVia != via || !info.LocalTarget || info.CheckURL != "" || info.Sealed != bind+":38473" {
+			t.Fatal("HTTP binding")
+		}
+		get := func(path, auth, want string) []byte {
+			t.Helper()
+			args := append(enter, "curl", "-q", "--noproxy", "*", "-sS", "--max-time", "3", "-w", "%{http_code}")
+			if auth != "" {
+				args = append(args, "-H", "Authorization: "+auth)
+			}
+			data, err := exec.Command(args[0], append(args[1:], "http://"+bind+":38473"+path)...).CombinedOutput()
+			if err != nil || !strings.HasSuffix(string(data), want) {
+				t.Fatal("HTTP", path, err, len(data))
+			}
+			return data[:len(data)-3]
+		}
+		get("/", "", "200")
+		get(Path, "", "401")
+		keys := operatorKeysForTest(t, private, info.ServerKey)
+		signed, aad := signedRequestForTest(keys, time.Now().Unix())
+		raw := get(Path, signed, "200")
+		block, err := aes.NewCipher(keys[32:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil || len(raw) < 12 {
+			t.Fatal("invalid encrypted response", err)
+		}
+		plain, err := gcm.Open(nil, raw[:12], raw[12:], aad)
+		if err != nil || string(plain) != "safe" {
+			t.Fatal("decrypt", err)
+		}
+		if _, tcp, reports := s.ReplyStatus(); tcp != 3 || reports != 1 {
+			t.Fatal("HTTP counters", tcp, reports)
 		}
 		s.Close()
 	}
@@ -239,5 +307,5 @@ func checkProtectedRoutes(t *testing.T, cmd func(...string), enter []string, id 
 		}
 		s.Close()
 	}
-	t.Log("verified HTTPS and SSH over marked and device-bound sockets with report authentication")
+	t.Log("verified encrypted HTTP, HTTPS and SSH over marked and device-bound sockets with report authentication")
 }

@@ -28,7 +28,12 @@ export function connectionFile(info, token) {
     file[scheme]={method:'GET',url:scheme+'://'+info[scheme]+'/v1/diagnostics/report',authorization:'Bearer '+token};
     if (scheme==='https') file.https.certificatePEM=info.certificate;
   }
-  if (info.sealed) file.sealed={protocol:'VG1',url:'http://'+info.sealed+'/v1/diagnostics/report',serverKey:info.serverKey};
+  if (info.sealed) {
+    const path='/v1/diagnostics/report';
+    const target=info.localTarget?{path,port:38473}:{url:'http://'+info.sealed+path};
+    file.sealed={protocol:'VG1',...target,serverKey:info.serverKey};
+  }
+  if (info.localTarget && !info.sealed) file.localTarget=true;
   if (info.ssh) file.ssh={endpoint:info.ssh,user:'diagnostics',command:'report',hostKey:info.hostKey};
   return file;
 }
@@ -55,9 +60,22 @@ export function reportRoutes(ips, devices) {
   return routes;
 }
 
+export function panelRoute(routes, selected, host) {
+  if(selected!=null)return selected;
+  const owners=routes.filter(r=>r.id && r.id!=='direct' && r.ips.includes(host));
+  return owners.length===1 ? owners[0].id : '';
+}
+
+export function reportAddress(ips, current, host) {
+  if(ips.includes(current))return current;
+  if(ips.includes(host))return host;
+  return ips.length===1?ips[0]:'';
+}
+
 function bindReportRoute(routes, selected, via, bind, submit) {
   via.replaceChildren(...routes.map(r=>new Option(r.label,r.id)));
-  via.value=selected;
+  const host=globalThis.location?.hostname;
+  via.value=panelRoute(routes,selected,host);
   if(via.selectedIndex<0){
     const missing=new Option('Интерфейс недоступен · выберите другой',selected,false,true);
     missing.disabled=true;
@@ -65,10 +83,16 @@ function bindReportRoute(routes, selected, via, bind, submit) {
   }
   via.onchange=()=>{
     const ips=routes.find(r=>r.id===via.value)?.ips || [];
-    const current=bind.value;
+    const address=reportAddress(ips,bind.value,host);
     bind.replaceChildren(...ips.map(ip=>new Option(ip,ip)));
-    if(ips.includes(current))bind.value=current;
-    submit.disabled=!ips.length;
+    if(!address){
+      const empty=new Option('Выберите адрес шлюза','');
+      empty.disabled=true;
+      bind.prepend(empty);
+    }
+    bind.value=address;
+    bind.onchange=()=>{submit.disabled=!bind.value;};
+    bind.onchange();
     bind.closest('label').hidden=ips.length<2 && via.value!=='' && via.value!=='direct';
   };
   via.onchange();
@@ -182,26 +206,35 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
   }
   async function direct(mode) {
     const id=generation, local=mode==='http', ssh=mode==='ssh', sealed=mode==='sealed', port=ssh?38474:38473;
-    const routed=ssh || mode==='https';
+    const hint=externalIP ?? ui.data.externalAPI?.externalIPv4 ?? '';
     const title=sealed?'Внешний HTTP':mode.toUpperCase();
     const ips=local?[]:await post('support/direct',{operation:'addresses'},true);
     if (!ips || !visible() || id!==generation) return;
     if (!local && !ips.length) return toast('На шлюзе нет активного интерфейса с частным IPv4.',true);
     modal(`<div class="sec">${title} · чтение отчёта</div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:10px">
       ${local?`<p>Без шифрования, только на самом шлюзе по адресу 127.0.0.1:38473. Не перенаправляйте этот порт в интернет.</p>`:`
-      <p>Доступ откроется на выбранном интерфейсе. Если TCP ${port} уже проброшен, подключение станет возможным из интернета. Ограничьте источники на маршрутизаторе.</p>
-      ${routed?' <label>Приём и ответ <select id="direct-via"></select></label><p>Для проброса выберите интерфейс с адресом шлюза, на который направлен порт. Потеря интерфейса завершит сеанс.</p>':''}
-      <label>Адрес шлюза, на который направлен порт <select id="direct-bind">${ips.map(ip=>'<option>'+esc(ip)+'</option>').join('')}</select></label>
-      <label>Внешний IPv4 маршрутизатора без порта<input type="text" id="direct-ip" autocomplete="off"></label>
+      <label>Приём и ответ <select style="max-width:100%" id="direct-via"></select></label>
+      <label>Адрес шлюза <select id="direct-bind"></select></label>
+      <p>Выберите интерфейс, на который проброшен TCP ${port}. При потере интерфейса сеанс завершится. Ограничьте источники на маршрутизаторе.</p>
+      <details><summary>Адрес для файла подключения · <span id="direct-address-label"></span></summary>
+        <label>Внешний IPv4 без порта (необязательно)<input type="text" id="direct-ip" autocomplete="off" placeholder="Оператор укажет отдельно"></label>
+        <p>Можно оставить пустым. Этот адрес не влияет на маршрут ответа.${externalIP==null && hint?' Подставлен IPv4 из настроек WireGuard Server. Проверьте, что это тот же роутер.':''}</p>
+      </details>
       ${sealed?`<p>Без TLS. Запрос заверяется кодом HMAC, отчёт шифруется AES-GCM. Адрес и время запроса видны в сети. Нужен клиент VpnGuard для HTTP, на главной странице без ключа откроется проверка соединения. Для отчёта требуется ключ.</p>
         <label>Открытый ключ X25519 оператора<input type="text" id="direct-key" placeholder="Base64, 44 символа" maxlength="44" autocomplete="off"></label>
         <p>Получите публичный ключ у оператора. Не вводите токен, закрытый ключ или ключ Tailscale.</p>`:ssh?`<p>Только команда report. Системный SSH не используется. Закрытый ключ остаётся у оператора.</p>
         <label>Открытый ключ оператора <input type="text" id="direct-key" placeholder="ssh-ed25519 …" maxlength="1024" autocomplete="off"></label>`:
-        '<p>Шлюз создаст временный сертификат на внешний IP. Оператор должен проверить его перед отправкой токена.</p>'}`}
+        '<p>Шлюз создаст временный сертификат для адреса из файла. Оператор проверяет сертификат до отправки токена.</p>'}`}
       <label>Срок доступа <select id="direct-ttl"><option value="1">1 час</option><option value="6">6 часов</option><option value="24">24 часа</option></select></label>
       <p>После окончания срока или перезапуска доступ закроется.</p>
+      </div>
       <div class="row"><button id="direct-start" class="p">Открыть ${title} и скачать данные</button><button id="direct-cancel">Отмена</button></div>`);
-    if(routed){
+    if(!local){
+      const ip=$('direct-ip');
+      ip.value=hint;
+      ip.oninput=()=>{$('direct-address-label').textContent=ip.value.trim() || 'оператор укажет отдельно';};
+      ip.oninput();
       const routes=reportRoutes(ips,ui.data.externalAPI?.probeInterfaces);
       bindReportRoute(routes,probeVia,$('direct-via'),$('direct-bind'),$('direct-start'));
     }
@@ -211,9 +244,8 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       if (!local){
         options.bind=$('direct-bind').value;
         if(!options.bind)return toast('Выберите доступный адрес шлюза',true);
-        if(routed && $('direct-via').value)options.replyVia=$('direct-via').value;
+        if($('direct-via').value)options.replyVia=$('direct-via').value;
         options.external=$('direct-ip').value.trim();
-        if (!options.external) return toast('Укажите внешний IPv4',true);
       }
       if (sealed){
         options.operator=$('direct-key').value.trim();
@@ -226,7 +258,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       await startSession(ev.currentTarget,options);
     };
   }
-  let creating=false, probePort='38473', probeVia='';
+  let creating=false, probePort='38473', probeVia, externalIP;
   async function startSession(btn,options) {
     if(creating)return;
     const id=generation;
@@ -238,11 +270,15 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       const info=await post(options.mode?'support/direct':'tailscale',{...options,digest},true);
       if(!info)return;
       if(id!==generation || !visible())return toast('Сеанс открыт. Чтобы получить новые реквизиты, завершите его и откройте заново.',true);
-      if(options.mode==='https' || options.mode==='ssh')probeVia=options.replyVia || '';
+      if(options.bind){
+        probeVia=options.replyVia || '';
+        externalIP=options.external;
+      }
       const bundle=connectionFile(info,token);
       const web=bundle.https || bundle.http;
       const save=()=>download(web?'vpnguard-access-SECRET.json':info.sealed?'vpnguard-http.json':'vpnguard-ssh.json',JSON.stringify(bundle,null,2));
       modal(`<div class="sec">Доступ до ${esc(new Date(info.expiresAt).toLocaleString('ru-RU'))}</div>
+        ${info.localTarget?'<p>Сообщите оператору внешний IPv4 отдельно.'+(info.https?' Для проверки TLS используйте адрес из файла, для подключения снаружи — параметр curl --connect-to.':info.ssh?' В файле указан локальный адрес SSH.':'')+'</p>':''}
         ${web?`<p>Файл содержит токен. Передайте его оператору по защищённому каналу. Не прикладывайте к чату.</p>
         <p>${esc(web.url)}</p>
         <details><summary>Посмотреть реквизиты</summary>
@@ -251,7 +287,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
           ${info.certificate?'<button id="tail-cert">Скачать сертификат TLS</button>':''}
         </details>`:''}
         ${checkLink(info.checkURL,esc)}
-        ${info.sealed?'<p>Внешний HTTP · зашифрованный отчёт</p><p>'+esc(bundle.sealed.url)+'</p><p>Передайте оператору vpnguard-http.json. В файле адрес, срок и открытый ключ шлюза. Закрытых ключей и токенов в нём нет.</p>':''}
+        ${info.sealed?'<p>Внешний HTTP · зашифрованный отчёт</p><p>'+esc(bundle.sealed.url || 'TCP 38473 · внешний адрес указывается отдельно')+'</p><p>Передайте оператору vpnguard-http.json. В файле срок и открытый ключ шлюза. Закрытых ключей и токенов в нём нет.</p>':''}
         ${info.ssh?'<p>SSH · '+esc(info.ssh)+' · пользователь diagnostics · команда report</p><p>Публичный ключ сервера для сверки</p><pre>'+esc(info.hostKey)+'</pre>':''}
         <button id="tail-access" class="p">Скачать данные подключения</button>
         <p>Закрытие окна не завершает сеанс. Для отзыва нажмите «${options.mode?'Закрыть прямой доступ':'Отключить HTTPS и SSH'}».</p>
@@ -283,7 +319,10 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       btn.disabled=true;
       try {
         const info=await post('support/direct',options,true);
-        if(info)toast(`Страница проверки открыта на TCP ${info.checkPort} на 15 минут`);
+        if(info){
+          probeVia=options.replyVia || '';
+          toast(`Страница проверки открыта на TCP ${info.checkPort} на 15 минут`);
+        }
       } finally {creating=false;btn.disabled=false;}
       return;
     }
@@ -314,7 +353,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       const input=$('probe-port');
       if(input){
         const via=$('probe-via');
-        via.value=probeVia;
+        via.value=probeVia ?? '';
         if(via.selectedIndex<0){
           const missing=new Option('Интерфейс недоступен',probeVia,false,true);
           missing.disabled=true;

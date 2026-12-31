@@ -60,22 +60,10 @@ func TestExternalHTTP(t *testing.T) {
 	if err != nil || root.StatusCode != 200 || !bytes.Contains(page, []byte("Шлюз доступен")) || bytes.Contains(page, report) || calls.Load() != 0 {
 		t.Fatal("public page")
 	}
-	pk, err := base64.StdEncoding.DecodeString(info.ServerKey)
-	if err != nil {
-		t.Fatal(err)
+	if _, tcp, reports := s.ReplyStatus(); tcp != 1 || reports != 0 {
+		t.Fatal("public page counted as report", tcp, reports)
 	}
-	peer, err := ecdh.X25519().NewPublicKey(pk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shared, err := private.ECDH(peer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := hkdf.Key(sha256.New, shared, nil, "vpnguard-http-v1\x00"+string(pk)+string(pub), 64)
-	if err != nil {
-		t.Fatal(err)
-	}
+	keys := operatorKeysForTest(t, private, info.ServerKey)
 	get := func(header string, status int) []byte {
 		t.Helper()
 		r, _ := http.NewRequest("GET", "http://"+addr+Path, nil)
@@ -94,23 +82,19 @@ func TestExternalHTTP(t *testing.T) {
 		}
 		return data
 	}
-	header := func(ts int64) (string, []byte) {
-		nonce := strings.Repeat("3a", 16)
-		aad := fmt.Appendf(nil, "GET\n%s\n%d\n%s", Path, ts, nonce)
-		mac := hmac.New(sha256.New, keys[:32])
-		mac.Write(aad)
-		return fmt.Sprintf("VG1 %d.%s.%x", ts, nonce, mac.Sum(nil)), aad
-	}
 	get("", 401)
 	get("Bearer "+strings.Repeat("0", 64), 401)
-	expired, _ := header(time.Now().Unix() - 120)
+	expired, _ := signedRequestForTest(keys, time.Now().Unix()-120)
 	get(expired, 401)
-	h, aad := header(time.Now().Unix())
+	h, aad := signedRequestForTest(keys, time.Now().Unix())
 	get(h[:len(h)-2]+"zz", 401)
 	if calls.Load() != 0 {
 		t.Fatal("unauthorized snapshot")
 	}
 	data := get(h, 200)
+	if _, _, reports := s.ReplyStatus(); reports != 1 {
+		t.Fatal("missing report", reports)
+	}
 	get(h, 401)
 	if calls.Load() != 1 || len(data) < 28 {
 		t.Fatal("replay or invalid response")
@@ -139,4 +123,34 @@ func TestExternalHTTP(t *testing.T) {
 			t.Fatal("invalid public key")
 		}
 	}
+}
+
+func operatorKeysForTest(t *testing.T, private *ecdh.PrivateKey, serverKey string) []byte {
+	t.Helper()
+	pub := private.PublicKey().Bytes()
+	pk, err := base64.StdEncoding.DecodeString(serverKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := ecdh.X25519().NewPublicKey(pk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := private.ECDH(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := hkdf.Key(sha256.New, shared, nil, "vpnguard-http-v1\x00"+string(pk)+string(pub), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return keys
+}
+func signedRequestForTest(keys []byte, ts int64) (string, []byte) {
+	nonce := strings.Repeat("3a", 16)
+	aad := fmt.Appendf(nil, "GET\n%s\n%d\n%s", Path, ts, nonce)
+	mac := hmac.New(sha256.New, keys[:32])
+	mac.Write(aad)
+	return fmt.Sprintf("VG1 %d.%s.%x", ts, nonce, mac.Sum(nil)), aad
 }

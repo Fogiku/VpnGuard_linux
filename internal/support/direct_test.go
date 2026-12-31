@@ -156,3 +156,16 @@ func TestDirectConnectionBudget(t *testing.T) {
 		t.Fatal("budget")
 	}
 }
+
+func TestExternalIPv4Hint(t *testing.T) {
+	for _, raw := range []string{"203.0.113.8", "203.0.113.8:51820"} {
+		if got := ExternalIPv4Hint(raw); got != "203.0.113.8" {
+			t.Fatal(raw, got)
+		}
+	}
+	for _, raw := range []string{"", "router.example:51820", "http://203.0.113.8", "203.0.113.8:65536", "203.0.113.8:0", "203.0.113.8:abc", "192.168.10.1", "100.65.0.1", "::1", "127.0.0.1", "0.0.0.0", "224.0.0.1"} {
+		if got := ExternalIPv4Hint(raw); got != "" {
+			t.Fatal(raw, got)
+		}
+	}
+}

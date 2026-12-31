@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto, createHash } from 'node:crypto';
-import { tailCard, makeToken, tailPanel, reportRoutes } from '../web/tailscale.js';
+import { tailCard, makeToken, tailPanel, reportRoutes, reportAddress, panelRoute, connectionFile } from '../web/tailscale.js';
 
 test('Tailscale actions reflect installation, authentication and service lockout', () => {
   const view=(state,api={},other={})=>tailCard(api,{state,...other},String);
@@ -141,7 +141,7 @@ test('interface selection shows only escaped device labels in the check form',as
   assert.doesNotMatch(html,/en<1/);
 });
 
-test('HTTPS and SSH offer only the eligible private addresses of each interface',()=>{
+test('External HTTP, HTTPS and SSH offer only the eligible private addresses of each interface',()=>{
   const ips=['192.168.10.5','10.11.0.1','10.11.0.2'];
   const routes=reportRoutes(ips,[
     {id:'2:router',name:'router',ipv4:['192.168.10.5','203.0.113.1']},
@@ -152,4 +152,33 @@ test('HTTPS and SSH offer only the eligible private addresses of each interface'
   assert.deepEqual(routes.map(r=>r.id),['','direct','2:router','3:lan']);
   assert.deepEqual(routes.map(r=>r.ips),[ips,ips,['192.168.10.5'],['10.11.0.1','10.11.0.2']]);
   assert.deepEqual(reportRoutes(ips,null),routes.slice(0,2));
+});
+
+test('reply selection prefers a prior choice or the panel, never the first tunnel address',()=>{
+  const ips=['10.44.0.1','10.44.0.2','192.168.10.5'];
+  const routes=reportRoutes(ips,[
+    {id:'3:tunnel',name:'tunnel',ipv4:ips.slice(0,2)},
+    {id:'4:lan',name:'lan',ipv4:ips.slice(2)}
+  ]);
+  assert.equal(panelRoute(routes,undefined,ips[2]),'4:lan');
+  assert.equal(panelRoute(routes,undefined,'panel.local'),'');
+  for(const via of ['','direct','3:tunnel','5:stale']){
+    assert.equal(panelRoute(routes,via,ips[2]),via);
+  }
+  assert.equal(reportAddress(ips,'',ips[2]),ips[2]);
+  assert.equal(reportAddress(ips,ips[1],ips[2]),ips[1]);
+  assert.equal(reportAddress(ips,'','panel.local'),'');
+  assert.equal(reportAddress(ips.slice(0,2),ips[2],ips[2]),'');
+  assert.equal(reportAddress([ips[2]],ips[0],'panel.local'),ips[2]);
+});
+
+test('operator can supply a separate destination and keep the HTTPS identity',()=>{
+  const info={network:'direct',localTarget:true};
+  const sealed=connectionFile({...info,sealed:'192.168.10.5:38473',serverKey:'pub'});
+  assert.deepEqual(sealed.sealed,{protocol:'VG1',serverKey:'pub',path:'/v1/diagnostics/report',port:38473});
+  assert.doesNotMatch(JSON.stringify(sealed),/192[.]168|Bearer|authorization/);
+  const https=connectionFile({...info,https:'192.168.10.5:38473',certificate:'test'},'secret');
+  assert.equal(https.localTarget,true);
+  assert.equal(https.https.certificatePEM,'test');
+  assert.equal(https.https.url,'https://192.168.10.5:38473/v1/diagnostics/report');
 });

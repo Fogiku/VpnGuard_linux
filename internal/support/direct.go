@@ -50,6 +50,23 @@ func privateInterfaces() map[netip.Addr]int {
 	return result
 }
 
+func publicIPv4(ip netip.Addr) bool {
+	return ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !tailRange.Contains(ip) && ip.As4()[0] != 0 && ip.As4()[0] < 240
+}
+
+// ExternalIPv4Hint uses only a literal configured address. A VPN endpoint's
+// UDP port and DNS resolution have no bearing on the report listener.
+func ExternalIPv4Hint(endpoint string) string {
+	if ap, err := netip.ParseAddrPort(endpoint); err == nil && ap.Port() != 0 {
+		endpoint = ap.Addr().String()
+	}
+	ip, _ := netip.ParseAddr(endpoint)
+	if publicIPv4(ip) {
+		return ip.String()
+	}
+	return ""
+}
+
 func DirectAddresses() []string {
 	out := []string{}
 	for ip := range privateInterfaces() {
@@ -114,7 +131,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	var info PublicInfo
 	ttl := time.Duration(o.Hours) * time.Hour
 	pageOnly := o.Mode == "probe" && o.Port != 0 && o.Bind == "" && o.External == ""
-	routable := pageOnly || o.Mode == "https" || o.Mode == "ssh"
+	routable := pageOnly || o.Mode == "https" || o.Mode == "ssh" || o.Mode == "sealed"
 	if o.ReplyVia != "" && !routable {
 		return nil, info, ErrConfig
 	}
@@ -167,11 +184,16 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 			return nil, info, errors.New("выберите действующий частный IPv4 интерфейса шлюза")
 		}
 		external, _ = netip.ParseAddr(o.External)
-		if !external.Is4() || !external.IsGlobalUnicast() || external.IsPrivate() || tailRange.Contains(external) || external.As4()[0] == 0 || external.As4()[0] >= 240 {
+		if o.External == "" && o.Mode != "probe" {
+			// Keep the TLS identity verifiable even when the operator supplies
+			// the NAT destination separately at connection time.
+			external = d.bind
+			info.LocalTarget = true
+		} else if !publicIPv4(external) {
 			return nil, info, errors.New("укажите внешний IPv4 маршрутизатора без порта")
 		}
 		info.Network = "direct"
-		if o.Mode == "probe" || o.Mode == "sealed" {
+		if !info.LocalTarget && (o.Mode == "probe" || o.Mode == "sealed") {
 			d.checkURL = "http://" + net.JoinHostPort(external.String(), port) + "/"
 			info.CheckURL = d.checkURL
 		}

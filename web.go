@@ -483,10 +483,12 @@ func addPanelDetails(out map[string]any, page string, zones []IngressZone, now t
 			directMode, checkURL = s.DirectMode(), s.CheckURL()
 		}
 		var probeInterfaces []support.ProbeInterface
+		var externalIPv4 string
 		if !Sim && webTailMode() && !supportRunning() && !remoteOn() {
 			probeInterfaces = support.ProbeInterfaces()
+			externalIPv4 = support.ExternalIPv4Hint(cfg("wg.endpoint", ""))
 		}
-		out["externalAPI"] = map[string]any{"probeInterfaces": probeInterfaces, "checkURL": checkURL, "directMode": directMode, "tailWeb": webTailMode(), "tailBlocked": !webTailMode() && !filepath.IsAbs(supportMode()), "tailscale": tailscaleEnabled(), "enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
+		out["externalAPI"] = map[string]any{"externalIPv4": externalIPv4, "probeInterfaces": probeInterfaces, "checkURL": checkURL, "directMode": directMode, "tailWeb": webTailMode(), "tailBlocked": !webTailMode() && !filepath.IsAbs(supportMode()), "tailscale": tailscaleEnabled(), "enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
 	}
 	if page == "" {
 		out["releases"] = releases
