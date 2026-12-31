@@ -477,11 +477,11 @@ func addPanelDetails(out map[string]any, page string, zones []IngressZone, now t
 				paths = append(paths, path)
 			}
 		}
-		directMode := ""
+		directMode, checkURL := "", ""
 		if s := activeSupport.Load(); s != nil {
-			directMode = s.DirectMode()
+			directMode, checkURL = s.DirectMode(), s.CheckURL()
 		}
-		out["externalAPI"] = map[string]any{"directMode": directMode, "tailWeb": webTailMode(), "tailBlocked": !webTailMode() && !filepath.IsAbs(supportMode()), "tailscale": tailscaleEnabled(), "enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
+		out["externalAPI"] = map[string]any{"checkURL": checkURL, "directMode": directMode, "tailWeb": webTailMode(), "tailBlocked": !webTailMode() && !filepath.IsAbs(supportMode()), "tailscale": tailscaleEnabled(), "enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
 	}
 	if page == "" {
 		out["releases"] = releases

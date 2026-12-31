@@ -73,11 +73,19 @@ func (m *remoteMod) trackSupport(s *support.Session) {
 		}
 	}()
 	m.tickLocked()
-	Decide("WARN", "Защищённая диагностика включена до %s", s.End().Format(time.RFC3339))
+	if s.DirectMode() == "probe" {
+		Decide("INFO", "Публичная проверка порта включена до %s", s.End().Format(time.RFC3339))
+	} else {
+		Decide("WARN", "Защищённая диагностика включена до %s", s.End().Format(time.RFC3339))
+	}
 }
 
 func (m *remoteMod) protectedStatus() {
 	if s := activeSupport.Load(); s != nil {
+		if s.DirectMode() == "probe" {
+			m.setSt(0, true, "Проверка порта до "+s.End().Format("02.01 15:04 MST"), "Открыта только страница проверки. Отчёт недоступен.", [2]string{"HTTP", s.CheckURL()})
+			return
+		}
 		https, ssh := s.Endpoints()
 		var kv [][2]string
 		transport := ""

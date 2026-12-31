@@ -47,6 +47,19 @@ func TestExternalHTTP(t *testing.T) {
 	if ssh != "" || info.SSH != "" || info.HTTP != "" || info.HTTPS != "" || info.Certificate != "" || info.Sealed != o.External+":38473" {
 		t.Fatal("unexpected access")
 	}
+	if info.CheckURL != "http://203.0.113.8:38473/" {
+		t.Fatal("missing external check URL")
+	}
+	client := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{}}
+	root, err := client.Get("http://" + addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := io.ReadAll(root.Body)
+	root.Body.Close()
+	if err != nil || root.StatusCode != 200 || !bytes.Contains(page, []byte("Шлюз доступен")) || bytes.Contains(page, report) || calls.Load() != 0 {
+		t.Fatal("public page")
+	}
 	pk, err := base64.StdEncoding.DecodeString(info.ServerKey)
 	if err != nil {
 		t.Fatal(err)

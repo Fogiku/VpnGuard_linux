@@ -267,7 +267,7 @@ func (l limited) Accept() (net.Conn, error) {
 
 func (s *Session) snapshot() ([]byte, bool) {
 	s.mu.Lock()
-	if s.closed || time.Now().Before(s.next) || !s.allowed() {
+	if s.report == nil || s.closed || time.Now().Before(s.next) || !s.allowed() {
 		s.mu.Unlock()
 		return nil, false
 	}
@@ -287,6 +287,10 @@ func (s *Session) snapshot() ([]byte, bool) {
 func (s *Session) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if s.DirectMode() == "probe" || (s.DirectMode() == "sealed" && r.RequestURI == "/") {
+		s.serveCheck(w, r)
+		return
+	}
 	if r.Method != "GET" || r.RequestURI != Path || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 		http.NotFound(w, r)
 		return

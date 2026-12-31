@@ -20,6 +20,7 @@ type DirectOptions struct {
 }
 
 type directAccess struct {
+	checkURL   string
 	sealed     *sealedHTTP
 	mode       string
 	bind       netip.Addr
@@ -100,11 +101,20 @@ func StartDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 }
 func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), audit func(string), interfaces func() map[netip.Addr]int, listen func(string, string) (net.Listener, error)) (*Session, PublicInfo, error) {
 	var info PublicInfo
-	if report == nil || audit == nil || (o.Hours != 1 && o.Hours != 6 && o.Hours != 24) {
+	ttl := time.Duration(o.Hours) * time.Hour
+	if o.Mode == "probe" {
+		if o.Hours != 0 || o.Digest != "" || o.Operator != "" {
+			return nil, info, ErrConfig
+		}
+		ttl = 15 * time.Minute
+		report = nil
+	} else if report == nil || (o.Hours != 1 && o.Hours != 6 && o.Hours != 24) {
+		return nil, info, ErrConfig
+	}
+	if audit == nil {
 		return nil, info, ErrConfig
 	}
 	d := &directAccess{mode: o.Mode, interfaces: interfaces}
-	ttl := time.Duration(o.Hours) * time.Hour
 	s := &Session{direct: d, until: time.Now().Add(ttl), done: make(chan struct{}), active: make(map[*tracked]bool), report: report, audit: audit}
 	var external netip.Addr
 	port := "38473"
@@ -116,7 +126,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		d.bind = netip.MustParseAddr("127.0.0.1")
 		info.Network = "loopback"
 		info.HTTP = net.JoinHostPort(d.bind.String(), port)
-	case "https", "ssh", "sealed":
+	case "https", "ssh", "sealed", "probe":
 		d.bind, _ = netip.ParseAddr(o.Bind)
 		d.device = d.interfaces()[d.bind]
 		if d.device == 0 {
@@ -127,6 +137,10 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 			return nil, info, errors.New("укажите внешний IPv4 маршрутизатора без порта")
 		}
 		info.Network = "direct"
+		if o.Mode == "probe" || o.Mode == "sealed" {
+			d.checkURL = "http://" + net.JoinHostPort(external.String(), port) + "/"
+			info.CheckURL = d.checkURL
+		}
 	default:
 		return nil, info, ErrConfig
 	}
@@ -157,7 +171,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		port = "38474"
 		info.HostKey = host.public
 		info.SSH = net.JoinHostPort(external.String(), port)
-	} else {
+	} else if o.Mode != "probe" {
 		s.digest, e = hex.DecodeString(o.Digest)
 		if e != nil || len(s.digest) != 32 || o.Operator != "" {
 			return nil, info, ErrConfig

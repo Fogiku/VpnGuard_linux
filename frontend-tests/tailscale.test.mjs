@@ -49,7 +49,7 @@ test('connection file contains a single HTTPS permission and only public server 
 
 test('direct access is independent of the tailnet, respects admin lock and other sessions',()=>{
   const card=api=>tailCard({tailWeb:true,...api},{state:'missing'},String);
-  for(const mode of ['http','https','ssh','sealed']){
+  for(const mode of ['http','https','ssh','sealed','probe']){
     const action='data-tail="'+mode+'"';
     assert.ok(card({}).includes(action));
     for (const api of [{tailWeb:false},{tailBlocked:true},{running:true},{enabled:true}]) {
@@ -76,4 +76,12 @@ test('external HTTP connection contains a gateway public key without authorizati
   const file=connectionFile({sealed:'203.0.113.8:38473',serverKey:'public',network:'direct',privateKey:'secret'},'token');
   assert.deepEqual(file.sealed,{protocol:'VG1',serverKey:'public',url:'http://203.0.113.8:38473/v1/diagnostics/report'});
   assert.doesNotMatch(JSON.stringify(file),/Bearer|token|secret|privateKey|authorization/i);
+});
+
+test('active public check displays only the expected root URL',()=>{
+  const card=checkURL=>tailCard({tailWeb:true,running:true,directMode:'probe',checkURL},{state:'missing'},String);
+  const html=card('http://203.0.113.8:38473/');
+  assert.match(html,/href="http:\/\/203\.0\.113\.8:38473\/" target="_blank" rel="noopener noreferrer"/);
+  assert.doesNotMatch(html,/data-tail="probe"|\/v1\/diagnostics\/report/);
+  assert.doesNotMatch(card('javascript:alert(1)'),/href=/);
 });

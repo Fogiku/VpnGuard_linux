@@ -21,8 +21,12 @@ func registerDirectAPI(api apiRegistrar, str apiText) {
 			sort.Strings(ips)
 			return ips, nil
 		}
-		if str(b, "operation") != "open" || str(b, "confirm") != "read-report" {
-			return nil, errors.New("подтвердите временный доступ к отчёту")
+		confirm := "read-report"
+		if str(b, "mode") == "probe" {
+			confirm = "check-only"
+		}
+		if str(b, "operation") != "open" || str(b, "confirm") != confirm {
+			return nil, errors.New("подтвердите выбранный режим доступа")
 		}
 		if err := requireNoNetplanChange(); err != nil {
 			return nil, err
@@ -56,12 +60,15 @@ func (m *remoteMod) supportAudit(event string) {
 	if strings.HasSuffix(event, "denied") && !allow("support.rejections", 6, time.Minute) {
 		return
 	}
+	if event == "HTTP check" && !allow("support.check", 12, time.Minute) {
+		return
+	}
 	Log("INFO", "Диагностика · %s", event)
 	parts := strings.Fields(event)
 	if len(parts) != 2 {
 		return
 	}
-	result := map[string]string{"report": "Отчёт запрошен", "denied": "Отказ в доступе"}[parts[1]]
+	result := map[string]string{"check": "Проверка доступности", "report": "Отчёт запрошен", "denied": "Отказ в доступе"}[parts[1]]
 	m.rmu.Lock()
 	defer m.rmu.Unlock()
 	row := []string{time.Now().Format("02.01 15:04:05 MST"), parts[0], result}
