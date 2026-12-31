@@ -1,21 +1,20 @@
 {
-  "version": "1.9.192",
-  "source": "5ed92459f66f811e3c1858945357ec8d896deece",
+  "version": "1.9.193",
+  "source": "e59df243cc8898e5006b611ccf3187f554da8060",
   "sha256": {
-    "amd64": "6c995d49dc9fe4bd539c900a9b934339ca160245b7430a7e5aa613d001e2ef3d",
-    "arm64": "bf99301ba383b10438fa0518a4e015f57485f1777ceea7cb00521b80f724b2de"
+    "amd64": "b121bfc112df455bb951243c85c46ac305c3a5c1c281d4f393efc2ed83e72e3a",
+    "arm64": "e0a5e9118e0cd4b512b468c2fc0b9a827215bd2d3fb3be78ce6f75a6041680e3"
   },
   "helpers": {
     "guarded_update.py": "da1b25dbdd94c47b9e300c34fdb612c6a6aae1d470b8afc17338b133157990ef",
     "route_guard.py": "d0e7a67b4b5b8f4fc9ac8a334c5383bc15da0b73becde8c65a09c495dca7340e"
   },
   "changes": [
-    "В «Система → Внешний API» появился внешний HTTP на TCP 38473 без сертификата. Оператор получает зашифрованный отчёт по ключу X25519. Файл vpnguard-http.json не содержит токена или закрытых ключей.",
-    "Исправлена ошибка ERR_SSL_VERSION_OR_CIPHER_MISMATCH в Chromium. Новые временные сертификаты HTTPS используют ECDSA P-256. Для SSH сохранён Ed25519.",
-    "Старые сеансы после перезапуска не возобновляются. Для подключения откройте новый сеанс. Режим HTTP с обычным токеном по-прежнему ограничен самим шлюзом."
+    "В «Система → Внешний API» появилась кнопка «Проверить порт на 15 минут». Она открывает только страницу «Шлюз доступен» по HTTP на TCP 38473 без ключей, паролей и файлов.",
+    "Во время сеанса «Внешний HTTP» эта страница доступна по тому же адресу. Отчёт по-прежнему требует ключ оператора. В журнале успешные обращения к странице отмечаются как «Проверка доступности»."
   ],
   "installer": {
-    "core.go": "f06db9ac52c78ad1be71e6c18737502615dfb8a71065b638a657f640575ad416",
+    "core.go": "0f2baeea5fce2523a999481fb8bcdf55822cdf05a7891c91d389860befcc0545",
     "deploy/install_ubuntu.py": "561d0e339948f564c5845b5043ca725446ec0fb01f42c5e989bdce53b6800bf9",
     "deploy/install-olcrtc.sh": "99a1399755db35cd801c85b85b5861f588c462d6e578b4684b500f933cdcdd85",
     "deploy/install_whitelist_bypass.py": "c85c5bac67984bea6ccf6190ddf3cf6e2a728e67d334faa010a45cf610bb26aa",
