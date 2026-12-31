@@ -44,3 +44,12 @@ func TestDirectPolicy(t *testing.T) {
 		t.Fatal("unexpected session")
 	}
 }
+
+func TestParseProbePort(t *testing.T) {
+	for raw, want := range map[string]int{`"1024"`: 1024, `"38473"`: 38473, `"65535"`: 65535, `"1023"`: 0, `"65536"`: 0, `""`: 0, `"0"`: 0, `"-1"`: 0, `"4e3"`: 0, `"4433.0"`: 0, `" 38473"`: 0, `"80:8080"`: 0, `null`: 0, `true`: 0, `38473`: 0} {
+		got, err := parseProbePort([]byte(raw))
+		if got != want || (err != nil) != (want == 0) {
+			t.Fatal(raw, got, err)
+		}
+	}
+}

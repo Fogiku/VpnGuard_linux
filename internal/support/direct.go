@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strconv"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -16,11 +17,12 @@ import (
 // operator instructions and certificate verification, never for binding.
 type DirectOptions struct {
 	Mode, Bind, External, Digest, Operator string
-	Hours                                  int
+	Hours, Port                            int
 }
 
 type directAccess struct {
 	checkURL   string
+	checkPort  int
 	sealed     *sealedHTTP
 	mode       string
 	bind       netip.Addr
@@ -55,6 +57,10 @@ func DirectAddresses() []string {
 }
 
 func (d *directAccess) valid() bool {
+	// The public, page-only probe is independent of interface changes.
+	if d.mode == "probe" && d.bind == netip.IPv4Unspecified() {
+		return d.checkPort >= 1024 && d.checkPort <= 65535
+	}
 	if d.mode == "http" {
 		return d.bind == netip.MustParseAddr("127.0.0.1")
 	}
@@ -108,7 +114,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		}
 		ttl = 15 * time.Minute
 		report = nil
-	} else if report == nil || (o.Hours != 1 && o.Hours != 6 && o.Hours != 24) {
+	} else if o.Port != 0 || report == nil || (o.Hours != 1 && o.Hours != 6 && o.Hours != 24) {
 		return nil, info, ErrConfig
 	}
 	if audit == nil {
@@ -126,7 +132,25 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		d.bind = netip.MustParseAddr("127.0.0.1")
 		info.Network = "loopback"
 		info.HTTP = net.JoinHostPort(d.bind.String(), port)
-	case "https", "ssh", "sealed", "probe":
+	case "probe":
+		info.Network = "direct"
+		if o.Bind == "" && o.External == "" {
+			if o.Port < 1024 || o.Port > 65535 {
+				return nil, info, ErrConfig
+			}
+			// Only this static page may listen on all IPv4 interfaces.
+			d.bind = netip.IPv4Unspecified()
+			port = strconv.Itoa(o.Port)
+			d.checkPort = o.Port
+			break
+		}
+		// Preserve the narrower binding requested by a cached 1.9.193 panel.
+		if o.Port != 0 {
+			return nil, info, ErrConfig
+		}
+		d.checkPort = 38473
+		fallthrough
+	case "https", "ssh", "sealed":
 		d.bind, _ = netip.ParseAddr(o.Bind)
 		d.device = d.interfaces()[d.bind]
 		if d.device == 0 {
@@ -205,6 +229,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	info.ExpiresAt = s.until.UTC()
+	info.CheckPort = d.checkPort
 	s.run(config, cert)
 	return s, info, nil
 }

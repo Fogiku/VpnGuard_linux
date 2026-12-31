@@ -1277,9 +1277,9 @@ function pExternalAPI() {
   const remote = M('remote'), api = ui.data.externalAPI || {};
   const description = {snapshot:'Обезличенный снимок шлюза',explanation:'Объяснение состояния',events:'Поток событий',telemetry:'Агрегаты телеметрии',
     flows:'Число соединений','flow-lifecycle':'Агрегаты жизненного цикла соединений','link-quality':'Потери и задержка',dpi:'Агрегаты выборок nDPI',egress:'Состояние интернет-выходов',applications:'Сводка проверок приложений'};
-  const content = tails.card(api) +
-    (remote ? moduleBlock(remote) : '<div class="card">Удалённая диагностика недоступна.</div>') +
-    (api.directMode==='probe' ? '' : api.protected ? `<div class="card"><div class="sec">Защищённая диагностика</div>
+  const controls = remote ? moduleBlock(remote) : '<div class="card">Удалённая диагностика недоступна.</div>';
+  const content = api.directMode==='probe' ? controls + tails.card(api) : tails.card(api) + controls +
+    (api.protected ? `<div class="card"><div class="sec">Защищённая диагностика</div>
       <p>${api.running ? 'Сеанс открыт. Отключение закроет все соединения.' : 'Сеанс закрыт.'}</p>
       <p>${api.directMode==='sealed'?'Внешний HTTP · отчёт зашифрован. Для запроса нужен ключ оператора и клиент VG1.':api.directMode==='ssh'?'Открыт только SSH. Доступна команда <code>report</code>.':api.directMode==='http'?'HTTP на 127.0.0.1 · <code>GET /v1/diagnostics/report</code> с отдельным Bearer-токеном.':'HTTPS · <code>GET /v1/diagnostics/report</code> с отдельным Bearer-токеном. При настроенном SSH доступна только команда <code>report</code>.'}</p>
       <p>Отчёт содержит состояние агента, ресурсов, сети и подключённого наблюдателя Core. Если нет свежих данных Core, поле core равно null. Доступ по X-Token отключён.</p></div>` :

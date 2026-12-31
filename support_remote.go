@@ -31,13 +31,17 @@ func supportRunning() bool { return activeSupport.Load() != nil }
 func (m *remoteMod) protectedAction(id string) (string, error) {
 	dir := supportMode()
 	if id == "disable" {
+		message := "Защищённая диагностика выключена"
 		if current := activeSupport.Load(); current != nil {
+			if current.DirectMode() == "probe" {
+				message = "Страница проверки закрыта"
+			}
 			current.Close()
 			activeSupport.CompareAndSwap(current, nil)
 		}
 		m.tickLocked()
-		Decide("INFO", "Защищённая диагностика выключена")
-		return "Защищённая диагностика выключена", nil
+		Decide("INFO", "%s", message)
+		return message, nil
 	}
 	if id != "support" || supportRunning() || !filepath.IsAbs(dir) {
 		return "", errors.New("защищённая диагностика недоступна")
@@ -69,12 +73,16 @@ func (m *remoteMod) trackSupport(s *support.Session) {
 		defer m.tk.Unlock()
 		if activeSupport.CompareAndSwap(s, nil) {
 			m.tickLocked()
-			Decide("INFO", "Сеанс защищённой диагностики завершён")
+			if s.DirectMode() == "probe" {
+				Decide("INFO", "Страница проверки закрыта")
+			} else {
+				Decide("INFO", "Сеанс защищённой диагностики завершён")
+			}
 		}
 	}()
 	m.tickLocked()
 	if s.DirectMode() == "probe" {
-		Decide("INFO", "Публичная проверка порта включена до %s", s.End().Format(time.RFC3339))
+		Decide("INFO", "Публичная проверка TCP %d включена до %s", s.CheckPort(), s.End().Format(time.RFC3339))
 	} else {
 		Decide("WARN", "Защищённая диагностика включена до %s", s.End().Format(time.RFC3339))
 	}
@@ -83,7 +91,7 @@ func (m *remoteMod) trackSupport(s *support.Session) {
 func (m *remoteMod) protectedStatus() {
 	if s := activeSupport.Load(); s != nil {
 		if s.DirectMode() == "probe" {
-			m.setSt(0, true, "Проверка порта до "+s.End().Format("02.01 15:04 MST"), "Открыта только страница проверки. Отчёт недоступен.", [2]string{"HTTP", s.CheckURL()})
+			m.setSt(0, true, "Страница проверки открыта до "+s.End().Format("15:04 MST"), "Для проверки через мобильную сеть откройте по HTTP внешний адрес роутера с проброшенным портом. Отчёты и управление недоступны.", [2]string{"Порт TCP", strconv.Itoa(s.CheckPort())})
 			return
 		}
 		https, ssh := s.Endpoints()

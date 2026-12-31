@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto, createHash } from 'node:crypto';
-import { tailCard, makeToken } from '../web/tailscale.js';
+import { tailCard, makeToken, tailPanel } from '../web/tailscale.js';
 
 test('Tailscale actions reflect installation, authentication and service lockout', () => {
   const view=(state,api={},other={})=>tailCard(api,{state,...other},String);
@@ -84,4 +84,39 @@ test('active public check displays only the expected root URL',()=>{
   assert.match(html,/href="http:\/\/203\.0\.113\.8:38473\/" target="_blank" rel="noopener noreferrer"/);
   assert.doesNotMatch(html,/data-tail="probe"|\/v1\/diagnostics\/report/);
   assert.doesNotMatch(card('javascript:alert(1)'),/href=/);
+});
+
+test('port check opens in one request without an address lookup or credentials',async()=>{
+  const api={tailWeb:true};
+  const calls=[], messages=[];
+  const btn={dataset:{tail:'probe'},isConnected:true};
+  const input={};
+  const elements={'probe-port':input,page:{querySelectorAll:()=>[btn]}};
+  const ui={page:'remote-api',data:{externalAPI:api}};
+  const panel=tailPanel({$:id=>elements[id],ui,esc:String,toast:(...msg)=>messages.push(msg),
+    post:async(path,body)=>{calls.push([path,body]);return {checkPort:Number(body.port)};}});
+  const html=panel.card(api);
+  assert.match(html,/id="probe-port"[^>]+value="38473"/);
+  assert.doesNotMatch(html,/direct-ip|direct-bind|direct-start/);
+  function bind(){
+    // Suppress unrelated Tailscale polling while binding the test controls.
+    ui.page='home';
+    panel.bind();
+    ui.page='remote-api';
+  }
+  bind();
+  assert.equal(input.value,'38473');
+  for(const port of ['','1023','65536','4e3','1.25']){
+    input.value=port;
+    await btn.onclick();
+    assert.equal(messages.pop()[1],true);
+  }
+  input.value='41555';
+  input.oninput();
+  bind();
+  assert.equal(input.value,'41555');
+  await Promise.all([btn.onclick(),btn.onclick()]);
+  assert.deepEqual(calls,[['support/direct',{operation:'open',mode:'probe',confirm:'check-only',port:'41555'}]]);
+  assert.equal(btn.disabled,false);
+  assert.match(messages.pop()[0],/41555/);
 });

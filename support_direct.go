@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,9 +32,29 @@ func registerDirectAPI(api apiRegistrar, str apiText) {
 		if err := requireNoNetplanChange(); err != nil {
 			return nil, err
 		}
+		port := 0
+		if raw, ok := b["port"]; ok {
+			var err error
+			port, err = parseProbePort(raw)
+			if err != nil || str(b, "mode") != "probe" {
+				return nil, errors.New("для проверки укажите TCP-порт от 1024 до 65535")
+			}
+		}
 		hours, _ := strconv.Atoi(str(b, "hours"))
-		return remMod.openDirect(support.DirectOptions{Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours})
+		return remMod.openDirect(support.DirectOptions{Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours, Port: port})
 	})
+}
+
+func parseProbePort(raw json.RawMessage) (int, error) {
+	var port string
+	if err := json.Unmarshal(raw, &port); err != nil {
+		return 0, err
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n < 1024 || len(port) > 5 {
+		return 0, support.ErrConfig
+	}
+	return int(n), nil
 }
 
 func (m *remoteMod) openDirect(o support.DirectOptions) (any, error) {
@@ -47,6 +68,9 @@ func (m *remoteMod) openDirect(o support.DirectOptions) (any, error) {
 	}
 	s, info, err := support.StartDirect(o, supportReport, m.supportAudit)
 	if err != nil {
+		if o.Mode == "probe" && o.Port != 0 && errors.Is(err, support.ErrListen) {
+			return nil, fmt.Errorf("не удалось открыть TCP-порт %d. Проверьте, свободен ли он, или выберите другой", o.Port)
+		}
 		if errors.Is(err, support.ErrConfig) {
 			return nil, errors.New("проверьте режим, срок и реквизиты подключения")
 		}

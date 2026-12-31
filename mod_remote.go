@@ -143,6 +143,9 @@ func (m *remoteMod) Actions() []Action {
 			title := "Отключить HTTPS и SSH"
 			if s := activeSupport.Load(); s != nil && s.DirectMode() != "" {
 				title = "Закрыть прямой доступ"
+				if s.DirectMode() == "probe" {
+					title = "Закрыть страницу проверки"
+				}
 			}
 			return []Action{{ID: "disable", Title: title, Danger: true}}
 		}

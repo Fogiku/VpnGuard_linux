@@ -8,6 +8,13 @@ import (
 //go:embed reachability.html
 var reachabilityPage string
 
+func (s *Session) CheckPort() int {
+	if s.direct == nil {
+		return 0
+	}
+	return s.direct.checkPort
+}
+
 func (s *Session) CheckURL() string {
 	if s.direct == nil {
 		return ""
