@@ -27,7 +27,7 @@ func (a DiagnosticsAccess) commands() []string {
 }
 
 func (s *Session) DiagnosticCommands() []string {
-	if s.direct == nil || (s.direct.mode != "ssh" && s.direct.mode != "sealed") {
+	if s.direct == nil || (s.direct.mode != "ssh" && s.direct.mode != "sealed" && s.direct.mode != "combined") {
 		return nil
 	}
 	return s.direct.access.commands()
@@ -35,7 +35,7 @@ func (s *Session) DiagnosticCommands() []string {
 
 func (s *Session) diagnosticRequest(name string) ([]byte, bool) {
 	protocol := "SSH"
-	if s.DirectMode() == "sealed" {
+	if s.DirectMode() == "sealed" || s.DirectMode() == "combined" {
 		protocol = "HTTP+AES"
 	}
 	if name == "report" {

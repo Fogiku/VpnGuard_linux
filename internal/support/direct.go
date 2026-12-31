@@ -13,11 +13,12 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Each session owns one socket. The public NAT address is only used for
+// Each session owns its sockets. The public NAT address is only used for
 // operator instructions and certificate verification, never for binding.
 type DirectOptions struct {
 	Access                                 DiagnosticsAccess
-	Login                                  string
+	Login, SessionKey                      string
+	Minutes                                int
 	Mode, Bind, External, Digest, Operator string
 	Hours, Port                            int
 	ReplyVia                               string
@@ -81,7 +82,7 @@ func DirectAddresses() []string {
 
 func (d *directAccess) valid() bool {
 	// Never fall back to another device if the selected interface disappears.
-	if !d.route.valid() {
+	if !d.route.valid() || (d.login != nil && !d.login.permitted()) {
 		return false
 	}
 	if d.mode == "probe" && d.bind == netip.IPv4Unspecified() {
@@ -135,14 +136,23 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	var info PublicInfo
 	ttl := time.Duration(o.Hours) * time.Hour
 	pageOnly := o.Mode == "probe" && o.Port != 0 && o.Bind == "" && o.External == ""
-	if o.Mode == "openssh" {
+	combined := o.Mode == "combined"
+	if !combined && (o.Minutes != 0 || o.SessionKey != "") {
+		return nil, info, ErrConfig
+	}
+	if combined {
+		if o.Minutes < 1 || o.Minutes > 1440 || o.Hours != 0 || o.Login == "" || len(o.SessionKey) > 128 || o.SessionKey == "" || o.Operator == "" {
+			return nil, info, ErrConfig
+		}
+		ttl = time.Duration(o.Minutes) * time.Minute
+	} else if o.Mode == "openssh" {
 		if o.Hours != 1 || o.Operator != "" || o.Digest != "" || o.Login == "" {
 			return nil, info, ErrConfig
 		}
 	} else if o.Login != "" {
 		return nil, info, ErrConfig
 	}
-	routable := o.Mode == "openssh" || pageOnly || o.Mode == "https" || o.Mode == "ssh" || o.Mode == "sealed"
+	routable := combined || o.Mode == "openssh" || pageOnly || o.Mode == "https" || o.Mode == "ssh" || o.Mode == "sealed"
 	if o.ReplyVia != "" && !routable {
 		return nil, info, ErrConfig
 	}
@@ -152,16 +162,16 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		}
 		ttl = 15 * time.Minute
 		report = nil
-	} else if o.Port != 0 || report == nil || (o.Hours != 1 && o.Hours != 6 && o.Hours != 24) {
+	} else if o.Port != 0 || report == nil || !combined && (o.Hours != 1 && o.Hours != 6 && o.Hours != 24) {
 		return nil, info, ErrConfig
 	}
 	if audit == nil {
 		return nil, info, ErrConfig
 	}
-	if (o.Access.Read != nil || o.Access.Check != nil) && o.Mode != "ssh" && o.Mode != "sealed" {
+	if (o.Access.Read != nil || o.Access.Check != nil) && o.Mode != "ssh" && o.Mode != "sealed" && !combined {
 		return nil, info, ErrConfig
 	}
-	if o.Access.Check != nil && (o.Access.Read == nil || o.Hours != 1) {
+	if o.Access.Check != nil && (o.Access.Read == nil || (!combined && o.Hours != 1)) {
 		return nil, info, ErrConfig
 	}
 	d := &directAccess{mode: o.Mode, interfaces: interfaces, access: o.Access}
@@ -194,7 +204,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		}
 		d.checkPort = 38473
 		fallthrough
-	case "https", "ssh", "sealed", "openssh":
+	case "https", "ssh", "sealed", "openssh", "combined":
 		d.bind, _ = netip.ParseAddr(o.Bind)
 		d.device = d.interfaces()[d.bind]
 		if !d.bind.Is4() || !d.bind.IsPrivate() || d.device == 0 {
@@ -210,7 +220,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 			return nil, info, errors.New("укажите внешний IPv4 маршрутизатора без порта")
 		}
 		info.Network = "direct"
-		if !info.LocalTarget && (o.Mode == "probe" || o.Mode == "sealed") {
+		if !info.LocalTarget && (o.Mode == "probe" || o.Mode == "sealed" || combined) {
 			d.checkURL = "http://" + net.JoinHostPort(external.String(), port) + "/"
 			info.CheckURL = d.checkURL
 		}
@@ -235,8 +245,8 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	var cert *tls.Certificate
 	var config *ssh.ServerConfig
 	var e error
-	if o.Mode == "sealed" {
-		if o.Digest != "" {
+	if o.Mode == "sealed" || combined {
+		if !combined && o.Digest != "" {
 			return nil, info, ErrConfig
 		}
 		d.sealed, info.ServerKey, e = newSealedHTTP(o.Operator)
@@ -244,7 +254,8 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 			return nil, info, e
 		}
 		info.Sealed = net.JoinHostPort(external.String(), port)
-	} else if o.Mode == "openssh" {
+	}
+	if o.Mode == "openssh" {
 		port = "38474"
 		d.login, info.HostKey, e = prepareLogin(o.Login)
 		if e != nil {
@@ -268,12 +279,12 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		info.HostKey = host.public
 
 		info.SSH = net.JoinHostPort(external.String(), port)
-	} else if o.Mode != "probe" {
+	} else if o.Mode != "probe" && o.Mode != "sealed" {
 		s.digest, e = hex.DecodeString(o.Digest)
-		if e != nil || len(s.digest) != 32 || o.Operator != "" {
+		if e != nil || len(s.digest) != 32 || (!combined && o.Operator != "") {
 			return nil, info, ErrConfig
 		}
-		if o.Mode == "https" {
+		if o.Mode == "https" || combined {
 			key, crt, err := webCertificate(external, ttl)
 			if err != nil {
 				return nil, info, err
@@ -304,7 +315,26 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		l.Close()
 		return nil, PublicInfo{}, ErrConfig
 	}
-	if config != nil || d.login != nil {
+	if combined {
+		d.login, info.HostKey, e = prepareSessionLogin(o.Login, o.SessionKey)
+		if e != nil {
+			l.Close()
+			return nil, PublicInfo{}, e
+		}
+		second, err := listen("tcp4", net.JoinHostPort(d.bind.String(), "38474"))
+		if err != nil || !d.valid() {
+			if second != nil {
+				second.Close()
+			}
+			d.login.remove()
+			l.Close()
+			return nil, PublicInfo{}, ErrListen
+		}
+		s.https = l
+		s.sshListener = second
+		info.Login = o.Login
+		info.SSH = net.JoinHostPort(external.String(), "38474")
+	} else if config != nil || d.login != nil {
 		s.sshListener = l
 	} else {
 		s.https = l

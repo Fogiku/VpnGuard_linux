@@ -23,7 +23,10 @@ import (
 var loginName = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_-]{0,31}$")
 var errSystemSSH = errors.New("для OpenSSH нужны openssh-server, systemd, серверный ключ Ed25519 и доступ по ключам")
 
-type systemLogin struct{ login, config string }
+type systemLogin struct {
+	login, config, keys string
+	permit              os.FileInfo
+}
 
 func loginConfig(name string) string {
 	return "HostKeyAlgorithms ssh-ed25519\nLoginGraceTime 25\nMaxAuthTries 3\nPermitRootLogin no\nPermitEmptyPasswords no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nHostbasedAuthentication no\nGSSAPIAuthentication no\nInclude /etc/ssh/sshd_config\nMatch User *,!" + name + "\n    DenyUsers *\n"
@@ -37,7 +40,8 @@ func validLogin(name string) bool {
 	return err == nil && account.Username == name && account.Uid != "" && account.Uid != "0" && account.Gid != "0"
 }
 
-func prepareLogin(name string) (*systemLogin, string, error) {
+func prepareLogin(name string) (*systemLogin, string, error) { return prepareSessionLogin(name, "") }
+func prepareSessionLogin(name, sessionKey string) (*systemLogin, string, error) {
 	if !validLogin(name) {
 		return nil, "", errors.New("укажите существующего пользователя Linux без UID или GID 0")
 	}
@@ -62,7 +66,26 @@ func prepareLogin(name string) (*systemLogin, string, error) {
 		return nil, "", errSystemSSH
 	}
 	a := &systemLogin{login: name, config: filepath.Join(d, "sshd_config")}
-	if err = os.WriteFile(a.config, []byte(loginConfig(name)), 0600); err != nil {
+	config := loginConfig(name)
+	if sessionKey != "" {
+		a.permit = loginPermit(name)
+		if a.permit == nil {
+			a.remove()
+			return nil, "", errors.New("Пользователь Linux ещё не разрешил временные ключи. См. «Разрешение владельца» в форме доступа.")
+		}
+		pub, _, opts, rest, err := ssh.ParseAuthorizedKey([]byte(sessionKey))
+		if err != nil || pub.Type() != ssh.KeyAlgoED25519 || len(opts) != 0 || len(rest) != 0 || strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))) != sessionKey {
+			a.remove()
+			return nil, "", ErrConfig
+		}
+		a.keys = filepath.Join(d, "session.pub")
+		if os.WriteFile(a.keys, ssh.MarshalAuthorizedKey(pub), 0600) != nil || os.Chmod(a.keys, 0644) != nil || os.Chmod(d, 0711) != nil {
+			a.remove()
+			return nil, "", errSystemSSH
+		}
+		config = "AuthorizedKeysFile " + a.keys + "\n" + config
+	}
+	if err = os.WriteFile(a.config, []byte(config), 0600); err != nil {
 		a.remove()
 		return nil, "", errSystemSSH
 	}
@@ -76,6 +99,9 @@ func prepareLogin(name string) (*systemLogin, string, error) {
 }
 
 func (a *systemLogin) remove() {
+	if a.keys != "" {
+		os.Remove(a.keys)
+	}
 	os.Remove(a.config)
 	os.Remove(filepath.Dir(a.config))
 }
@@ -106,7 +132,7 @@ func (a *systemLogin) allowed(ctx context.Context, tcp *net.TCPConn) bool {
 	check, stop := context.WithTimeout(ctx, 3*time.Second)
 	defer stop()
 	out, err := exec.CommandContext(check, "/usr/sbin/sshd", "-T", "-C", spec, "-f", a.config).Output()
-	return err == nil && keyOnly(string(out))
+	return err == nil && keyOnly(string(out)) && a.matchesKeys(string(out)) && a.permitted()
 }
 
 func (s *Session) serveLogin(a *systemLogin) {

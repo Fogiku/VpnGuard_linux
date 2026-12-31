@@ -23,6 +23,17 @@ func registerDirectAPI(api apiRegistrar, str apiText) {
 			sort.Strings(ips)
 			return ips, nil
 		}
+		var minutes int
+		if str(b, "mode") == "combined" {
+			raw := str(b, "minutes")
+			n, err := strconv.ParseUint(raw, 10, 16)
+			if err != nil || n < 1 || n > 1440 || len(raw) > 4 || b["hours"] != nil {
+				return nil, errors.New("укажите от 1 до 1440 целых минут")
+			}
+			minutes = int(n)
+		} else if b["minutes"] != nil || b["sessionKey"] != nil {
+			return nil, support.ErrConfig
+		}
 		hours, _ := strconv.Atoi(str(b, "hours"))
 		access, err := directDiagnosticsAccess(str(b, "mode"), str(b, "confirm"), hours)
 		if str(b, "operation") != "open" || err != nil {
@@ -45,7 +56,7 @@ func registerDirectAPI(api apiRegistrar, str apiText) {
 				return nil, support.ErrReplyInterface
 			}
 		}
-		return remMod.openDirect(support.DirectOptions{Access: access, Login: str(b, "login"), Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours, Port: port, ReplyVia: via})
+		return remMod.openDirect(support.DirectOptions{Access: access, Minutes: minutes, SessionKey: str(b, "sessionKey"), Login: str(b, "login"), Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours, Port: port, ReplyVia: via})
 	})
 }
 

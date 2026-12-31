@@ -14,7 +14,7 @@ import (
 	"vpnguard/internal/storage"
 )
 
-const Version = "1.9.200"
+const Version = "1.9.201"
 const BuildID = Version
 
 var (

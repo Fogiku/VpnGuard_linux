@@ -70,7 +70,7 @@ func (s *Session) Close() {
 	}
 	for c := range s.active {
 		// Closing only the Go descriptor would leave the OpenSSH copy alive.
-		if s.DirectMode() == "openssh" {
+		if s.direct != nil && s.direct.login != nil {
 			if tcp, ok := c.Conn.(*net.TCPConn); ok {
 				tcp.CloseRead()
 				tcp.CloseWrite()
@@ -203,7 +203,7 @@ func StartWithTransport(dir string, ttl time.Duration, report func(context.Conte
 func (s *Session) run(cfg *ssh.ServerConfig, cert *tls.Certificate) {
 	if cfg != nil {
 		go s.serveSSH(cfg)
-	} else if s.DirectMode() == "openssh" {
+	} else if s.direct != nil && s.direct.login != nil {
 		go s.serveLogin(s.direct.login)
 	}
 	if s.https != nil {
@@ -211,7 +211,12 @@ func (s *Session) run(cfg *ssh.ServerConfig, cert *tls.Certificate) {
 		server.SetKeepAlivesEnabled(false)
 		var web net.Listener = limited{s.https, s}
 		if cert != nil {
-			web = tls.NewListener(web, &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS13})
+			conf := &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS13}
+			if s.DirectMode() == "combined" {
+				web = mixedWeb(web, conf)
+			} else {
+				web = tls.NewListener(web, conf)
+			}
 		}
 		go func() { defer s.Close(); _ = server.Serve(web) }()
 	}
@@ -305,7 +310,8 @@ func (s *Session) snapshot() ([]byte, bool) {
 func (s *Session) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if s.DirectMode() == "probe" || (s.DirectMode() == "sealed" && r.RequestURI == "/") {
+	sealed := s.DirectMode() == "sealed" || (s.DirectMode() == "combined" && r.TLS == nil)
+	if s.DirectMode() == "probe" || (sealed && r.RequestURI == "/") {
 		s.serveCheck(w, r)
 		return
 	}
@@ -313,7 +319,7 @@ func (s *Session) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if s.DirectMode() == "sealed" && r.Method == "POST" && s.direct.access.Check != nil {
+	if sealed && r.Method == "POST" && s.direct.access.Check != nil {
 		if name, ok := strings.CutPrefix(r.RequestURI, commandPrefix); ok && name != "report" && slices.Contains(s.DiagnosticCommands(), name) {
 			s.serveSealed(w, r, name)
 			return
@@ -323,7 +329,7 @@ func (s *Session) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if s.DirectMode() == "sealed" {
+	if sealed {
 		s.serveSealed(w, r, "report")
 		return
 	}

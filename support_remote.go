@@ -85,7 +85,7 @@ func (m *remoteMod) trackSupport(s *support.Session) {
 	if s.DirectMode() == "probe" {
 		Decide("INFO", "Публичная проверка TCP %d включена до %s", s.CheckPort(), s.End().Format(time.RFC3339))
 	} else {
-		if s.DirectMode() == "openssh" {
+		if s.DirectMode() == "openssh" || s.DirectMode() == "combined" {
 			Decide("WARN", "Открыт вход в Linux через OpenSSH до %s", s.End().Format(time.RFC3339))
 		} else if slices.Contains(s.DiagnosticCommands(), "refresh") {
 			Decide("WARN", "Разрешён запуск диагностических тестов (%s) до %s", s.DirectMode(), s.End().Format(time.RFC3339))
@@ -142,7 +142,7 @@ func (m *remoteMod) protectedStatus() {
 			transport = "Tailscale · " + transport
 		}
 		rights := "Только чтение."
-		if s.DirectMode() == "openssh" {
+		if s.DirectMode() == "openssh" || s.DirectMode() == "combined" {
 			transport = "OpenSSH"
 			rights = "Полный вход в Linux с правами выбранного пользователя."
 		}
@@ -151,6 +151,10 @@ func (m *remoteMod) protectedStatus() {
 			if slices.Contains(names, "refresh") {
 				rights = "Разрешены чтение и запуск диагностических тестов."
 			}
+		}
+		if s.DirectMode() == "combined" {
+			transport = "HTTPS + HTTP (VG1) + OpenSSH"
+			rights = "Запуск тестов и полный терминал с правами выбранного пользователя Linux."
 		}
 		m.setSt(0, true, transport+" до "+s.End().Format("02.01 15:04 MST"), rights+" Указаны адреса прослушивания на шлюзе. Перезапуск агента завершит сеанс.", kv...)
 	} else if (filepath.IsAbs(supportMode()) || webTailMode()) && tailscaleEnabled() {

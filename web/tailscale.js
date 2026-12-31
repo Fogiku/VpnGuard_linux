@@ -117,12 +117,13 @@ function directCard(api,esc) {
     <p>С любого IPv4 доступна только страница «Шлюз доступен» по HTTP. Отчёты и управление останутся закрыты.</p></div>`;
   return probe+`<div class="card"><div class="sec">Прямой доступ без Tailscale</div>
     ${api.enabled ? '<p>Сначала выключите доступ по X-Token ниже.</p>' : `<div class="row">
-      <button class="p" data-tail="https">HTTPS · 38473</button>
+      <button class="p" data-tail="combined">Единый доступ · HTTPS + HTTP + OpenSSH</button>
+      <button data-tail="https">HTTPS · 38473</button>
       <button data-tail="sealed">Внешний HTTP · 38473</button>
       <button data-tail="ssh">SSH · диагностика · 38474</button>
       <button data-tail="openssh">OpenSSH · терминал Linux · 38474</button>
       <button data-tail="http">HTTP · только на шлюзе</button></div>`}
-    <p>Только OpenSSH открывает терминал Linux. Требуются установленный сервер OpenSSH и уже разрешённый ключ пользователя. Правила маршрутизатора и межсетевого экрана не меняются.</p></div>`;
+    <p>Единый доступ создаёт один файл и отдельный токен. Для терминала нужен системный OpenSSH. Отдельный режим OpenSSH использует существующие ключи. Правила маршрутизатора и межсетевого экрана не меняются.</p></div>`;
 }
 
 function download(name, body, type='application/json') {
@@ -210,9 +211,9 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
     };
   }
   async function direct(mode) {
-    const id=generation, local=mode==='http', full=mode==='openssh', ssh=mode==='ssh', sealed=mode==='sealed', port=(ssh || full)?38474:38473;
+    const id=generation, local=mode==='http', combined=mode==='combined', full=combined || mode==='openssh', ssh=mode==='ssh', sealed=mode==='sealed', port=(ssh || full)?38474:38473;
     const hint=externalIP ?? ui.data.externalAPI?.externalIPv4 ?? '';
-    const title=full?'OpenSSH':sealed?'Внешний HTTP':mode.toUpperCase();
+    const title=combined?'Единый доступ':full?'OpenSSH':sealed?'Внешний HTTP':mode.toUpperCase();
     const ips=local?[]:await post('support/direct',{operation:'addresses'},true);
     if (!ips || !visible() || id!==generation) return;
     if (!local && !ips.length) return toast('На шлюзе нет активного интерфейса с частным IPv4.',true);
@@ -221,14 +222,19 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       ${local?`<p>Без шифрования, только на самом шлюзе по адресу 127.0.0.1:38473. Не перенаправляйте этот порт в интернет.</p>`:`
       <label>Приём и ответ <select style="max-width:100%" id="direct-via"></select></label>
       <label>Адрес шлюза <select id="direct-bind"></select></label>
-      <p>Выберите интерфейс, на который проброшен TCP ${port}. При потере интерфейса сеанс завершится. Ограничьте источники на маршрутизаторе.</p>
+      <p>Выберите интерфейс, на который проброшен TCP ${combined?'38473 и 38474':port}. При потере интерфейса сеанс завершится. Ограничьте источники на маршрутизаторе.</p>
       <details><summary>Адрес для файла подключения · <span id="direct-address-label"></span></summary>
         <label>Внешний IPv4 без порта (необязательно)<input type="text" id="direct-ip" autocomplete="off" placeholder="Оператор укажет отдельно"></label>
         <p>Можно оставить пустым. Этот адрес не влияет на маршрут ответа.${externalIP==null && hint?' Подставлен IPv4 из настроек WireGuard Server. Проверьте, что это тот же роутер.':''}</p>
       </details>
       ${full?`<label>Пользователь Linux<input id="direct-login" maxlength="32" autocomplete="off" placeholder="Имя существующей учётной записи"></label>
-        <p>Полноценный терминал, запуск команд и SFTP в пределах прав пользователя. Разрешённые ключи определяет системный OpenSSH. Вход root и пароли отключены. Ограничьте источники на маршрутизаторе.</p>
-        <label><input id="direct-consent" type="checkbox" autocomplete="off"> Разрешаю вход в Linux через TCP 38474 на один час</label>`:sealed?`<p>Без TLS. Запрос заверяется кодом HMAC, отчёт шифруется AES-GCM. Адрес, имя команды и время видны в сети. Нужен клиент VpnGuard для HTTP, на главной странице без ключа откроется проверка соединения. Для отчёта требуется ключ.</p>
+        ${combined?`<p>HTTP с шифрованием отчёта и HTTPS на TCP 38473. OpenSSH на TCP 38474 даёт терминал и SFTP с правами пользователя, включая его права sudo. Оба порта закроются вместе.</p>
+        <details open><summary>Разрешение владельца</summary>
+        <p>Один раз под выбранным пользователем Linux разрешите панели выдавать временные ключи. Выполните в терминале без sudo</p>
+        <code style="overflow-wrap:anywhere;user-select:all">install -Dm600 /dev/null ~/.ssh/vpnguard-allow-session</code>
+        <p>Удаление этого файла отзывает разрешение. Используйте доверенную панель и ограничьте вход на маршрутизаторе.</p></details>
+        <label><input id="direct-consent" type="checkbox" autocomplete="off"> Разрешаю запуск тестов и полный вход в Linux на указанный срок</label>`:`<p>Полноценный терминал, запуск команд и SFTP в пределах прав пользователя. Разрешённые ключи определяет системный OpenSSH. Вход root и пароли отключены. Ограничьте источники на маршрутизаторе.</p>
+        <label><input id="direct-consent" type="checkbox" autocomplete="off"> Разрешаю вход в Linux через TCP 38474 на один час</label>`}`:sealed?`<p>Без TLS. Запрос заверяется кодом HMAC, отчёт шифруется AES-GCM. Адрес, имя команды и время видны в сети. Нужен клиент VpnGuard для HTTP, на главной странице без ключа откроется проверка соединения. Для отчёта требуется ключ.</p>
         <label>Открытый ключ X25519 оператора<input type="text" id="direct-key" placeholder="Base64, 44 символа" maxlength="44" autocomplete="off"></label>
         <p>Получите публичный ключ у оператора. Не вводите токен, закрытый ключ или ключ Tailscale.</p>`:ssh?`<p>По умолчанию доступны отчёт и разделы диагностики. Команда commands покажет разрешённые запросы. Системный SSH и командная оболочка закрыты.</p>
         <label>Открытый ключ оператора <input type="text" id="direct-key" placeholder="ssh-ed25519 …" maxlength="1024" autocomplete="off"></label>`:
@@ -237,10 +243,10 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
         <label><input id="direct-checks" type="checkbox" autocomplete="off"> Разрешить запуск диагностических тестов на 1 час</label>
         <p>Оператор сможет проверить DNS и доступные выходы, проверить наблюдатель, процессы и службы Core, получить счётчики ошибок и запустить штатную диагностику. Тесты создают сетевой трафик. Изменение настроек и перезапуск служб недоступны.</p>
       </div>`:''}
-      <label>Срок доступа <select id="direct-ttl" ${full?'disabled':''}><option value="1">1 час</option><option value="6">6 часов</option><option value="24">24 часа</option></select></label>
+      ${combined?'<label>Срок доступа в минутах · 1–1440 <input id="direct-ttl" type="number" inputmode="numeric" min="1" max="1440" step="1" value="60" required></label>':`<label>Срок доступа <select id="direct-ttl" ${full?'disabled':''}><option value="1">1 час</option><option value="6">6 часов</option><option value="24">24 часа</option></select></label>`}
       <p>После окончания срока или перезапуска доступ закроется.</p>
       </div>
-      <div class="row"><button id="direct-start" class="p">Открыть ${title} и скачать данные</button><button id="direct-cancel">Отмена</button></div>`);
+      <div class="row"><button id="direct-start" class="p">${combined?'Открыть доступ и скачать файл':'Открыть '+title+' и скачать данные'}</button><button id="direct-cancel">Отмена</button></div>`);
     if(!local){
       const ip=$('direct-ip');
       ip.value=hint;
@@ -267,6 +273,13 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
         if(!/^[a-zA-Z_][a-zA-Z0-9_-]{0,31}$/.test(options.login) || options.login==='root')return toast('Укажите пользователя Linux кроме root',true);
         options.hours='1';
         options.confirm='linux-login';
+        if(combined){
+          const raw=$('direct-ttl').value;
+          if(!/^[0-9]{1,4}$/.test(raw) || +raw<1 || +raw>1440)return toast('Укажите целое число минут от 1 до 1440',true);
+          delete options.hours;
+          options.minutes=raw;
+          options.confirm='combined-login';
+        }
       }
       if((ssh || sealed) && $('direct-checks').checked){
         options.confirm='run-diagnostics';
@@ -296,7 +309,9 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
     creating=true;
     btn.disabled=true;
     try {
-      const {token,digest}=['ssh','sealed','openssh'].includes(options.mode)?{}:await makeToken(globalThis.crypto);
+      const keys=options.mode==='combined'?(await import('./combined.js')).combinedKeys(globalThis.crypto):null;
+      if(keys)Object.assign(options,keys.request);
+      const {token,digest}=keys?{digest:keys.request.digest}:['ssh','sealed','openssh'].includes(options.mode)?{}:await makeToken(globalThis.crypto);
       if(id!==generation || !visible() || !btn.isConnected)return;
       const info=await post(options.mode?'support/direct':'tailscale',{...options,digest},true);
       if(!info)return;
@@ -304,6 +319,28 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       if(options.bind){
         probeVia=options.replyVia || '';
         externalIP=options.external;
+      }
+      if(keys){
+        const file=JSON.stringify(keys.connection(info),null,2);
+        const save=()=>download('vpnguard-session.json',file);
+        modal(`<div class="sec">Единый доступ до ${esc(new Date(info.expiresAt).toLocaleString('ru-RU'))}</div>
+          <p>HTTPS и HTTP · 38473. OpenSSH · 38474 · ${esc(info.login)}. Закрытие окна не отключает доступ.</p>
+          <p>Передайте оператору файл и отдельно секретный токен по защищённому каналу. С обоими реквизитами можно управлять системой. После закрытия окна токен восстановить нельзя.</p>
+          ${info.localTarget?'<p>Для подключения извне также сообщите адрес маршрутизатора.</p>':''}
+          <label>Токен сеанса<input id="session-token" type="password" autocomplete="off" readonly></label>
+          <div class="row"><button id="session-copy" class="p">Копировать токен</button><button id="session-show">Показать</button>
+          <button id="session-save">Скачать файл ещё раз</button><button id="session-done">Закрыть окно</button></div>`);
+        const field=$('session-token');
+        field.value=keys.token;
+        $('session-show').onclick=()=>{field.type=field.type==='text'?'password':'text';$('session-show').textContent=field.type==='text'?'Скрыть':'Показать';};
+        $('session-copy').onclick=async()=>{
+          try{await navigator.clipboard.writeText(keys.token);toast('Токен скопирован');}
+          catch{field.type='text';$('session-show').textContent='Скрыть';field.select();toast(document.execCommand('copy')?'Токен скопирован':'Скопируйте выделенный токен');}
+        };
+        $('session-save').onclick=save;
+        $('session-done').onclick=()=>{field.value='';closeModal();};
+        save();
+        return;
       }
       const bundle=connectionFile(info,token);
       const web=bundle.https || bundle.http;
@@ -358,7 +395,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       } finally {creating=false;btn.disabled=false;}
       return;
     }
-    if(['http','https','ssh','openssh','sealed'].includes(op))return direct(op);
+    if(['http','https','ssh','openssh','sealed','combined'].includes(op))return direct(op);
     if(op==='quick')return startSession(btn,{operation:'quick'});
     if(op==='export'){
       btn.disabled=true;
