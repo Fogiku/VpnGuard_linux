@@ -188,7 +188,10 @@ func isolatedTrial(ctx context.Context, f *os.File) string {
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect",
 		"-p", "DynamicUser=yes", "-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes", "-p", "PrivateDevices=yes",
 		"-p", "NoNewPrivileges=yes", "-p", "CapabilityBoundingSet=", "-p", "ProtectSystem=strict", "-p", "ProtectHome=yes",
-		"-p", "InaccessiblePaths=-/etc/vpnguard -/var/lib/vpnguard", "-p", "RestrictAddressFamilies=none",
+		"-p", "InaccessiblePaths=-/etc/vpnguard -/var/lib/vpnguard",
+		// systemd 255 treats "none" as an invalid address family over D-Bus.
+		// Block socket creation via seccomp and verify it before unpacking.
+		"-p", "SystemCallFilter=~@network-io", "-p", "SystemCallErrorNumber=EPERM",
 		"-p", "MemoryMax=320M", "-p", "CPUQuota=75%", "-p", "TasksMax=48", "-p", "RuntimeMaxSec=100s",
 		"-p", "TimeoutStopSec=5s", "-p", "KillMode=control-group", "--", "/usr/bin/python3", "-I", "-B", "-c", coreTrialScript)
 	cmd.Stdin = f

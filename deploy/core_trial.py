@@ -1,10 +1,12 @@
 """Isolated trial. Read a pinned distribution on stdin, never load gateway data."""
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import selectors
+import socket
 import subprocess
 import sys
 import tarfile
@@ -100,6 +102,12 @@ def trial(stream):
     stage = "isolation"
     try:
         require(os.geteuid() != 0 and os.getegid() != 0 and 0 not in os.getgroups())
+        for family in (socket.AF_INET, socket.AF_UNIX):
+            try:
+                with socket.socket(family, socket.SOCK_STREAM):
+                    return "isolation"
+            except OSError as exc:
+                require(exc.errno == errno.EPERM)
         arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
         os.umask(0o077)
         with tempfile.TemporaryDirectory() as tmp:

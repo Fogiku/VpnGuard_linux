@@ -146,8 +146,14 @@ func (s *Session) handleLogin(a *systemLogin, c *tracked) {
 	cmd.Stdin, cmd.Stdout = fd, fd
 	cmd.Stderr = os.Stderr
 	s.audit("OpenSSH connection")
-	if err := cmd.Run(); err != nil {
-		s.audit("OpenSSH ended with error")
+	if err := cmd.Start(); err != nil {
+		s.audit("OpenSSH start failed")
+		return
+	}
+	// The exit status of the inetd process does not indicate whether a user
+	// logged in. Only sshd's own journal can confirm authentication.
+	if err := cmd.Wait(); err != nil && s.ctx.Err() == nil {
+		s.audit("OpenSSH disconnected (see sshd journal)")
 	} else {
 		s.audit("OpenSSH connection closed")
 	}
