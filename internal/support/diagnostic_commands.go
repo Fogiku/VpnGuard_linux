@@ -21,7 +21,7 @@ func (a DiagnosticsAccess) commands() []string {
 		names = append(names, "commands", "status", "network", "resources", "events", "egress", "flows", "core", "checks", "issues", "telemetry", "services")
 	}
 	if a.Check != nil {
-		names = append(names, "dns-check", "egress-check", "refresh")
+		names = append(names, "dns-check", "egress-check", "core-debug", "refresh")
 	}
 	return names
 }
@@ -76,7 +76,7 @@ func (s *Session) diagnosticRequest(name string) ([]byte, bool) {
 	switch name {
 	case "commands":
 		value = names
-	case "dns-check", "egress-check", "refresh":
+	case "dns-check", "egress-check", "core-debug", "refresh":
 		s.audit(protocol + " " + name + " started")
 		value, err = s.direct.access.Check(ctx, name)
 	default:

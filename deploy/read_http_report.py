@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 PATH = "/v1/diagnostics/report"
 COMMANDS = ("commands", "status", "network", "resources", "events", "egress", "flows", "core", "checks",
-            "issues", "services", "telemetry", "dns-check", "egress-check", "refresh")
+            "issues", "services", "telemetry", "dns-check", "egress-check", "core-debug", "refresh")
 
 
 class NoRedirect(HTTPRedirectHandler):

@@ -74,6 +74,11 @@ func supportCheck(ctx context.Context, name string) (any, error) {
 		return nil, errDiagnosticsBusy
 	}
 	switch name {
+	case "core-debug":
+		if !allow("support.core-debug", 1, 10*time.Second) {
+			return nil, errDiagnosticsBusy
+		}
+		return supportCoreDebug(ctx), ctx.Err()
 	case "refresh":
 		if !supportRefreshing.CompareAndSwap(false, true) {
 			return nil, errDiagnosticsBusy

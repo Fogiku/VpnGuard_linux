@@ -173,44 +173,92 @@ type coreObservation struct {
 }
 
 func observeCore(now time.Time) *coreObservation {
+	live, _ := inspectCore(now)
+	return live
+}
+
+// The diagnostic reason is a fixed tag. Never forward a path, OS error or
+// arbitrary controller state from the host to a remote operator.
+func inspectCore(now time.Time) (*coreObservation, string) {
 	dir := os.Getenv("VPNGUARD_OBSERVATION_DIR")
+	if dir == "" {
+		return nil, "not_configured"
+	}
 	if !filepath.IsAbs(dir) {
-		return nil
+		return nil, "invalid_directory"
+	}
+	st, e := os.Lstat(dir)
+	if errors.Is(e, os.ErrNotExist) {
+		return nil, "directory_missing"
+	}
+	if e != nil {
+		return nil, "directory_unavailable"
+	}
+	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+		return nil, "unsafe_directory"
 	}
 	root, e := os.OpenRoot(dir)
 	if e != nil {
-		return nil
+		return nil, "directory_unavailable"
 	}
 	defer root.Close()
 	info, e := root.Lstat("latest.json")
-	if e != nil || !info.Mode().IsRegular() || info.Size() > 65536 || info.Mode().Perm()&0077 != 0 {
-		return nil
+	if errors.Is(e, os.ErrNotExist) {
+		return nil, "snapshot_missing"
+	}
+	if e != nil {
+		return nil, "snapshot_unavailable"
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return nil, "unsafe_snapshot"
+	}
+	if info.Size() > 65536 {
+		return nil, "oversized"
 	}
 	f, e := root.Open("latest.json")
 	if e != nil {
-		return nil
+		return nil, "snapshot_unavailable"
 	}
 	defer f.Close()
 	opened, e := f.Stat()
-	if e != nil || !os.SameFile(info, opened) {
-		return nil
+	if e != nil || !os.SameFile(info, opened) || opened.Mode().Perm()&0077 != 0 {
+		return nil, "snapshot_changed"
 	}
 	data, e := io.ReadAll(io.LimitReader(f, 65537))
+	if e != nil {
+		return nil, "snapshot_unavailable"
+	}
 	if len(data) > 65536 {
-		return nil
+		return nil, "oversized"
 	}
 	var r struct {
 		State string
 		Live  *coreObservation
 	}
-	if e != nil || json.Unmarshal(data, &r) != nil || r.State != "online" || r.Live == nil {
-		return nil
+	if json.Unmarshal(data, &r) != nil {
+		return nil, "invalid_snapshot"
+	}
+	switch r.State {
+	case "online":
+		if r.Live == nil {
+			return nil, "missing_live"
+		}
+	case "listening", "offline", "revoked":
+		return nil, r.State
+	default:
+		return nil, "invalid_state"
 	}
 	live := r.Live
-	if live.AtMS < now.Add(-15*time.Second).UnixMilli() || live.AtMS > now.UnixMilli() || live.Rights.Queued < 0 || live.Rights.QueueLimit < 1 || live.Rights.QueueLimit > 64 || live.Rights.Queued > live.Rights.QueueLimit {
-		return nil
+	if live.AtMS < now.Add(-15*time.Second).UnixMilli() {
+		return nil, "stale"
 	}
-	return live
+	if live.AtMS > now.UnixMilli() {
+		return nil, "future"
+	}
+	if live.Rights.Queued < 0 || live.Rights.QueueLimit < 1 || live.Rights.QueueLimit > 64 || live.Rights.Queued > live.Rights.QueueLimit {
+		return nil, "invalid_queue"
+	}
+	return live, "online"
 }
 
 // Snapshot the fixed event ring without the cursor or free-form journal text.

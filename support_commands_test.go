@@ -55,7 +55,7 @@ func TestSupportCommandsLimitData(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for _, name := range []string{"dns-check", "egress-check", "refresh", "anything"} {
+	for _, name := range []string{"dns-check", "egress-check", "core-debug", "refresh", "anything"} {
 		if _, err := supportCheck(ctx, name); err == nil {
 			t.Fatal("ran after cancellation", name)
 		}

@@ -40,6 +40,11 @@ func testDiagnosticListener(t *testing.T, o DirectOptions) (*Session, PublicInfo
 }
 
 func TestDirectSSHCommands(t *testing.T) {
+	for _, name := range []string{"dns-check", "core-debug"} {
+		t.Run(name, func(t *testing.T) { checkSSHCommand(t, name) })
+	}
+}
+func checkSSHCommand(t *testing.T, command string) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -81,10 +86,10 @@ func TestDirectSSHCommands(t *testing.T) {
 				t.Fatal(cmd, err, string(data))
 			}
 		}
-		for _, bad := range []string{"shell", "refresh --force", "status\nid", "dns-check example.org", "fix:sys.time", "meduza.reconnect"} {
+		for _, bad := range []string{"shell", "refresh --force", "status\nid", "dns-check example.org", "core-debug --all", "fix:sys.time", "meduza.reconnect"} {
 			call(bad, false)
 		}
-		call("dns-check", active)
+		call(command, active)
 		call("status", !active)
 		if calls.Load() != 1 {
 			t.Fatal("wrong handler count", calls.Load())
@@ -97,6 +102,11 @@ func TestDirectSSHCommands(t *testing.T) {
 }
 
 func TestDirectSealedCommands(t *testing.T) {
+	for _, name := range []string{"dns-check", "core-debug"} {
+		t.Run(name, func(t *testing.T) { checkSealedCommand(t, name) })
+	}
+}
+func checkSealedCommand(t *testing.T, command string) {
 	private, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +121,7 @@ func TestDirectSealedCommands(t *testing.T) {
 		s, info := testDiagnosticListener(t, DirectOptions{Mode: "sealed", Operator: base64.StdEncoding.EncodeToString(private.PublicKey().Bytes()), Hours: 1, Access: access})
 		addr, _ := s.Endpoints()
 		keys := operatorKeysForTest(t, private, info.ServerKey)
-		path := commandPrefix + "dns-check"
+		path := commandPrefix + command
 		stamp, nonce := time.Now().Unix(), strings.Repeat("3b", 16)
 		aad := fmt.Appendf(nil, "POST\n%s\n%d\n%s", path, stamp, nonce)
 		mac := hmac.New(sha256.New, keys[:32])
