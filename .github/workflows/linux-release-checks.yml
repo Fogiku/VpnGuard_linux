@@ -42,7 +42,7 @@ jobs:
             exit 1
           }
           sudo install -o vgtestlogin -g vgtestlogin -m 600 /dev/null /home/vgtestlogin/.ssh/vpnguard-allow-session
-          sudo env VG201_COMBINED=1 VG201_NODE="$(command -v node)" VG200_HOSTED_KEY="$RUNNER_TEMP/trialkey" "$RUNNER_TEMP/ssh.test" -test.timeout=90s -test.v -test.run '^TestHostedCombined$'
+          (cd internal/support && sudo env VG201_COMBINED=1 VG201_NODE="$(command -v node)" VG200_HOSTED_KEY="$RUNNER_TEMP/trialkey" "$RUNNER_TEMP/ssh.test" -test.timeout=90s -test.v -test.run '^TestHostedCombined$')
           sudo env VG200_HOSTED_TRIAL=1 "$RUNNER_TEMP/trial.test" -test.timeout=260s -test.v -test.run '^TestTrialHosted$'
   core-runtime:
     strategy:
