@@ -35,6 +35,9 @@ export function connectionFile(info, token) {
   }
   if (info.localTarget && !info.sealed) file.localTarget=true;
   if (info.ssh) file.ssh={endpoint:info.ssh,user:'diagnostics',command:'report',hostKey:info.hostKey};
+  if (info.network==='direct' && (file.ssh || file.sealed) && info.diagnosticCommands?.length) {
+    file.commands=info.diagnosticCommands;
+  }
   return file;
 }
 
@@ -211,7 +214,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
     const ips=local?[]:await post('support/direct',{operation:'addresses'},true);
     if (!ips || !visible() || id!==generation) return;
     if (!local && !ips.length) return toast('На шлюзе нет активного интерфейса с частным IPv4.',true);
-    modal(`<div class="sec">${title} · чтение отчёта</div>
+    modal(`<div class="sec">${title} · ${ssh || sealed ? "диагностика" : "чтение отчёта"}</div>
       <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:10px">
       ${local?`<p>Без шифрования, только на самом шлюзе по адресу 127.0.0.1:38473. Не перенаправляйте этот порт в интернет.</p>`:`
       <label>Приём и ответ <select style="max-width:100%" id="direct-via"></select></label>
@@ -221,11 +224,15 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
         <label>Внешний IPv4 без порта (необязательно)<input type="text" id="direct-ip" autocomplete="off" placeholder="Оператор укажет отдельно"></label>
         <p>Можно оставить пустым. Этот адрес не влияет на маршрут ответа.${externalIP==null && hint?' Подставлен IPv4 из настроек WireGuard Server. Проверьте, что это тот же роутер.':''}</p>
       </details>
-      ${sealed?`<p>Без TLS. Запрос заверяется кодом HMAC, отчёт шифруется AES-GCM. Адрес и время запроса видны в сети. Нужен клиент VpnGuard для HTTP, на главной странице без ключа откроется проверка соединения. Для отчёта требуется ключ.</p>
+      ${sealed?`<p>Без TLS. Запрос заверяется кодом HMAC, отчёт шифруется AES-GCM. Адрес, имя команды и время видны в сети. Нужен клиент VpnGuard для HTTP, на главной странице без ключа откроется проверка соединения. Для отчёта требуется ключ.</p>
         <label>Открытый ключ X25519 оператора<input type="text" id="direct-key" placeholder="Base64, 44 символа" maxlength="44" autocomplete="off"></label>
-        <p>Получите публичный ключ у оператора. Не вводите токен, закрытый ключ или ключ Tailscale.</p>`:ssh?`<p>Только команда report. Системный SSH не используется. Закрытый ключ остаётся у оператора.</p>
+        <p>Получите публичный ключ у оператора. Не вводите токен, закрытый ключ или ключ Tailscale.</p>`:ssh?`<p>По умолчанию доступны отчёт и разделы диагностики. Команда commands покажет разрешённые запросы. Системный SSH и командная оболочка закрыты.</p>
         <label>Открытый ключ оператора <input type="text" id="direct-key" placeholder="ssh-ed25519 …" maxlength="1024" autocomplete="off"></label>`:
         '<p>Шлюз создаст временный сертификат для адреса из файла. Оператор проверяет сертификат до отправки токена.</p>'}`}
+      ${ssh || sealed?`<div>
+        <label><input id="direct-checks" type="checkbox" autocomplete="off"> Разрешить запуск диагностических тестов на 1 час</label>
+        <p>Оператор сможет проверить DNS и доступные выходы, запустить штатную диагностику и получить результаты. Тесты создают сетевой трафик. Изменение настроек и перезапуск служб недоступны.</p>
+      </div>`:''}
       <label>Срок доступа <select id="direct-ttl"><option value="1">1 час</option><option value="6">6 часов</option><option value="24">24 часа</option></select></label>
       <p>После окончания срока или перезапуска доступ закроется.</p>
       </div>
@@ -238,9 +245,22 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       const routes=reportRoutes(ips,ui.data.externalAPI?.probeInterfaces);
       bindReportRoute(routes,probeVia,$('direct-via'),$('direct-bind'),$('direct-start'));
     }
+    if(ssh || sealed){
+      const checks=$('direct-checks'), ttl=$('direct-ttl');
+      checks.checked=false;
+      checks.onchange=()=>{
+        if(checks.checked)ttl.value='1';
+        ttl.disabled=checks.checked;
+        $('direct-start').textContent=checks.checked?'Разрешить тесты и скачать данные':'Открыть '+title+' и скачать данные';
+      };
+    }
     $('direct-cancel').onclick=closeModal;
     $('direct-start').onclick=async ev=>{
       const options={operation:'open',mode,confirm:'read-report',hours:$('direct-ttl').value};
+      if((ssh || sealed) && $('direct-checks').checked){
+        options.confirm='run-diagnostics';
+        options.hours='1';
+      }
       if (!local){
         options.bind=$('direct-bind').value;
         if(!options.bind)return toast('Выберите доступный адрес шлюза',true);
@@ -288,7 +308,8 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
         </details>`:''}
         ${checkLink(info.checkURL,esc)}
         ${info.sealed?'<p>Внешний HTTP · зашифрованный отчёт</p><p>'+esc(bundle.sealed.url || 'TCP 38473 · внешний адрес указывается отдельно')+'</p><p>Передайте оператору vpnguard-http.json. В файле срок и открытый ключ шлюза. Закрытых ключей и токенов в нём нет.</p>':''}
-        ${info.ssh?'<p>SSH · '+esc(info.ssh)+' · пользователь diagnostics · команда report</p><p>Публичный ключ сервера для сверки</p><pre>'+esc(info.hostKey)+'</pre>':''}
+        ${info.ssh?'<p>SSH · '+esc(info.ssh)+' · пользователь diagnostics</p><p>Публичный ключ сервера для сверки</p><pre>'+esc(info.hostKey)+'</pre>':''}
+        ${bundle.commands?`<p>Доступные команды · ${esc(bundle.commands.join(', '))}</p>`:''}
         <button id="tail-access" class="p">Скачать данные подключения</button>
         <p>Закрытие окна не завершает сеанс. Для отзыва нажмите «${options.mode?'Закрыть прямой доступ':'Отключить HTTPS и SSH'}».</p>
         <button id="tail-done">Закрыть окно</button>`);

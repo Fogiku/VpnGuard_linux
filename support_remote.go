@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -84,7 +85,11 @@ func (m *remoteMod) trackSupport(s *support.Session) {
 	if s.DirectMode() == "probe" {
 		Decide("INFO", "Публичная проверка TCP %d включена до %s", s.CheckPort(), s.End().Format(time.RFC3339))
 	} else {
-		Decide("WARN", "Защищённая диагностика включена до %s", s.End().Format(time.RFC3339))
+		if slices.Contains(s.DiagnosticCommands(), "refresh") {
+			Decide("WARN", "Разрешён запуск диагностических тестов (%s) до %s", s.DirectMode(), s.End().Format(time.RFC3339))
+		} else {
+			Decide("WARN", "Защищённая диагностика включена до %s", s.End().Format(time.RFC3339))
+		}
 	}
 }
 
@@ -134,7 +139,14 @@ func (m *remoteMod) protectedStatus() {
 		if s.Tailscale() {
 			transport = "Tailscale · " + transport
 		}
-		m.setSt(0, true, transport+" до "+s.End().Format("02.01 15:04 MST"), "Только чтение. Указаны адреса прослушивания на шлюзе. Перезапуск агента завершит сеанс.", kv...)
+		rights := "Только чтение."
+		if names := s.DiagnosticCommands(); len(names) > 1 {
+			kv = append(kv, [2]string{"Доступные команды", strings.Join(names, ", ")})
+			if slices.Contains(names, "refresh") {
+				rights = "Разрешены чтение и запуск диагностических тестов."
+			}
+		}
+		m.setSt(0, true, transport+" до "+s.End().Format("02.01 15:04 MST"), rights+" Указаны адреса прослушивания на шлюзе. Перезапуск агента завершит сеанс.", kv...)
 	} else if (filepath.IsAbs(supportMode()) || webTailMode()) && tailscaleEnabled() {
 		m.setSt(-1, false, "Tailscale · сеанс закрыт", "При открытии сеанса проверяются адрес tailscale0, сертификат, ключи и доступность портов.")
 	} else if filepath.IsAbs(supportMode()) {

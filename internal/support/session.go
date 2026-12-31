@@ -1,4 +1,4 @@
-// Package support exposes one bounded, read-only snapshot on dedicated sockets.
+// Package support exposes bounded reports and optional authenticated checks on dedicated sockets.
 // It never mounts the agent's HTTP mux or invokes a shell.
 package support
 
@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,8 @@ const Path = "/v1/diagnostics/report"
 var ErrConfig = errors.New("invalid or unavailable support configuration")
 
 type Session struct {
+	diagnosticBusy     bool
+	diagnosticNext     time.Time
 	direct             *directAccess
 	window             time.Time
 	attempts           map[netip.Addr]int
@@ -297,12 +300,22 @@ func (s *Session) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveCheck(w, r)
 		return
 	}
-	if r.Method != "GET" || r.RequestURI != Path || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if s.DirectMode() == "sealed" && r.Method == "POST" && s.direct.access.Check != nil {
+		if name, ok := strings.CutPrefix(r.RequestURI, commandPrefix); ok && name != "report" && slices.Contains(s.DiagnosticCommands(), name) {
+			s.serveSealed(w, r, name)
+			return
+		}
+	}
+	if r.Method != "GET" || r.RequestURI != Path {
 		http.NotFound(w, r)
 		return
 	}
 	if s.DirectMode() == "sealed" {
-		s.serveSealed(w, r)
+		s.serveSealed(w, r, "report")
 		return
 	}
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")

@@ -24,19 +24,20 @@ import (
 // The browser supplies a token digest and optionally a public SSH key.
 // Neither operator secret is accepted or stored on the gateway.
 type PublicInfo struct {
-	LocalTarget bool      `json:"localTarget,omitempty"`
-	ReplyVia    string    `json:"replyVia,omitempty"`
-	CheckPort   int       `json:"checkPort,omitempty"`
-	CheckURL    string    `json:"checkURL,omitempty"`
-	Sealed      string    `json:"sealed,omitempty"`
-	ServerKey   string    `json:"serverKey,omitempty"`
-	ExpiresAt   time.Time `json:"expiresAt"`
-	Certificate string    `json:"certificate,omitempty"`
-	HostKey     string    `json:"hostKey,omitempty"`
-	HTTPS       string    `json:"https,omitempty"`
-	HTTP        string    `json:"http,omitempty"`
-	Network     string    `json:"network,omitempty"`
-	SSH         string    `json:"ssh,omitempty"`
+	DiagnosticCommands []string  `json:"diagnosticCommands,omitempty"`
+	LocalTarget        bool      `json:"localTarget,omitempty"`
+	ReplyVia           string    `json:"replyVia,omitempty"`
+	CheckPort          int       `json:"checkPort,omitempty"`
+	CheckURL           string    `json:"checkURL,omitempty"`
+	Sealed             string    `json:"sealed,omitempty"`
+	ServerKey          string    `json:"serverKey,omitempty"`
+	ExpiresAt          time.Time `json:"expiresAt"`
+	Certificate        string    `json:"certificate,omitempty"`
+	HostKey            string    `json:"hostKey,omitempty"`
+	HTTPS              string    `json:"https,omitempty"`
+	HTTP               string    `json:"http,omitempty"`
+	Network            string    `json:"network,omitempty"`
+	SSH                string    `json:"ssh,omitempty"`
 }
 
 func WebFiles(digest, operator string, httpsPort, sshPort int) (string, PublicInfo, error) {

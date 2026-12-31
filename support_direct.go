@@ -22,11 +22,9 @@ func registerDirectAPI(api apiRegistrar, str apiText) {
 			sort.Strings(ips)
 			return ips, nil
 		}
-		confirm := "read-report"
-		if str(b, "mode") == "probe" {
-			confirm = "check-only"
-		}
-		if str(b, "operation") != "open" || str(b, "confirm") != confirm {
+		hours, _ := strconv.Atoi(str(b, "hours"))
+		access, err := directDiagnosticsAccess(str(b, "mode"), str(b, "confirm"), hours)
+		if str(b, "operation") != "open" || err != nil {
 			return nil, errors.New("подтвердите выбранный режим доступа")
 		}
 		if err := requireNoNetplanChange(); err != nil {
@@ -46,8 +44,7 @@ func registerDirectAPI(api apiRegistrar, str apiText) {
 				return nil, support.ErrReplyInterface
 			}
 		}
-		hours, _ := strconv.Atoi(str(b, "hours"))
-		return remMod.openDirect(support.DirectOptions{Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours, Port: port, ReplyVia: via})
+		return remMod.openDirect(support.DirectOptions{Access: access, Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours, Port: port, ReplyVia: via})
 	})
 }
 
@@ -95,10 +92,13 @@ func (m *remoteMod) supportAudit(event string) {
 	}
 	Log("INFO", "Диагностика · %s", event)
 	parts := strings.Fields(event)
-	if len(parts) != 2 {
+	if len(parts) != 2 && !(len(parts) == 3 && (parts[0] == "SSH" || parts[0] == "HTTP+AES" || parts[0] == "Agent")) {
 		return
 	}
 	result := map[string]string{"check": "Проверка доступности", "report": "Отчёт запрошен", "denied": "Отказ в доступе"}[parts[1]]
+	if len(parts) == 3 {
+		result = parts[1] + " · " + map[string]string{"started": "запуск", "completed": "проверка завершена", "ok": "выполнено", "failed": "отказ или ошибка"}[parts[2]]
+	}
 	m.rmu.Lock()
 	defer m.rmu.Unlock()
 	row := []string{time.Now().Format("02.01 15:04:05 MST"), parts[0], result}

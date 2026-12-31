@@ -16,12 +16,14 @@ import (
 // Each session owns one socket. The public NAT address is only used for
 // operator instructions and certificate verification, never for binding.
 type DirectOptions struct {
+	Access                                 DiagnosticsAccess
 	Mode, Bind, External, Digest, Operator string
 	Hours, Port                            int
 	ReplyVia                               string
 }
 
 type directAccess struct {
+	access     DiagnosticsAccess
 	route      *replyRoute
 	checkURL   string
 	checkPort  int
@@ -147,7 +149,13 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	if audit == nil {
 		return nil, info, ErrConfig
 	}
-	d := &directAccess{mode: o.Mode, interfaces: interfaces}
+	if (o.Access.Read != nil || o.Access.Check != nil) && o.Mode != "ssh" && o.Mode != "sealed" {
+		return nil, info, ErrConfig
+	}
+	if o.Access.Check != nil && (o.Access.Read == nil || o.Hours != 1) {
+		return nil, info, ErrConfig
+	}
+	d := &directAccess{mode: o.Mode, interfaces: interfaces, access: o.Access}
 	s := &Session{direct: d, until: time.Now().Add(ttl), done: make(chan struct{}), active: make(map[*tracked]bool), report: report, audit: audit}
 	var external netip.Addr
 	port := "38473"
@@ -241,6 +249,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		}
 		port = "38474"
 		info.HostKey = host.public
+
 		info.SSH = net.JoinHostPort(external.String(), port)
 	} else if o.Mode != "probe" {
 		s.digest, e = hex.DecodeString(o.Digest)
@@ -278,6 +287,9 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		s.https = l
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
+	if o.Access.Read != nil {
+		info.DiagnosticCommands = s.DiagnosticCommands()
+	}
 	info.ExpiresAt = s.until.UTC()
 	info.CheckPort = d.checkPort
 	info.ReplyVia = o.ReplyVia

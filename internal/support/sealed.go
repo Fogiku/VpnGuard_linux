@@ -65,7 +65,9 @@ func newSealedHTTP(operator string) (*sealedHTTP, string, error) {
 	return &sealedHTTP{auth: material[:32], aead: aead, seen: make(map[string]int64)}, base64.StdEncoding.EncodeToString(pub), nil
 }
 
-func (h *sealedHTTP) authorize(header string, now int64) []byte {
+const commandPrefix = "/v1/diagnostics/commands/"
+
+func (h *sealedHTTP) authorize(header, method, uri string, now int64) []byte {
 	// The same authenticated request is the associated data of its reply.
 	value, ok := strings.CutPrefix(header, "VG1 ")
 	if !ok || len(value) > 120 {
@@ -86,7 +88,7 @@ func (h *sealedHTTP) authorize(header string, now int64) []byte {
 	if err != nil {
 		return nil
 	}
-	aad := []byte("GET\n" + Path + "\n" + parts[0] + "\n" + parts[1])
+	aad := []byte(method + "\n" + uri + "\n" + parts[0] + "\n" + parts[1])
 	mac := hmac.New(sha256.New, h.auth)
 	mac.Write(aad)
 	if !hmac.Equal(mac.Sum(nil), sig) {
@@ -106,23 +108,23 @@ func (h *sealedHTTP) authorize(header string, now int64) []byte {
 	return aad
 }
 
-func (s *Session) serveSealed(w http.ResponseWriter, r *http.Request) {
+func (s *Session) serveSealed(w http.ResponseWriter, r *http.Request, name string) {
 	var aad []byte
 	if len(r.Header.Values("Authorization")) == 1 {
-		aad = s.direct.sealed.authorize(r.Header.Get("Authorization"), time.Now().Unix())
+		aad = s.direct.sealed.authorize(r.Header.Get("Authorization"), r.Method, r.RequestURI, time.Now().Unix())
 	}
 	if aad == nil {
 		s.audit("HTTP+AES denied")
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	data, ok := s.snapshot()
+	data, ok := s.diagnosticRequest(name)
 	if !ok {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
 	ciphertext := s.direct.sealed.aead.Seal(nil, nil, data, aad)
-	s.audit("HTTP+AES report")
+
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Write(ciphertext)
 }

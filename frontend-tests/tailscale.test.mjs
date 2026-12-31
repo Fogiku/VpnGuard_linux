@@ -182,3 +182,16 @@ test('operator can supply a separate destination and keep the HTTPS identity',()
   assert.equal(https.https.certificatePEM,'test');
   assert.equal(https.https.url,'https://192.168.10.5:38473/v1/diagnostics/report');
 });
+
+test('direct operator files list only permissions returned for the selected session',()=>{
+  const commands=['report','commands','checks','dns-check','refresh'];
+  for(const mode of ['sealed','ssh']){
+    const info={network:'direct',[mode]:'203.0.113.8:38474',diagnosticCommands:commands,serverKey:'pub',hostKey:'ssh-ed25519 host'};
+    const file=connectionFile(info,'private');
+    assert.deepEqual(file.commands,commands);
+    assert.doesNotMatch(JSON.stringify(file),/private|authorization/);
+    delete info.diagnosticCommands;
+    assert.equal(connectionFile(info).commands,undefined);
+  }
+  assert.equal(connectionFile({network:'tailscale',ssh:'100.64.0.1:38474',diagnosticCommands:commands}).commands,undefined);
+});

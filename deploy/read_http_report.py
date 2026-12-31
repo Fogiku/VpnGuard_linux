@@ -1,4 +1,4 @@
-"""One read-only VpnGuard HTTP report. Python 3.11+ and cryptography >= 42."""
+"""VpnGuard encrypted report or explicitly permitted diagnostic test. Python 3.11+ and cryptography >= 42."""
 import argparse
 import base64
 import datetime
@@ -21,6 +21,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 PATH = "/v1/diagnostics/report"
+COMMANDS = ("commands", "status", "network", "resources", "events", "egress", "flows", "core", "checks",
+            "issues", "services", "telemetry", "dns-check", "egress-check", "refresh")
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -39,14 +41,20 @@ def generate(path):
     print(base64.b64encode(key.public_key().public_bytes_raw()).decode("ascii"))
 
 
-def fetch(key, server, url):
+def fetch(key, server, url, command=None):
+    method, path = "GET", PATH
+    if command is not None:
+        if command not in COMMANDS or not url.endswith(PATH):
+            raise ValueError("invalid command")
+        method, path = "POST", "/v1/diagnostics/commands/" + command
+        url = url[:-len(PATH)] + path
     shared = key.exchange(X25519PublicKey.from_public_bytes(server))
     info = b"vpnguard-http-v1\x00" + server + key.public_key().public_bytes_raw()
     material = HKDF(algorithm=hashes.SHA256(), length=64, salt=None, info=info).derive(shared)
     stamp, nonce = str(int(time.time())), secrets.token_hex(16)
-    aad = f"GET\n{PATH}\n{stamp}\n{nonce}".encode("ascii")
+    aad = f"{method}\n{path}\n{stamp}\n{nonce}".encode("ascii")
     sig = hmac.new(material[:32], aad, hashlib.sha256).hexdigest()
-    request = Request(url, headers={"Authorization": f"VG1 {stamp}.{nonce}.{sig}",
+    request = Request(url, method=method, headers={"Authorization": f"VG1 {stamp}.{nonce}.{sig}",
                                     "Cache-Control": "no-store"})
     with build_opener(NoRedirect()).open(request, timeout=15) as response:
         if response.status != 200 or response.headers.get_content_type() != "application/octet-stream":
@@ -77,8 +85,15 @@ def read(args):
         raise ValueError("session expired")
     key = X25519PrivateKey.from_private_bytes(args.private.read_bytes())
     server = base64.b64decode(record["sealed"]["serverKey"], validate=True)
-    data = fetch(key, server, url)
-    if not isinstance(json.loads(data), dict):
+    command = getattr(args, "command", None)
+    if command is not None:
+        if command not in COMMANDS or command not in record.get("commands", []):
+            raise ValueError("command not permitted in this session")
+        data = fetch(key, server, url, command)
+    else:
+        data = fetch(key, server, url)
+    reply = json.loads(data)
+    if not isinstance(reply, dict) or command is not None and reply.get("command") != command:
         raise ValueError("bad report")
     write_private(args.output, data)
     print("Verified report saved")
@@ -94,6 +109,7 @@ def main():
     request.add_argument("connection", type=Path)
     request.add_argument("address")
     request.add_argument("output", type=Path)
+    request.add_argument("--command", choices=COMMANDS, help="Omit for the full read-only report")
     args = parser.parse_args()
     try:
         if args.action == "keygen":

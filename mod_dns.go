@@ -295,36 +295,10 @@ func (m *dnsModule) Do(id string, args map[string]string) (string, error) {
 	if !reDomain.MatchString(name) {
 		return "", fmt.Errorf("нужен домен без схемы и пути")
 	}
-	packet, err := dnsRequest(name)
+	addresses, err := lookupLocalDNS(context.Background(), name)
 	if err != nil {
 		return "", err
 	}
-	c, err := net.DialTimeout("tcp4", dnsAddress(), time.Second)
-	if err != nil {
-		return "", err
-	}
-	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(8 * time.Second))
-	var size [2]byte
-	binary.BigEndian.PutUint16(size[:], uint16(len(packet)))
-	if _, err = c.Write(append(size[:], packet...)); err != nil {
-		return "", err
-	}
-	if _, err = io.ReadFull(c, size[:]); err != nil {
-		return "", err
-	}
-	reply := make([]byte, int(binary.BigEndian.Uint16(size[:])))
-	if _, err = io.ReadFull(c, reply); err != nil {
-		return "", err
-	}
-	message, err := dnsQuestion(reply, true)
-	if err != nil {
-		return "", err
-	}
-	if message.RCode != 0 {
-		return "", fmt.Errorf("DNS вернул код %d", message.RCode)
-	}
-	addresses, _ := dnsAddresses(message, time.Now())
 	var rows []string
 	for ip, expiry := range addresses {
 		rows = append(rows, fmt.Sprintf("%s (TTL до %d с)", ip, max(0, int(time.Until(expiry).Seconds()))))
@@ -335,6 +309,42 @@ func (m *dnsModule) Do(id string, args map[string]string) (string, error) {
 	}
 	return name + " → " + strings.Join(rows, ", "), nil
 }
+func lookupLocalDNS(ctx context.Context, name string) (map[string]time.Time, error) {
+	packet, err := dnsRequest(name)
+	if err != nil {
+		return nil, err
+	}
+	c, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp4", dnsAddress())
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	_ = c.SetDeadline(time.Now().Add(8 * time.Second))
+	var size [2]byte
+	binary.BigEndian.PutUint16(size[:], uint16(len(packet)))
+	if _, err = c.Write(append(size[:], packet...)); err != nil {
+		return nil, err
+	}
+	if _, err = io.ReadFull(c, size[:]); err != nil {
+		return nil, err
+	}
+	reply := make([]byte, int(binary.BigEndian.Uint16(size[:])))
+	if _, err = io.ReadFull(c, reply); err != nil {
+		return nil, err
+	}
+	message, err := dnsQuestion(reply, true)
+	if err != nil {
+		return nil, err
+	}
+	if message.RCode != 0 {
+		return nil, fmt.Errorf("DNS вернул код %d", message.RCode)
+	}
+	addresses, _ := dnsAddresses(message, time.Now())
+	return addresses, nil
+}
+
 func (m *dnsModule) Metrics() map[string]float64 {
 	if routingDNS == nil {
 		return nil

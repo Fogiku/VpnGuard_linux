@@ -64,16 +64,15 @@ func (s *Session) handleSSH(c net.Conn, cfg *ssh.ServerConfig) {
 		defer channel.Close()
 		for r := range requests {
 			var args struct{ Command string }
-			if r.Type != "exec" || ssh.Unmarshal(r.Payload, &args) != nil || args.Command != "report" {
+			if r.Type != "exec" || ssh.Unmarshal(r.Payload, &args) != nil {
 				r.Reply(false, nil)
 				continue
 			}
-			b, ok := s.snapshot()
+			b, ok := s.diagnosticRequest(args.Command)
 			if !ok {
 				r.Reply(false, nil)
 				return
 			}
-			s.audit("SSH report")
 			if r.Reply(true, nil) != nil {
 				return
 			}
@@ -90,7 +89,7 @@ func (s *Session) handleSSH(c net.Conn, cfg *ssh.ServerConfig) {
 				return
 			}
 			for extra := range channels {
-				extra.Reject(ssh.Prohibited, "one report per connection")
+				extra.Reject(ssh.Prohibited, "one command per connection")
 			}
 			return
 		}
