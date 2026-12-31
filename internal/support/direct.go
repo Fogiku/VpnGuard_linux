@@ -18,9 +18,11 @@ import (
 type DirectOptions struct {
 	Mode, Bind, External, Digest, Operator string
 	Hours, Port                            int
+	ReplyVia                               string
 }
 
 type directAccess struct {
+	probe      *probeRoute
 	checkURL   string
 	checkPort  int
 	sealed     *sealedHTTP
@@ -57,9 +59,9 @@ func DirectAddresses() []string {
 }
 
 func (d *directAccess) valid() bool {
-	// The public, page-only probe is independent of interface changes.
+	// A pinned check must stop if its device disappears or changes identity.
 	if d.mode == "probe" && d.bind == netip.IPv4Unspecified() {
-		return d.checkPort >= 1024 && d.checkPort <= 65535
+		return d.checkPort >= 1024 && d.checkPort <= 65535 && d.probe.valid()
 	}
 	if d.mode == "http" {
 		return d.bind == netip.MustParseAddr("127.0.0.1")
@@ -108,6 +110,9 @@ func StartDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), audit func(string), interfaces func() map[netip.Addr]int, listen func(string, string) (net.Listener, error)) (*Session, PublicInfo, error) {
 	var info PublicInfo
 	ttl := time.Duration(o.Hours) * time.Hour
+	if o.ReplyVia != "" && (o.Mode != "probe" || o.Port == 0 || o.Bind != "" || o.External != "") {
+		return nil, info, ErrConfig
+	}
 	if o.Mode == "probe" {
 		if o.Hours != 0 || o.Digest != "" || o.Operator != "" {
 			return nil, info, ErrConfig
@@ -137,6 +142,14 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		if o.Bind == "" && o.External == "" {
 			if o.Port < 1024 || o.Port > 65535 {
 				return nil, info, ErrConfig
+			}
+			route, err := resolveProbeRoute(o.ReplyVia)
+			if err != nil {
+				return nil, info, err
+			}
+			d.probe = route
+			if route.direct {
+				listen = route.listen
 			}
 			// Only this static page may listen on all IPv4 interfaces.
 			d.bind = netip.IPv4Unspecified()
@@ -216,6 +229,9 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	}
 	l, err := listen("tcp4", net.JoinHostPort(d.bind.String(), port))
 	if err != nil {
+		if errors.Is(err, ErrProbeRoute) {
+			return nil, PublicInfo{}, ErrProbeRoute
+		}
 		return nil, PublicInfo{}, ErrListen
 	}
 	if !d.valid() {
@@ -230,6 +246,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	info.ExpiresAt = s.until.UTC()
 	info.CheckPort = d.checkPort
+	info.ReplyVia = o.ReplyVia
 	s.run(config, cert)
 	return s, info, nil
 }

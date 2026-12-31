@@ -258,6 +258,9 @@ func (l limited) Accept() (net.Conn, error) {
 			conn.Close()
 			continue
 		}
+		if s.direct != nil && s.direct.probe != nil {
+			s.direct.probe.tcp.Add(1)
+		}
 		c := &tracked{conn, s}
 		s.active[c] = true
 		s.mu.Unlock()

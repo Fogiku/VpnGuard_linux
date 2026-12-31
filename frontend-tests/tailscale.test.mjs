@@ -91,7 +91,8 @@ test('port check opens in one request without an address lookup or credentials',
   const calls=[], messages=[];
   const btn={dataset:{tail:'probe'},isConnected:true};
   const input={};
-  const elements={'probe-port':input,page:{querySelectorAll:()=>[btn]}};
+  const via={selectedIndex:0,selectedOptions:[{}]};
+  const elements={'probe-port':input,'probe-via':via,page:{querySelectorAll:()=>[btn]}};
   const ui={page:'remote-api',data:{externalAPI:api}};
   const panel=tailPanel({$:id=>elements[id],ui,esc:String,toast:(...msg)=>messages.push(msg),
     post:async(path,body)=>{calls.push([path,body]);return {checkPort:Number(body.port)};}});
@@ -119,4 +120,23 @@ test('port check opens in one request without an address lookup or credentials',
   assert.deepEqual(calls,[['support/direct',{operation:'open',mode:'probe',confirm:'check-only',port:'41555'}]]);
   assert.equal(btn.disabled,false);
   assert.match(messages.pop()[0],/41555/);
+  for(const id of ['direct','3:eth0']){
+    via.value=id;
+    via.onchange();
+    bind();
+    assert.equal(via.value,id);
+    await btn.onclick();
+    assert.deepEqual(calls.at(-1),['support/direct',{operation:'open',mode:'probe',confirm:'check-only',port:'41555',replyVia:id}]);
+  }
+  via.selectedOptions[0].disabled=true;
+  await btn.onclick();
+  assert.equal(calls.length,3);
+  assert.match(messages.pop()[0],/недоступен/);
+});
+
+test('interface selection shows only escaped device labels in the check form',async()=>{
+  const {esc}=await import('../web/common.js');
+  const html=tailCard({tailWeb:true,probeInterfaces:[{id:'4:en"1',name:'en<1',ipv4:['192.168.1.66','192.168.1.67']}]},{},esc);
+  assert.match(html,/value="4:en&quot;1">en&lt;1 · 192.168.1.66, 192.168.1.67/);
+  assert.doesNotMatch(html,/en<1/);
 });

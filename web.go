@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 	"vpnguard/internal/panelapi"
+	"vpnguard/internal/support"
 )
 
 //go:embed web
@@ -481,7 +482,11 @@ func addPanelDetails(out map[string]any, page string, zones []IngressZone, now t
 		if s := activeSupport.Load(); s != nil {
 			directMode, checkURL = s.DirectMode(), s.CheckURL()
 		}
-		out["externalAPI"] = map[string]any{"checkURL": checkURL, "directMode": directMode, "tailWeb": webTailMode(), "tailBlocked": !webTailMode() && !filepath.IsAbs(supportMode()), "tailscale": tailscaleEnabled(), "enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
+		var probeInterfaces []support.ProbeInterface
+		if !Sim && webTailMode() && !supportRunning() && !remoteOn() {
+			probeInterfaces = support.ProbeInterfaces()
+		}
+		out["externalAPI"] = map[string]any{"probeInterfaces": probeInterfaces, "checkURL": checkURL, "directMode": directMode, "tailWeb": webTailMode(), "tailBlocked": !webTailMode() && !filepath.IsAbs(supportMode()), "tailscale": tailscaleEnabled(), "enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
 	}
 	if page == "" {
 		out["releases"] = releases

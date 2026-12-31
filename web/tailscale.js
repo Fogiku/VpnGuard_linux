@@ -44,8 +44,14 @@ function directCard(api,esc) {
   if (!api.tailWeb || api.running) return '';
   const probe = api.enabled ? '' : `<div class="card" id="probe-card"><div class="sec">Проверка порта</div>
     <div class="row"><label>Порт TCP <input type="number" id="probe-port" inputmode="numeric" min="1024" max="65535" value="38473" required></label>
+      <label>Приём и ответ <select id="probe-via">
+        <option value="">Авто · маршруты Linux</option>
+        <option value="direct">Напрямую · все интерфейсы</option>
+        ${(api.probeInterfaces||[]).map(d=>`<option value="${esc(d.id)}">${esc(d.name)} · ${esc(d.ipv4.join(', '))}</option>`).join('')}
+      </select></label>
       <button class="p" data-tail="probe">Открыть на 15 минут</button></div>
-    <p>На всех IPv4-интерфейсах откроется только страница «Шлюз доступен» по HTTP. Отчёты и управление останутся закрыты.</p></div>`;
+    <p>Для проброса выберите интерфейс с адресом шлюза, на который направлен порт. Тогда и запросы, и ответы пойдут только через него.</p>
+    <p>С любого IPv4 доступна только страница «Шлюз доступен» по HTTP. Отчёты и управление останутся закрыты.</p></div>`;
   return probe+`<div class="card"><div class="sec">Прямой доступ к отчёту без Tailscale</div>
     ${api.enabled ? '<p>Сначала выключите доступ по X-Token ниже.</p>' : `<div class="row">
       <button class="p" data-tail="https">HTTPS · 38473</button>
@@ -177,7 +183,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       await startSession(ev.currentTarget,options);
     };
   }
-  let creating=false, probePort='38473';
+  let creating=false, probePort='38473', probeVia='';
   async function startSession(btn,options) {
     if(creating)return;
     const id=generation;
@@ -224,12 +230,15 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
   async function act(op,btn) {
     if(op==='probe'){
       if(creating || !visible() || !btn.isConnected)return;
-      const port=$('probe-port').value;
+      const port=$('probe-port').value, via=$('probe-via');
+      if(via.selectedIndex<0 || via.selectedOptions[0]?.disabled)return toast('Выбранный интерфейс недоступен. Выберите другой.',true);
+      const options={operation:'open',mode:'probe',confirm:'check-only',port};
+      if(via.value)options.replyVia=via.value;
       if(!/^[0-9]{4,5}$/.test(port) || +port<1024 || +port>65535)return toast('Укажите TCP-порт от 1024 до 65535',true);
       creating=true;
       btn.disabled=true;
       try {
-        const info=await post('support/direct',{operation:'open',mode:'probe',confirm:'check-only',port},true);
+        const info=await post('support/direct',options,true);
         if(info)toast(`Страница проверки открыта на TCP ${info.checkPort} на 15 минут`);
       } finally {creating=false;btn.disabled=false;}
       return;
@@ -260,6 +269,14 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
     bind(){
       const input=$('probe-port');
       if(input){
+        const via=$('probe-via');
+        via.value=probeVia;
+        if(via.selectedIndex<0){
+          const missing=new Option('Интерфейс недоступен',probeVia,false,true);
+          missing.disabled=true;
+          via.add(missing);
+        }
+        via.onchange=()=>{probeVia=via.value;};
         input.value=probePort;
         input.oninput=()=>{probePort=input.value;};
       }

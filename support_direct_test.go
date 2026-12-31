@@ -53,3 +53,12 @@ func TestParseProbePort(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeDirectMarkMatchesRouteRegistry(t *testing.T) {
+	for _, r := range legacyRouteResources() {
+		if r.Owner == "direct" && r.Mark == support.ProbeDirectMark && r.Table == "main" {
+			return
+		}
+	}
+	t.Fatal("probe mark must select the direct route")
+}

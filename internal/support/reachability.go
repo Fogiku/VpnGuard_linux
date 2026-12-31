@@ -32,6 +32,9 @@ func (s *Session) serveCheck(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	if s.direct != nil && s.direct.probe != nil {
+		s.direct.probe.http.Add(1)
+	}
 	s.audit("HTTP check")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {

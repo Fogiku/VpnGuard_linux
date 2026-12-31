@@ -88,10 +88,23 @@ func (m *remoteMod) trackSupport(s *support.Session) {
 	}
 }
 
+// Include current session counters on every panel refresh, even between ticks.
+func (m *remoteMod) Status() Status {
+	st := m.base.Status()
+	if s := activeSupport.Load(); s != nil && s.DirectMode() == "probe" {
+		if via, tcp, requests := s.ProbeStatus(); via != "" {
+			st.KV = append(st.KV, [2]string{"Приём и ответ", via}, [2]string{"Принято TCP-соединений", strconv.FormatUint(tcp, 10)}, [2]string{"Запросов страницы", strconv.FormatUint(requests, 10)})
+		} else {
+			st.KV = append(st.KV, [2]string{"HTTP", s.CheckURL()})
+		}
+	}
+	return st
+}
+
 func (m *remoteMod) protectedStatus() {
 	if s := activeSupport.Load(); s != nil {
 		if s.DirectMode() == "probe" {
-			m.setSt(0, true, "Страница проверки открыта до "+s.End().Format("15:04 MST"), "Для проверки через мобильную сеть откройте по HTTP внешний адрес роутера с проброшенным портом. Отчёты и управление недоступны.", [2]string{"Порт TCP", strconv.Itoa(s.CheckPort())})
+			m.setSt(0, true, "Страница проверки открыта до "+s.End().Format("15:04 MST"), "Откройте внешний адрес роутера по HTTP через мобильную сеть. Проверка не открывает отчёты и управление.", [2]string{"Порт TCP", strconv.Itoa(s.CheckPort())})
 			return
 		}
 		https, ssh := s.Endpoints()

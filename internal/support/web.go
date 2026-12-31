@@ -24,6 +24,7 @@ import (
 // The browser supplies a token digest and optionally a public SSH key.
 // Neither operator secret is accepted or stored on the gateway.
 type PublicInfo struct {
+	ReplyVia    string    `json:"replyVia,omitempty"`
 	CheckPort   int       `json:"checkPort,omitempty"`
 	CheckURL    string    `json:"checkURL,omitempty"`
 	Sealed      string    `json:"sealed,omitempty"`

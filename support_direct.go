@@ -40,8 +40,14 @@ func registerDirectAPI(api apiRegistrar, str apiText) {
 				return nil, errors.New("для проверки укажите TCP-порт от 1024 до 65535")
 			}
 		}
+		var via string
+		if raw, ok := b["replyVia"]; ok {
+			if str(b, "mode") != "probe" || port == 0 || json.Unmarshal(raw, &via) != nil || via == "" {
+				return nil, support.ErrProbeInterface
+			}
+		}
 		hours, _ := strconv.Atoi(str(b, "hours"))
-		return remMod.openDirect(support.DirectOptions{Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours, Port: port})
+		return remMod.openDirect(support.DirectOptions{Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours, Port: port, ReplyVia: via})
 	})
 }
 
