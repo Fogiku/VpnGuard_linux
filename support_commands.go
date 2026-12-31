@@ -16,6 +16,12 @@ import (
 // fallback to the legacy /cmd dispatcher or to module actions with arguments.
 func directDiagnosticsAccess(mode, confirm string, hours int) (support.DiagnosticsAccess, error) {
 	var access support.DiagnosticsAccess
+	if mode == "openssh" {
+		if confirm != "linux-login" || hours != 1 {
+			return access, support.ErrConfig
+		}
+		return access, nil
+	}
 	if mode == "ssh" {
 		access.Read = supportRead
 	}

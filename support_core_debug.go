@@ -171,5 +171,5 @@ func supportCoreDebug(ctx context.Context) map[string]any {
 	if rc == 0 && warnings == "" {
 		journal = coreJournal(raw)
 	}
-	return map[string]any{"observer": reason, "live": live, "processes": processes, "processScan": visibility, "units": units, "unitScan": state, "journalLast50": journal}
+	return map[string]any{"observer": reason, "coreTrial": trialSnapshot(), "live": live, "processes": processes, "processScan": visibility, "units": units, "unitScan": state, "journalLast50": journal}
 }

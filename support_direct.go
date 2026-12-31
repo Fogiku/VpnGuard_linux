@@ -13,6 +13,7 @@ import (
 )
 
 func registerDirectAPI(api apiRegistrar, str apiText) {
+	api("support/core-trial", true, func(b map[string]json.RawMessage) (any, error) { return startCoreTrial(b, str) })
 	api("support/direct", true, func(b map[string]json.RawMessage) (any, error) {
 		if Sim || !webTailMode() {
 			return nil, errors.New("прямой доступ запрещён в параметрах службы или симуляторе")
@@ -44,7 +45,7 @@ func registerDirectAPI(api apiRegistrar, str apiText) {
 				return nil, support.ErrReplyInterface
 			}
 		}
-		return remMod.openDirect(support.DirectOptions{Access: access, Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours, Port: port, ReplyVia: via})
+		return remMod.openDirect(support.DirectOptions{Access: access, Login: str(b, "login"), Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours, Port: port, ReplyVia: via})
 	})
 }
 

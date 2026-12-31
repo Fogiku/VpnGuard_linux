@@ -488,6 +488,7 @@ func addPanelDetails(out map[string]any, page string, zones []IngressZone, now t
 			probeInterfaces = support.ProbeInterfaces()
 			externalIPv4 = support.ExternalIPv4Hint(cfg("wg.endpoint", ""))
 		}
+		out["coreTrial"] = trialSnapshot()
 		out["externalAPI"] = map[string]any{"externalIPv4": externalIPv4, "probeInterfaces": probeInterfaces, "checkURL": checkURL, "directMode": directMode, "tailWeb": webTailMode(), "tailBlocked": !webTailMode() && !filepath.IsAbs(supportMode()), "tailscale": tailscaleEnabled(), "enabled": remoteOn(), "paths": paths, "protected": supportMode() != "", "running": supportRunning()}
 	}
 	if page == "" {
@@ -638,7 +639,7 @@ func webHandler(addr string) http.Handler {
 				authError(w, r, code, retry, "нужен пароль")
 				return
 			}
-			if path == "support/direct" || path == "support/export" || path == "tailscale" || path == "flows/reset" || path == "diag/core-report" || path == "diag/core-labels" || path == "diag/core-pair" || path == "backup/check" {
+			if path == "support/core-trial" || path == "support/direct" || path == "support/export" || path == "tailscale" || path == "flows/reset" || path == "diag/core-report" || path == "diag/core-labels" || path == "diag/core-pair" || path == "backup/check" {
 				token := webToken()
 				if !panelSessionValid(r, token) && (token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-VG-Token")), []byte(token)) != 1) {
 					authError(w, r, http.StatusUnauthorized, 0, "нужен вход в панель")

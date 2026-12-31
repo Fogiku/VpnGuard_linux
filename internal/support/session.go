@@ -69,6 +69,13 @@ func (s *Session) Close() {
 		s.sshListener.Close()
 	}
 	for c := range s.active {
+		// Closing only the Go descriptor would leave the OpenSSH copy alive.
+		if s.DirectMode() == "openssh" {
+			if tcp, ok := c.Conn.(*net.TCPConn); ok {
+				tcp.CloseRead()
+				tcp.CloseWrite()
+			}
+		}
 		c.Conn.Close()
 	}
 	close(s.done)
@@ -196,6 +203,8 @@ func StartWithTransport(dir string, ttl time.Duration, report func(context.Conte
 func (s *Session) run(cfg *ssh.ServerConfig, cert *tls.Certificate) {
 	if cfg != nil {
 		go s.serveSSH(cfg)
+	} else if s.DirectMode() == "openssh" {
+		go s.serveLogin(s.direct.login)
 	}
 	if s.https != nil {
 		server := &http.Server{Handler: http.HandlerFunc(s.serveHTTP), ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0)}

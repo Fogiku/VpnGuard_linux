@@ -1,5 +1,6 @@
 import { $, esc, rate, displayDate, stateLabel } from './common.js';
 import { routeGroups } from './routing-model.js';
+import { trialCard } from './core-trial.js';
 import { tailPanel } from './tailscale.js';
 import { createRequests } from './requests.js';
 import { createTerminalPage } from './terminal.js';
@@ -1281,12 +1282,19 @@ function pExternalAPI() {
   const content = api.directMode==='probe' ? controls + tails.card(api) : tails.card(api) + controls +
     (api.protected ? `<div class="card"><div class="sec">Защищённая диагностика</div>
       <p>${api.running ? 'Сеанс открыт. Отключение закроет все соединения.' : 'Сеанс закрыт.'}</p>
-      <p>${api.directMode==='sealed'?'Внешний HTTP · отчёт зашифрован. Для запроса нужен ключ оператора и клиент VG1.':api.directMode==='ssh'?'Открыт встроенный SSH. Для списка разрешённых команд выполните <code>commands</code>.':api.directMode==='http'?'HTTP на 127.0.0.1 · <code>GET /v1/diagnostics/report</code> с отдельным Bearer-токеном.':'HTTPS · <code>GET /v1/diagnostics/report</code> с отдельным Bearer-токеном. При настроенном SSH доступна только команда <code>report</code>.'}</p>
+      <p>${api.directMode==='openssh'?'OpenSSH · полноценный вход в Linux на один час. Для немедленного отзыва закройте прямой доступ.':api.directMode==='sealed'?'Внешний HTTP · отчёт зашифрован. Для запроса нужен ключ оператора и клиент VG1.':api.directMode==='ssh'?'Открыт встроенный SSH. Для списка разрешённых команд выполните <code>commands</code>.':api.directMode==='http'?'HTTP на 127.0.0.1 · <code>GET /v1/diagnostics/report</code> с отдельным Bearer-токеном.':'HTTPS · <code>GET /v1/diagnostics/report</code> с отдельным Bearer-токеном. При настроенном SSH доступна только команда <code>report</code>.'}</p>
       <p>Отчёт содержит состояние агента, ресурсов, сети и подключённого наблюдателя Core. Если нет свежих данных Core, поле core равно null. Доступ по X-Token отключён.</p></div>` :
     `<div class="card"><div class="sec">Диагностический API v1</div><p>Отдельные порты HTTPS и SSH выключены. Для временного доступа выберите режим выше. Не открывайте порт панели в интернет.</p><p>Для обращения к маршрутам передайте действующий токен удалённой диагностики в заголовке <code>X-Token</code>.</p>
     <table><tr><th>Метод и путь</th><th>Данные</th></tr>${(api.paths || []).map(path => `<tr><td><code>GET ${esc(path)}</code></td><td>${esc(description[path.split('/').at(-1)] || 'Диагностика')}</td></tr>`).join('')}</table>
     <p>Доступ ${api.enabled ? 'включён' : 'выключен'}. Срок действия и разрешённые источники настраиваются выше.</p></div>`);
-  if (setHtml(content)) {
+  if (setHtml((api.tailWeb && !ui.data.sim ? trialCard(ui.data.coreTrial,esc) : '') + content)) {
+    const trial=$('core-trial-run');
+    if(trial) trial.onclick=async()=>{
+      if(!await ask('Скачать проверенную сборку Core с GitHub и запустить изолированную проверку? Управление трафиком останется у агента 1.9.', 'Испытать Core'))return;
+      trial.disabled=true;
+      try { await post('support/core-trial',{confirm:'isolated'},true); }
+      finally { if(trial.isConnected)trial.disabled=false; }
+    };
     if (remote) bindModule(remote, $('page'), 'x' + remote.id);
     tails.bind();
   }

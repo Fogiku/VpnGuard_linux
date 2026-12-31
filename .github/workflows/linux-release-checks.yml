@@ -10,6 +10,35 @@ permissions:
   contents: read
 
 jobs:
+  core-trial-and-openssh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify systemd trial and ephemeral OpenSSH on loopback
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openssh-server
+          sudo ssh-keygen -A
+          sudo install -d -m 755 /run/sshd
+          go test -mod=readonly -c -o "$RUNNER_TEMP/ssh.test" ./internal/support
+          go test -mod=readonly -c -o "$RUNNER_TEMP/trial.test" .
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/trialkey"
+          for name in vgtestlogin vgtestother; do
+            sudo useradd -m -s /bin/sh "$name"
+            sudo install -d -o "$name" -g "$name" -m 700 "/home/$name/.ssh"
+            sudo install -o "$name" -g "$name" -m 600 "$RUNNER_TEMP/trialkey.pub" "/home/$name/.ssh/authorized_keys"
+          done
+          sudo env VG200_HOSTED_KEY="$RUNNER_TEMP/trialkey" "$RUNNER_TEMP/ssh.test" -test.timeout=90s -test.v -test.run '^TestHostedOpenSSH$' || {
+            sudo journalctl --since='3 minutes ago' --identifier=sshd --identifier=sshd-session --no-pager -n 20
+            exit 1
+          }
+          sudo env VG200_HOSTED_TRIAL=1 "$RUNNER_TEMP/trial.test" -test.timeout=260s -test.v -test.run '^TestTrialHosted$'
   core-runtime:
     strategy:
       fail-fast: false

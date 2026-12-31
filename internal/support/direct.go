@@ -17,6 +17,7 @@ import (
 // operator instructions and certificate verification, never for binding.
 type DirectOptions struct {
 	Access                                 DiagnosticsAccess
+	Login                                  string
 	Mode, Bind, External, Digest, Operator string
 	Hours, Port                            int
 	ReplyVia                               string
@@ -24,6 +25,7 @@ type DirectOptions struct {
 
 type directAccess struct {
 	access     DiagnosticsAccess
+	login      *systemLogin
 	route      *replyRoute
 	checkURL   string
 	checkPort  int
@@ -133,7 +135,14 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	var info PublicInfo
 	ttl := time.Duration(o.Hours) * time.Hour
 	pageOnly := o.Mode == "probe" && o.Port != 0 && o.Bind == "" && o.External == ""
-	routable := pageOnly || o.Mode == "https" || o.Mode == "ssh" || o.Mode == "sealed"
+	if o.Mode == "openssh" {
+		if o.Hours != 1 || o.Operator != "" || o.Digest != "" || o.Login == "" {
+			return nil, info, ErrConfig
+		}
+	} else if o.Login != "" {
+		return nil, info, ErrConfig
+	}
+	routable := o.Mode == "openssh" || pageOnly || o.Mode == "https" || o.Mode == "ssh" || o.Mode == "sealed"
 	if o.ReplyVia != "" && !routable {
 		return nil, info, ErrConfig
 	}
@@ -185,7 +194,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		}
 		d.checkPort = 38473
 		fallthrough
-	case "https", "ssh", "sealed":
+	case "https", "ssh", "sealed", "openssh":
 		d.bind, _ = netip.ParseAddr(o.Bind)
 		d.device = d.interfaces()[d.bind]
 		if !d.bind.Is4() || !d.bind.IsPrivate() || d.device == 0 {
@@ -235,6 +244,14 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 			return nil, info, e
 		}
 		info.Sealed = net.JoinHostPort(external.String(), port)
+	} else if o.Mode == "openssh" {
+		port = "38474"
+		d.login, info.HostKey, e = prepareLogin(o.Login)
+		if e != nil {
+			return nil, info, e
+		}
+		info.Login = o.Login
+		info.SSH = net.JoinHostPort(external.String(), port)
 	} else if o.Mode == "ssh" {
 		if o.Digest != "" {
 			return nil, info, ErrConfig
@@ -272,16 +289,22 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	}
 	l, err := listen("tcp4", net.JoinHostPort(d.bind.String(), port))
 	if err != nil {
+		if d.login != nil {
+			d.login.remove()
+		}
 		if errors.Is(err, ErrReplyRoute) {
 			return nil, PublicInfo{}, ErrReplyRoute
 		}
 		return nil, PublicInfo{}, ErrListen
 	}
 	if !d.valid() {
+		if d.login != nil {
+			d.login.remove()
+		}
 		l.Close()
 		return nil, PublicInfo{}, ErrConfig
 	}
-	if config != nil {
+	if config != nil || d.login != nil {
 		s.sshListener = l
 	} else {
 		s.https = l
