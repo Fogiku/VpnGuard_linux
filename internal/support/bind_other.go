@@ -9,4 +9,4 @@ import (
 
 func bindTailDevice(_, _ string, raw syscall.RawConn) error { return ErrTailnet }
 
-func (r *probeRoute) listen(_, _ string) (net.Listener, error) { return nil, ErrProbeRoute }
+func (r *replyRoute) listen(_, _ string) (net.Listener, error) { return nil, ErrReplyRoute }

@@ -2,10 +2,13 @@ package support
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,7 +17,7 @@ import (
 
 func TestProbeRouteValidation(t *testing.T) {
 	for _, via := range []string{"0:eth0", "1:lo", "loopback", "-1:no", "direct ", "0x14", "999999:invalid"} {
-		if _, err := resolveProbeRoute(via); !errors.Is(err, ErrProbeInterface) {
+		if _, err := resolveReplyRoute(via); !errors.Is(err, ErrReplyInterface) {
 			t.Fatal(via, err)
 		}
 	}
@@ -29,7 +32,7 @@ func TestProbeRouteValidation(t *testing.T) {
 		}
 	}
 	for _, via := range []string{"", "direct"} {
-		r, err := resolveProbeRoute(via)
+		r, err := resolveReplyRoute(via)
 		if err != nil || !r.valid() || r.direct != (via == "direct") || r.index != 0 {
 			t.Fatal(via, err)
 		}
@@ -124,10 +127,11 @@ func TestProbeReplyIsolatedKernel(t *testing.T) {
 	check("192.0.2.1", true)
 	check("198.51.100.1", true)
 	direct.Close()
+	t.Run("protected", func(t *testing.T) { checkProtectedRoutes(t, cmd, enter, id) })
 	pinned := open(id)
 	check("192.0.2.1", true)
 	check("198.51.100.1", false)
-	if via, tcp, http := pinned.ProbeStatus(); !strings.Contains(via, "uplink") || tcp != 1 || http != 1 {
+	if via, tcp, http := pinned.ReplyStatus(); !strings.Contains(via, "uplink") || tcp != 1 || http != 1 {
 		t.Fatal(via, tcp, http)
 	}
 	cmd("ip", "link", "set", "uplink", "down")
@@ -136,8 +140,104 @@ func TestProbeReplyIsolatedKernel(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("link loss did not close probe")
 	}
-	if _, err := resolveProbeRoute(id); err == nil {
+	if _, err := resolveReplyRoute(id); err == nil {
 		t.Fatal("accepted a down interface")
 	}
 	t.Log("verified unmarked failure, direct replies, interface isolation, counters and shutdown on link loss")
+}
+
+// Route the peer's public test address to a private gateway IP, as after
+// DNAT. The same blackhole above still discards replies without the mark.
+func checkProtectedRoutes(t *testing.T, cmd func(...string), enter []string, id string) {
+	const bind = "10.77.0.1"
+	const external = "203.0.113.8"
+	cmd("ip", "addr", "add", bind+"/32", "dev", "uplink")
+	cmd("ip", "addr", "add", "10.88.0.1/32", "dev", "other")
+	cmd(append(enter, "ip", "route", "add", bind+"/32", "via", "192.0.2.1", "dev", "client")...)
+	dir := t.TempDir()
+	write := func(name, value string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	report := func(context.Context) ([]byte, error) { return []byte("safe"), nil }
+	audit := func(string) {}
+	token := strings.Repeat("b", 64)
+	opts := DirectOptions{Mode: "https", Bind: bind, External: external, Hours: 1, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(token))), ReplyVia: id}
+	bad := opts
+	bad.Bind = "10.88.0.1"
+	if s, _, err := StartDirect(bad, report, audit); !errors.Is(err, ErrReplyInterface) {
+		if s != nil {
+			s.Close()
+		}
+		t.Fatal("mismatched interface and address", err)
+	}
+	for _, via := range []string{"direct", id} {
+		opts.ReplyVia = via
+		s, info, err := StartDirect(opts, report, audit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		if addr, ssh := s.Endpoints(); addr != bind+":38473" || ssh != "" || info.ReplyVia != via {
+			t.Fatal("HTTPS binding")
+		}
+		crt := write("server.crt", info.Certificate)
+		get := func(path, bearer, want string) {
+			t.Helper()
+			args := append(enter, "curl", "-q", "--noproxy", "*", "-sS", "--max-time", "3", "--cacert", crt, "--connect-to", external+":38473:"+bind+":38473", "-w", "%{http_code}")
+			if bearer != "" {
+				args = append(args, "-H", "Authorization: Bearer "+bearer)
+			}
+			data, err := exec.Command(args[0], append(args[1:], "https://"+external+":38473"+path)...).CombinedOutput()
+			if err != nil || !strings.HasSuffix(string(data), want) || (want != "safe200" && strings.Contains(string(data), "safe")) {
+				t.Fatalf("HTTPS %s: %v %q", path, err, data)
+			}
+		}
+		get(Path, "", "401")
+		get("/", token, "404")
+		get(Path, token, "safe200")
+		if _, tcp, reports := s.ReplyStatus(); tcp != 3 || reports != 1 {
+			t.Fatal("HTTPS counters", tcp, reports)
+		}
+		s.Close()
+	}
+	key := filepath.Join(dir, "operator")
+	for _, file := range []string{key, key + "-wrong"} {
+		cmd("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", file)
+	}
+	pub, err := os.ReadFile(key + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, via := range []string{"direct", id} {
+		opts := DirectOptions{Mode: "ssh", Bind: bind, External: external, Hours: 1, Operator: strings.TrimSpace(string(pub)), ReplyVia: via}
+		s, info, err := StartDirect(opts, report, audit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		if addr, ssh := s.Endpoints(); addr != "" || ssh != bind+":38474" || info.ReplyVia != via {
+			t.Fatal("SSH binding")
+		}
+		known := write("known", "["+bind+"]:38474 "+info.HostKey+"\n")
+		call := func(identity, command string, ok bool) {
+			t.Helper()
+			args := append(enter, "ssh", "-F", "/dev/null", "-T", "-p", "38474", "-o", "ConnectTimeout=3", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+known, "-i", identity, "diagnostics@"+bind, command)
+			data, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+			if ok != (err == nil) || ok != (string(data) == "safe") {
+				t.Fatalf("SSH %s: %v %s", command, err, data)
+			}
+		}
+		call(key+"-wrong", "report", false)
+		call(key, "shell", false)
+		call(key, "report", true)
+		if _, tcp, reports := s.ReplyStatus(); tcp != 3 || reports != 1 {
+			t.Fatal("SSH counters", tcp, reports)
+		}
+		s.Close()
+	}
+	t.Log("verified HTTPS and SSH over marked and device-bound sockets with report authentication")
 }

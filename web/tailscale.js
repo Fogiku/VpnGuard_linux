@@ -39,6 +39,41 @@ function checkLink(url,esc){
     <p><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a></p>`;
 }
 
+// The address list is authoritative for protected listeners. The public
+// check may also list devices without an eligible private IPv4.
+export function reportRoutes(ips, devices) {
+  const routes = [
+    {id:'',label:'Авто · маршруты Linux',ips},
+    {id:'direct',label:'Напрямую · основная таблица',ips}
+  ];
+  for(const dev of devices || []){
+    const owned=dev.ipv4.filter(ip=>ips.includes(ip));
+    if(owned.length && dev.name!=='tailscale0'){
+      routes.push({id:dev.id,label:dev.name+' · '+owned.join(', '),ips:owned});
+    }
+  }
+  return routes;
+}
+
+function bindReportRoute(routes, selected, via, bind, submit) {
+  via.replaceChildren(...routes.map(r=>new Option(r.label,r.id)));
+  via.value=selected;
+  if(via.selectedIndex<0){
+    const missing=new Option('Интерфейс недоступен · выберите другой',selected,false,true);
+    missing.disabled=true;
+    via.add(missing);
+  }
+  via.onchange=()=>{
+    const ips=routes.find(r=>r.id===via.value)?.ips || [];
+    const current=bind.value;
+    bind.replaceChildren(...ips.map(ip=>new Option(ip,ip)));
+    if(ips.includes(current))bind.value=current;
+    submit.disabled=!ips.length;
+    bind.closest('label').hidden=ips.length<2 && via.value!=='' && via.value!=='direct';
+  };
+  via.onchange();
+}
+
 function directCard(api,esc) {
   if (api.running && api.checkURL) return `<div class="card"><div class="sec">Проверка соединения</div>${checkLink(api.checkURL,esc)}</div>`;
   if (!api.tailWeb || api.running) return '';
@@ -147,6 +182,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
   }
   async function direct(mode) {
     const id=generation, local=mode==='http', ssh=mode==='ssh', sealed=mode==='sealed', port=ssh?38474:38473;
+    const routed=ssh || mode==='https';
     const title=sealed?'Внешний HTTP':mode.toUpperCase();
     const ips=local?[]:await post('support/direct',{operation:'addresses'},true);
     if (!ips || !visible() || id!==generation) return;
@@ -154,6 +190,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
     modal(`<div class="sec">${title} · чтение отчёта</div>
       ${local?`<p>Без шифрования, только на самом шлюзе по адресу 127.0.0.1:38473. Не перенаправляйте этот порт в интернет.</p>`:`
       <p>Доступ откроется на выбранном интерфейсе. Если TCP ${port} уже проброшен, подключение станет возможным из интернета. Ограничьте источники на маршрутизаторе.</p>
+      ${routed?' <label>Приём и ответ <select id="direct-via"></select></label><p>Для проброса выберите интерфейс с адресом шлюза, на который направлен порт. Потеря интерфейса завершит сеанс.</p>':''}
       <label>Адрес шлюза, на который направлен порт <select id="direct-bind">${ips.map(ip=>'<option>'+esc(ip)+'</option>').join('')}</select></label>
       <label>Внешний IPv4 маршрутизатора без порта<input type="text" id="direct-ip" autocomplete="off"></label>
       ${sealed?`<p>Без TLS. Запрос заверяется кодом HMAC, отчёт шифруется AES-GCM. Адрес и время запроса видны в сети. Нужен клиент VpnGuard для HTTP, на главной странице без ключа откроется проверка соединения. Для отчёта требуется ключ.</p>
@@ -164,11 +201,17 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       <label>Срок доступа <select id="direct-ttl"><option value="1">1 час</option><option value="6">6 часов</option><option value="24">24 часа</option></select></label>
       <p>После окончания срока или перезапуска доступ закроется.</p>
       <div class="row"><button id="direct-start" class="p">Открыть ${title} и скачать данные</button><button id="direct-cancel">Отмена</button></div>`);
+    if(routed){
+      const routes=reportRoutes(ips,ui.data.externalAPI?.probeInterfaces);
+      bindReportRoute(routes,probeVia,$('direct-via'),$('direct-bind'),$('direct-start'));
+    }
     $('direct-cancel').onclick=closeModal;
     $('direct-start').onclick=async ev=>{
       const options={operation:'open',mode,confirm:'read-report',hours:$('direct-ttl').value};
       if (!local){
         options.bind=$('direct-bind').value;
+        if(!options.bind)return toast('Выберите доступный адрес шлюза',true);
+        if(routed && $('direct-via').value)options.replyVia=$('direct-via').value;
         options.external=$('direct-ip').value.trim();
         if (!options.external) return toast('Укажите внешний IPv4',true);
       }
@@ -195,6 +238,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       const info=await post(options.mode?'support/direct':'tailscale',{...options,digest},true);
       if(!info)return;
       if(id!==generation || !visible())return toast('Сеанс открыт. Чтобы получить новые реквизиты, завершите его и откройте заново.',true);
+      if(options.mode==='https' || options.mode==='ssh')probeVia=options.replyVia || '';
       const bundle=connectionFile(info,token);
       const web=bundle.https || bundle.http;
       const save=()=>download(web?'vpnguard-access-SECRET.json':info.sealed?'vpnguard-http.json':'vpnguard-ssh.json',JSON.stringify(bundle,null,2));

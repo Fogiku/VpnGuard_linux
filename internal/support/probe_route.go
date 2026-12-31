@@ -15,8 +15,8 @@ import (
 const ProbeDirectMark = 0x14
 
 var (
-	ErrProbeInterface = errors.New("интерфейс проверки недоступен или изменился. Выберите его заново")
-	ErrProbeRoute     = errors.New("не удалось закрепить ответ за выбранным выходом. Проверьте права службы и состояние интерфейса")
+	ErrReplyInterface = errors.New("интерфейс ответа недоступен или изменился. Выберите его заново")
+	ErrReplyRoute     = errors.New("не удалось закрепить ответ за выбранным выходом. Проверьте права службы и состояние интерфейса")
 )
 
 type ProbeInterface struct {
@@ -59,32 +59,32 @@ func ProbeInterfaces() []ProbeInterface {
 	return out
 }
 
-type probeRoute struct {
-	index     int
-	name      string
-	direct    bool
-	tcp, http atomic.Uint64
+type replyRoute struct {
+	index         int
+	name          string
+	direct        bool
+	tcp, requests atomic.Uint64
 }
 
-func resolveProbeRoute(via string) (*probeRoute, error) {
-	route := &probeRoute{direct: via != ""}
+func resolveReplyRoute(via string) (*replyRoute, error) {
+	route := &replyRoute{direct: via != ""}
 	if via == "" || via == "direct" {
 		return route, nil
 	}
 	raw, _, ok := strings.Cut(via, ":")
 	index, err := strconv.Atoi(raw)
 	if !ok || err != nil || index <= 0 {
-		return nil, ErrProbeInterface
+		return nil, ErrReplyInterface
 	}
 	dev, err := net.InterfaceByIndex(index)
 	if err != nil || probeDeviceID(dev) != via || len(probeAddresses(dev)) == 0 {
-		return nil, ErrProbeInterface
+		return nil, ErrReplyInterface
 	}
 	route.index, route.name = dev.Index, dev.Name
 	return route, nil
 }
 
-func (r *probeRoute) valid() bool {
+func (r *replyRoute) valid() bool {
 	if r == nil || r.index == 0 {
 		return true
 	}
@@ -92,16 +92,19 @@ func (r *probeRoute) valid() bool {
 	return err == nil && dev.Name == r.name && len(probeAddresses(dev)) > 0
 }
 
-func (s *Session) ProbeStatus() (via string, tcp, http uint64) {
-	if s.direct == nil || s.direct.probe == nil {
+func (s *Session) ReplyStatus() (via string, tcp, requests uint64) {
+	if s.direct == nil || s.direct.route == nil {
 		return "", 0, 0
 	}
-	r := s.direct.probe
+	r := s.direct.route
 	via = "Авто · маршруты Linux"
 	if r.name != "" {
 		via = r.name + " · напрямую"
 	} else if r.direct {
-		via = "Напрямую · все интерфейсы"
+		via = "Напрямую · основная таблица"
+		if s.direct.mode == "probe" {
+			via = "Напрямую · все интерфейсы"
+		}
 	}
-	return via, r.tcp.Load(), r.http.Load()
+	return via, r.tcp.Load(), r.requests.Load()
 }

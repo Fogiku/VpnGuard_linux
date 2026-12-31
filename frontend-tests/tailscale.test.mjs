@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto, createHash } from 'node:crypto';
-import { tailCard, makeToken, tailPanel } from '../web/tailscale.js';
+import { tailCard, makeToken, tailPanel, reportRoutes } from '../web/tailscale.js';
 
 test('Tailscale actions reflect installation, authentication and service lockout', () => {
   const view=(state,api={},other={})=>tailCard(api,{state,...other},String);
@@ -139,4 +139,17 @@ test('interface selection shows only escaped device labels in the check form',as
   const html=tailCard({tailWeb:true,probeInterfaces:[{id:'4:en"1',name:'en<1',ipv4:['192.168.1.66','192.168.1.67']}]},{},esc);
   assert.match(html,/value="4:en&quot;1">en&lt;1 · 192.168.1.66, 192.168.1.67/);
   assert.doesNotMatch(html,/en<1/);
+});
+
+test('HTTPS and SSH offer only the eligible private addresses of each interface',()=>{
+  const ips=['192.168.10.5','10.11.0.1','10.11.0.2'];
+  const routes=reportRoutes(ips,[
+    {id:'2:router',name:'router',ipv4:['192.168.10.5','203.0.113.1']},
+    {id:'3:lan',name:'lan',ipv4:['10.11.0.1','10.11.0.2']},
+    {id:'4:public',name:'public',ipv4:['203.0.113.2']},
+    {id:'5:tailscale0',name:'tailscale0',ipv4:['10.11.0.2']}
+  ]);
+  assert.deepEqual(routes.map(r=>r.id),['','direct','2:router','3:lan']);
+  assert.deepEqual(routes.map(r=>r.ips),[ips,ips,['192.168.10.5'],['10.11.0.1','10.11.0.2']]);
+  assert.deepEqual(reportRoutes(ips,null),routes.slice(0,2));
 });

@@ -91,10 +91,14 @@ func (m *remoteMod) trackSupport(s *support.Session) {
 // Include current session counters on every panel refresh, even between ticks.
 func (m *remoteMod) Status() Status {
 	st := m.base.Status()
-	if s := activeSupport.Load(); s != nil && s.DirectMode() == "probe" {
-		if via, tcp, requests := s.ProbeStatus(); via != "" {
-			st.KV = append(st.KV, [2]string{"Приём и ответ", via}, [2]string{"Принято TCP-соединений", strconv.FormatUint(tcp, 10)}, [2]string{"Запросов страницы", strconv.FormatUint(requests, 10)})
-		} else {
+	if s := activeSupport.Load(); s != nil {
+		if via, tcp, requests := s.ReplyStatus(); via != "" {
+			label := "Подготовлено отчётов"
+			if s.DirectMode() == "probe" {
+				label = "Запросов страницы"
+			}
+			st.KV = append(st.KV, [2]string{"Приём и ответ", via}, [2]string{"Принято TCP-соединений", strconv.FormatUint(tcp, 10)}, [2]string{label, strconv.FormatUint(requests, 10)})
+		} else if s.DirectMode() == "probe" {
 			st.KV = append(st.KV, [2]string{"HTTP", s.CheckURL()})
 		}
 	}

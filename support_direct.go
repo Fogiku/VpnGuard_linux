@@ -42,8 +42,8 @@ func registerDirectAPI(api apiRegistrar, str apiText) {
 		}
 		var via string
 		if raw, ok := b["replyVia"]; ok {
-			if str(b, "mode") != "probe" || port == 0 || json.Unmarshal(raw, &via) != nil || via == "" {
-				return nil, support.ErrProbeInterface
+			if json.Unmarshal(raw, &via) != nil || via == "" {
+				return nil, support.ErrReplyInterface
 			}
 		}
 		hours, _ := strconv.Atoi(str(b, "hours"))

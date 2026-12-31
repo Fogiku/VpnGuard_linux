@@ -19,7 +19,7 @@ func bindTailDevice(_, _ string, raw syscall.RawConn) error {
 
 // Set both options before bind/listen so that the initial SYN-ACK also
 // follows the requested policy. Binding to a device constrains ingress too.
-func (r *probeRoute) listen(network, address string) (net.Listener, error) {
+func (r *replyRoute) listen(network, address string) (net.Listener, error) {
 	lc := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
 		var optErr error
 		err := raw.Control(func(fd uintptr) {
@@ -31,7 +31,7 @@ func (r *probeRoute) listen(network, address string) (net.Listener, error) {
 			}
 		})
 		if err != nil || optErr != nil {
-			return ErrProbeRoute
+			return ErrReplyRoute
 		}
 		return nil
 	}}

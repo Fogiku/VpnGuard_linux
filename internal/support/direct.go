@@ -22,7 +22,7 @@ type DirectOptions struct {
 }
 
 type directAccess struct {
-	probe      *probeRoute
+	route      *replyRoute
 	checkURL   string
 	checkPort  int
 	sealed     *sealedHTTP
@@ -59,9 +59,12 @@ func DirectAddresses() []string {
 }
 
 func (d *directAccess) valid() bool {
-	// A pinned check must stop if its device disappears or changes identity.
+	// Never fall back to another device if the selected interface disappears.
+	if !d.route.valid() {
+		return false
+	}
 	if d.mode == "probe" && d.bind == netip.IPv4Unspecified() {
-		return d.checkPort >= 1024 && d.checkPort <= 65535 && d.probe.valid()
+		return d.checkPort >= 1024 && d.checkPort <= 65535
 	}
 	if d.mode == "http" {
 		return d.bind == netip.MustParseAddr("127.0.0.1")
@@ -110,7 +113,9 @@ func StartDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), audit func(string), interfaces func() map[netip.Addr]int, listen func(string, string) (net.Listener, error)) (*Session, PublicInfo, error) {
 	var info PublicInfo
 	ttl := time.Duration(o.Hours) * time.Hour
-	if o.ReplyVia != "" && (o.Mode != "probe" || o.Port == 0 || o.Bind != "" || o.External != "") {
+	pageOnly := o.Mode == "probe" && o.Port != 0 && o.Bind == "" && o.External == ""
+	routable := pageOnly || o.Mode == "https" || o.Mode == "ssh"
+	if o.ReplyVia != "" && !routable {
 		return nil, info, ErrConfig
 	}
 	if o.Mode == "probe" {
@@ -143,14 +148,6 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 			if o.Port < 1024 || o.Port > 65535 {
 				return nil, info, ErrConfig
 			}
-			route, err := resolveProbeRoute(o.ReplyVia)
-			if err != nil {
-				return nil, info, err
-			}
-			d.probe = route
-			if route.direct {
-				listen = route.listen
-			}
 			// Only this static page may listen on all IPv4 interfaces.
 			d.bind = netip.IPv4Unspecified()
 			port = strconv.Itoa(o.Port)
@@ -166,7 +163,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	case "https", "ssh", "sealed":
 		d.bind, _ = netip.ParseAddr(o.Bind)
 		d.device = d.interfaces()[d.bind]
-		if d.device == 0 {
+		if !d.bind.Is4() || !d.bind.IsPrivate() || d.device == 0 {
 			return nil, info, errors.New("выберите действующий частный IPv4 интерфейса шлюза")
 		}
 		external, _ = netip.ParseAddr(o.External)
@@ -180,6 +177,21 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		}
 	default:
 		return nil, info, ErrConfig
+	}
+	if routable {
+		route, err := resolveReplyRoute(o.ReplyVia)
+		if err != nil {
+			return nil, info, err
+		}
+		// Reports always bind a single private IPv4. A device constraint
+		// must match its owner, even for a stale or forged panel request.
+		if !pageOnly && route.index != 0 && route.index != d.device {
+			return nil, info, ErrReplyInterface
+		}
+		d.route = route
+		if route.direct {
+			listen = route.listen
+		}
 	}
 	var cert *tls.Certificate
 	var config *ssh.ServerConfig
@@ -229,8 +241,8 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	}
 	l, err := listen("tcp4", net.JoinHostPort(d.bind.String(), port))
 	if err != nil {
-		if errors.Is(err, ErrProbeRoute) {
-			return nil, PublicInfo{}, ErrProbeRoute
+		if errors.Is(err, ErrReplyRoute) {
+			return nil, PublicInfo{}, ErrReplyRoute
 		}
 		return nil, PublicInfo{}, ErrListen
 	}

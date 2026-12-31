@@ -258,8 +258,8 @@ func (l limited) Accept() (net.Conn, error) {
 			conn.Close()
 			continue
 		}
-		if s.direct != nil && s.direct.probe != nil {
-			s.direct.probe.tcp.Add(1)
+		if s.direct != nil && s.direct.route != nil {
+			s.direct.route.tcp.Add(1)
 		}
 		c := &tracked{conn, s}
 		s.active[c] = true
@@ -284,6 +284,9 @@ func (s *Session) snapshot() ([]byte, bool) {
 	case <-s.done:
 		return nil, false
 	default:
+		if s.direct != nil && s.direct.route != nil {
+			s.direct.route.requests.Add(1)
+		}
 		return b, true
 	}
 }
