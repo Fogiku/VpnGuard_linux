@@ -693,7 +693,7 @@ func webHandler(addr string) http.Handler {
 		}
 		authError(w, r, http.StatusUnauthorized, 0, "неверный пароль")
 	})
-	registerOverviewAPI(api, str, &pairs)
+	registerOverviewAPI(api, apiContext, str, &pairs)
 	registerRecoveryAPI(api, apiContext, str, routeProtocol)
 	registerDiagnosticsAPI(api, apiContext, str, routeProtocol)
 	apiContext("diag/core-pair", true, pairs.admin)
@@ -738,7 +738,7 @@ func webHandler(addr string) http.Handler {
 
 type contextRegistrar func(string, bool, func(context.Context, map[string]json.RawMessage) (any, error))
 
-func registerOverviewAPI(api apiRegistrar, str apiText, pairs *pairManager) {
+func registerOverviewAPI(api apiRegistrar, apiContext contextRegistrar, str apiText, pairs *pairManager) {
 	api("repository/check", false, func(map[string]json.RawMessage) (any, error) {
 		r, err := fetchRelease()
 		if err != nil {
@@ -768,10 +768,18 @@ func registerOverviewAPI(api apiRegistrar, str apiText, pairs *pairManager) {
 	api("release-notes", false, func(map[string]json.RawMessage) (any, error) {
 		return map[string]any{"version": Version, "releases": releases, "development": development}, nil
 	})
-	api("state", false, func(body map[string]json.RawMessage) (any, error) {
+	apiContext("state", false, func(ctx context.Context, body map[string]json.RawMessage) (any, error) {
 		offset, _ := strconv.Atoi(str(body, "_offset"))
 		state := buildPageState(str(body, "_page"), offset, str(body, "_flowClient"))
 		state["clientIP"] = str(body, "_remoteIP")
+		if api, ok := state["externalAPI"].(map[string]any); ok {
+			if _, err := os.Stat(filepath.Join(DataDir, ownerDeviceFile)); err == nil {
+				api["ownerRemembered"] = true
+			}
+			if addr, ok := ctx.Value(http.LocalAddrContextKey).(*net.TCPAddr); ok && addr.IP.To4() != nil && addr.IP.IsPrivate() {
+				api["panelIPv4"] = addr.IP.String()
+			}
+		}
 		if _, role, _ := pairs.invitation(str(body, "_directIP"), time.Now()); role != "" {
 			state["pairInvitation"] = role
 		}

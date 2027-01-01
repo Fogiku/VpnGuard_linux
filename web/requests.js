@@ -14,13 +14,14 @@ export function createRequests({ login, toast, refresh }) {
   const requestCoreLabels = signal => read('diag/core-labels', signal, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-VG': '1' }, body: '{}'
   });
-  async function post(path, body, quiet, signal) {
+  async function post(path, body, quiet, signal, onError) {
     try {
       const r = await fetch('/api/' + path, { method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'X-VG': '1', 'X-VG-Route-Confirm':'1' }, body: JSON.stringify(body || {}) });
       const j = await r.json(); if (j.error) throw new Error(j.error);
       if (!quiet && typeof j.result === 'string' && j.result) toast(j.result);
-      await refresh(true); return j.result === undefined ? true : j.result;
-    } catch (e) { toast(e.message, true); return null; }
+      if(path!=='support/owner' || body.operation!=='challenge')await refresh(true);
+      return j.result === undefined ? true : j.result;
+    } catch (e) { if(onError)onError(e.message);else toast(e.message,true); return null; }
   }
   return { get, post, requestCoreReport, requestCoreLabels };
 }

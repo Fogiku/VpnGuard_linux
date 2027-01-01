@@ -18,3 +18,19 @@ test('approval keeps the account and credentials inside a single encrypted reque
   assert.throws(()=>ownerEnvelope(challenge,options,''));
   assert.throws(()=>ownerEnvelope(challenge,{...options,mode:'ssh'},example));
 });
+
+test('remembered browser signs new access credentials without resending a password',async()=>{
+  const {ed25519}=await import('../web/vendor/session-keys.js');
+  const server=box.keyPair.fromSecretKey(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge=Buffer.from(server.publicKey).toString('base64');
+  const device=crypto.getRandomValues(new Uint8Array(32));
+  const {request}=combinedKeys(crypto);
+  const open=e=>JSON.parse(new TextDecoder().decode(box.open(...[e.box,e.nonce,e.public].map(v=>Buffer.from(v,'base64')),server.secretKey)));
+  const options={...request,mode:'combined',login:'test_user',minutes:'45'};
+  const registration=open(ownerEnvelope(challenge,options,'fixture_password',device));
+  const fresh=open(ownerEnvelope(challenge,{...options,confirm:'owner-resume'},'',device));
+  assert.ok(!('password' in fresh || 'device' in fresh));
+  const message=['vpnguard-owner-v1',challenge,request.sessionKey,request.operator,request.digest].join('\n');
+  assert.ok(ed25519.verify(Buffer.from(fresh.signature,'base64'),new TextEncoder().encode(message),Buffer.from(registration.device,'base64')));
+  assert.throws(()=>ownerEnvelope(challenge,{...options,confirm:'owner-resume'},''));
+});

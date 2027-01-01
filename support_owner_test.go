@@ -82,9 +82,9 @@ func TestOwnerPanelBoundaries(t *testing.T) {
 		want           string
 	}{
 		{"http://127.0.0.1", "127.0.0.1:5000", false, "войдите"},
-		{"https://evil.invalid", "127.0.0.1:5000", true, "HTTPS"},
-		{"http://127.0.0.1", "203.0.113.7:1234", true, "HTTPS"},
-		{"http://127.0.0.1", "127.0.0.1:5000", true, "недоступно"},
+		{"https://evil.invalid", "127.0.0.1:5000", true, "адрес страницы"},
+		{"http://127.0.0.1", "203.0.113.7:1234", true, "адрес страницы"},
+		{"http://127.0.0.1", "127.0.0.1:5000", true, "симуляторе"},
 	} {
 		req := httptest.NewRequest("POST", ownerPath, strings.NewReader(`{"operation":"challenge"}`))
 		req.Host = "127.0.0.1"
@@ -121,10 +121,15 @@ func TestHostedOwner(t *testing.T) {
 	}
 	p := newOwnerPortal()
 	expires := strconv.FormatInt(time.Now().Unix()+300, 10)
+	sequence := 0
 	call := func(body []byte) map[string]any {
+		sequence++
 		req := httptest.NewRequest("POST", ownerPath, bytes.NewReader(body))
-		req.Host = "192.168.10.5:8765"
-		req.RemoteAddr = "192.168.10.6:5041"
+		// Routed clients on a different subnet reach the panel by name.
+		// Each request may arrive from a different proxy socket.
+		req.Host = "gateway.lan:8765"
+		req.RemoteAddr = "10.23.1." + strconv.Itoa(sequence) + ":5041"
+		req.Header.Set("X-Forwarded-For", "192.168.3.15")
 		req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("192.168.10.5"), Port: 8765}))
 		req.Header.Set("Origin", "http://"+req.Host)
 		req.Header.Set("X-VG", "1")
@@ -149,25 +154,38 @@ func TestHostedOwner(t *testing.T) {
 	js := `import {ownerEnvelope} from './web/owner.js';
  import {combinedKeys} from './web/combined.js';
  const keys=combinedKeys(crypto);
- let password='';for await(const chunk of process.stdin)password+=chunk;
- console.log(JSON.stringify(ownerEnvelope(process.argv[1],{...keys.request,mode:'combined',operation:'open',minutes:'11',bind:'192.168.10.5',external:'',login:'vgtestother'},password)))`
-	for _, pass := range []string{"wrong-test-password", password} {
+ let input='';for await(const chunk of process.stdin)input+=chunk;
+ const [password,seed]=JSON.parse(input);
+ const confirm=password?'owner-once':'owner-resume';
+ console.log(JSON.stringify(ownerEnvelope(process.argv[1],{...keys.request,confirm,mode:'combined',operation:'open',minutes:'11',bind:'192.168.10.5',external:'',login:'vgtestother'},password,Buffer.from(seed,'hex'))))`
+	rand.Read(secret[:])
+	device := hex.EncodeToString(secret[:])
+	for i, pass := range []string{"wrong-test-password", password, "", ""} {
+		if i == 2 {
+			p = newOwnerPortal()
+		}
+		if i == 3 {
+			if call([]byte(`{"operation":"forget"}`))["error"] != nil {
+				t.Fatal("revoke")
+			}
+		}
 		j := call([]byte(`{"operation":"challenge"}`))
 		if j["error"] != nil {
 			t.Fatal(j["error"])
 		}
 		id := j["result"].(map[string]any)["challenge"].(string)
 		cmd := exec.Command(os.Getenv("VG201_NODE"), "--input-type=module", "-e", js, id)
-		cmd.Stdin = strings.NewReader(pass)
+		body, _ := json.Marshal([]string{pass, device})
+		cmd.Stdin = bytes.NewReader(body)
 		cmd.Stderr = os.Stderr
 		envelope, err := cmd.Output()
-		if err != nil || bytes.Contains(envelope, []byte(pass)) {
+		if err != nil || bytes.Contains(envelope, []byte(password)) || bytes.Contains(envelope, []byte(device)) {
 			t.Fatal("browser sealing", err)
 		}
 		reply := call(envelope)
-		if pass != password {
+		if i == 0 || i == 3 {
 			if reply["error"] == nil || supportRunning() {
-				t.Fatal("bad password accepted")
+				t.Fatal("bad password or revoked browser accepted")
 			}
 			continue
 		}
@@ -193,5 +211,64 @@ func TestHostedOwner(t *testing.T) {
 		if supportRunning() || call(envelope)["error"] == nil {
 			t.Fatal("replay or teardown")
 		}
+	}
+}
+
+func TestOwnerOriginAcrossRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		name, host, origin, fetch string
+		want                      bool
+	}{
+		{"private IP", "192.168.1.66:8765", "http://192.168.1.66:8765", "", true},
+		{"hostname", "gateway.lan:8765", "http://gateway.lan:8765", "", true},
+		{"forwarded port", "gateway.lan:9080", "http://gateway.lan:9080", "", true},
+		{"default port", "gateway.lan:80", "http://gateway.lan", "", true},
+		{"IPv6", "[fd00::17]", "http://[fd00::17]", "", true},
+		{"tailnet", "100.88.1.9", "http://100.88.1.9", "", true},
+		{"proxy", "127.0.0.1:8765", "https://gateway.example", "same-origin", true},
+		{"privacy mode", "gateway.example", "null", "same-origin", true},
+		{"foreign site", "gateway.lan", "https://other.example", "", false},
+		{"different port", "gateway.lan:8765", "http://gateway.lan", "", false},
+		{"spoofed proxy", "gateway.lan", "https://other.example", "cross-site", false},
+		{"other origin", "gateway.lan", "http://gateway.lan", "same-site", false},
+		{"missing evidence", "gateway.lan", "", "", false},
+		{"opaque", "gateway.lan", "null", "", false},
+		{"invalid protocol", "gateway.lan", "file://gateway.lan", "", false},
+		{"userinfo", "gateway.lan", "https://x@gateway.lan", "", false},
+		{"bad path", "gateway.lan", "https://gateway.lan/sub", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", ownerPath, nil)
+			r.Host = tc.host
+			r.RemoteAddr = "10.12.14.50:5567"
+			r.Header.Set("Origin", tc.origin)
+			r.Header.Set("X-Forwarded-Host", "other.example")
+			r.Header.Set("X-Forwarded-For", "10.74.5.1")
+			r.Header.Set("X-Real-IP", "192.168.1.12")
+			r.Header.Set("Forwarded", "host=other.example")
+			if tc.fetch != "" {
+				r.Header.Set("Sec-Fetch-Site", tc.fetch)
+			}
+			if got := ownerOrigin(r); got != tc.want {
+				t.Fatal("wrong origin decision", got)
+			}
+		})
+	}
+}
+func TestOwnerBindingFollowsSession(t *testing.T) {
+	r := httptest.NewRequest("POST", ownerPath, nil)
+	r.Header.Set("Origin", "https://vpn.example")
+	before := ownerBinding(r, "fixture-a")
+	r.RemoteAddr = "10.51.1.9:4653"
+	if before != ownerBinding(r, "fixture-a") || before == ownerBinding(r, "fixture-b") {
+		t.Fatal("wrong panel binding")
+	}
+	r.Header.Set("Origin", "https://other.example")
+	if before == ownerBinding(r, "fixture-a") {
+		t.Fatal("cross-origin binding")
+	}
+	r.Header.Add("Origin", "https://vpn.example")
+	if ownerOrigin(r) {
+		t.Fatal("multiple origins")
 	}
 }

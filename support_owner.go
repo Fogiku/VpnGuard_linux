@@ -11,9 +11,11 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +25,22 @@ import (
 	"vpnguard/internal/panelapi"
 	"vpnguard/internal/support"
 )
+
+const ownerDeviceFile = "support-browser.json"
+
+var ownerDeviceMu sync.Mutex
+
+func forgetOwnerDevice() error {
+	ownerDeviceMu.Lock()
+	defer ownerDeviceMu.Unlock()
+	if err := os.Remove(filepath.Join(DataDir, ownerDeviceFile)); err != nil && !os.IsNotExist(err) {
+		return errors.New("не удалось удалить разрешение браузера")
+	}
+	if s := activeSupport.Load(); s != nil && s.DirectMode() == "combined" {
+		s.Close()
+	}
+	return nil
+}
 
 const ownerPath = "/api/support/owner"
 
@@ -72,6 +90,7 @@ type ownerEnvelope struct {
 	Public, Nonce, Box []byte
 }
 type ownerAction struct {
+	Device, Signature                                                                                          []byte
 	Operation, Mode, Confirm, Minutes, Login, Bind, ReplyVia, External, Operator, Digest, SessionKey, Password string
 }
 
@@ -105,39 +124,76 @@ func (p *ownerPortal) unpack(binding [32]byte, e ownerEnvelope) (ownerAction, bo
 	return a, true
 }
 
+// Source subnets, address translations and proxy hops do not identify the
+// operator. Keep this flow on the authenticated panel origin. Forwarding
+// headers never authorize an operation or determine the target SSH server.
 func ownerOrigin(r *http.Request) bool {
-	if r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Real-IP") != "" {
+	if len(r.Header.Values("Origin")) > 1 || len(r.Header.Values("Sec-Fetch-Site")) > 1 {
 		return false
 	}
-	if webSSHOrigin(r) {
+	site := r.Header.Get("Sec-Fetch-Site")
+	if site != "" && site != "same-origin" {
+		return false
+	}
+	raw := r.Header.Get("Origin")
+	if raw == "" || raw == "null" {
+		return site == "same-origin"
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return false
+	}
+	if u.Scheme == "http" && r.TLS != nil {
+		return false
+	}
+	// A browser over HTTPS can attest a same-origin fetch even when a TLS
+	// terminator rewrites Host. Never trust X-Forwarded-Host as evidence.
+	if site == "same-origin" && u.Scheme == "https" {
 		return true
 	}
-	// Existing installations may serve the panel over HTTP. Only accept the
-	// boxed login from a directly attached private subnet on the same IP.
-	if r.TLS != nil || r.Header.Get("Origin") != "http://"+r.Host {
-		return false
-	}
-	addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
-	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	if !ok || err != nil {
-		return false
-	}
-	local := addr.AddrPort().Addr().Unmap()
-	remote := peer.Addr().Unmap()
 	host := r.Host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	if !local.Is4() || !local.IsPrivate() || !remote.IsPrivate() || host != local.String() {
-		return false
-	}
-	addrs, _ := net.InterfaceAddrs()
-	for _, dev := range addrs {
-		if prefix, err := netip.ParsePrefix(dev.String()); err == nil && prefix.Addr() == local && prefix.Contains(remote) {
-			return true
+	if u.Port() == "" {
+		if u.Scheme == "https" {
+			host = strings.TrimSuffix(host, ":443")
+		} else {
+			host = strings.TrimSuffix(host, ":80")
 		}
 	}
-	return false
+	if !strings.EqualFold(u.Host, host) {
+		return false
+	}
+	if u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback()) {
+		remote, _, err := net.SplitHostPort(r.RemoteAddr)
+		return err == nil && net.ParseIP(remote).IsLoopback()
+	}
+	return true
+}
+
+func ownerBinding(r *http.Request, cookie string) [32]byte {
+	origin := r.Header.Get("Origin")
+	if origin == "" || origin == "null" {
+		origin = r.Host
+	}
+	return sha256.Sum256([]byte(cookie + "\x00" + origin))
+}
+
+func ownerUnavailable() error {
+	switch {
+	case Sim:
+		return errors.New("в симуляторе вход в Linux недоступен")
+	case !webTailMode():
+		return errors.New("прямой доступ отключён в настройках службы VpnGuard")
+	case os.Getenv("VPNGUARD_WEB_SSH") == "0":
+		return errors.New("вход по паролю выключен настройкой VPNGUARD_WEB_SSH=0")
+	case supportRunning():
+		return errors.New("уже открыт сеанс доступа или проверка порта. Закройте их на странице «Внешний API»")
+	case remoteOn():
+		return errors.New("включён старый доступ по X-Token. Выключите его в разделе «Удалённая диагностика»")
+	}
+	if err := requireNoRelease(); err != nil {
+		return err
+	}
+	return requireNoNetplanChange()
 }
 
 func (p *ownerPortal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -146,12 +202,12 @@ func (p *ownerPortal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject("снова войдите в панель")
 		return
 	}
-	if r.Method != "POST" || r.RequestURI != ownerPath || r.Header.Get("X-VG") != "1" || !ownerOrigin(r) {
-		reject("подтверждение доступно через HTTPS панели или напрямую по её IP из доверенной локальной сети")
+	if r.Method != "POST" || r.URL.Path != ownerPath || r.URL.RawQuery != "" || r.Header.Get("X-VG") != "1" {
+		reject("обновите страницу «Внешний API» и повторите запрос")
 		return
 	}
-	if Sim || !webTailMode() || os.Getenv("VPNGUARD_WEB_SSH") == "0" || supportRunning() || remoteOn() || requireNoNetplanChange() != nil || requireNoRelease() != nil {
-		reject("подтверждение недоступно. Проверьте ограничения службы и закройте другие сеансы")
+	if !ownerOrigin(r) {
+		reject("адрес страницы не совпал с адресом панели. Откройте панель в отдельной вкладке по её обычному адресу")
 		return
 	}
 	var e ownerEnvelope
@@ -159,9 +215,20 @@ func (p *ownerPortal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject("неверный запрос подтверждения")
 		return
 	}
+	if e.Operation == "forget" {
+		if err := forgetOwnerDevice(); err != nil {
+			reject(err.Error())
+			return
+		}
+		panelapi.JSON(w, map[string]any{"result": true})
+		return
+	}
+	if err := ownerUnavailable(); err != nil {
+		reject(err.Error())
+		return
+	}
 	c, _ := r.Cookie("vg")
-	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
-	binding := sha256.Sum256([]byte(c.Value + "\x00" + peer + "\x00" + r.Header.Get("Origin")))
+	binding := ownerBinding(r, c.Value)
 	if e.Operation == "challenge" {
 		if !allow("support.owner.begin", 12, time.Minute) {
 			reject(authLimitMessage)
@@ -201,15 +268,33 @@ func (p *ownerPortal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject("достигнут предел проверок SSH")
 		return
 	}
-	o, err = verifyLocalOwner(r.Context(), o, a.Password)
-	a.Password = ""
+	if a.Confirm == "owner-once" {
+		o, err = verifyLocalOwner(r.Context(), o, a.Password)
+		a.Password = ""
+	}
+	if err == nil {
+		ownerDeviceMu.Lock()
+		defer ownerDeviceMu.Unlock()
+		if a.Confirm == "owner-resume" {
+			var approved support.BrowserApproval
+			if !loadJSON(ownerDeviceFile, &approved) {
+				reject("разрешение отозвано. Нажмите «Настроить» и подтвердите вход")
+				return
+			}
+			o, err = approved.Resume(o, binding, e.Challenge, a.Signature)
+		}
+	}
 	if err != nil {
 		remMod.supportAudit("OpenSSH denied")
 		reject(err.Error())
 		return
 	}
 	webSSHAttempts.succeeded(attempt)
-	if r.Context().Err() != nil || !panelSessionValid(r, webToken()) || requireNoNetplanChange() != nil || requireNoRelease() != nil {
+	if err := ownerUnavailable(); err != nil {
+		reject(err.Error())
+		return
+	}
+	if r.Context().Err() != nil || !panelSessionValid(r, webToken()) {
 		reject("подтверждение отменено, повторите вход")
 		return
 	}
@@ -218,12 +303,24 @@ func (p *ownerPortal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(err.Error())
 		return
 	}
+	if len(a.Device) > 0 {
+		approved, err := o.Approval(binding, a.Device)
+		if err != nil || saveJSON(ownerDeviceFile, approved) != nil {
+			if current := activeSupport.Load(); current != nil && current.DirectMode() == "combined" {
+				current.Close()
+			}
+			reject("не удалось сохранить разрешение. Доступ закрыт")
+			return
+		}
+	}
 	panelapi.JSON(w, map[string]any{"ok": true, "result": info})
 }
 
 func (a ownerAction) options() (support.DirectOptions, error) {
+	fresh := a.Confirm == "owner-once" && a.Password != "" && len(a.Password) <= 1024 && len(a.Signature) == 0 && (len(a.Device) == 0 || len(a.Device) == 32)
+	resume := a.Confirm == "owner-resume" && a.Password == "" && len(a.Signature) == 64 && len(a.Device) == 0
 	n, err := strconv.ParseUint(a.Minutes, 10, 16)
-	if err != nil || len(a.Minutes) > 4 || n < 1 || n > 1440 || a.Operation != "open" || a.Mode != "combined" || a.Confirm != "owner-once" || a.Login == "root" || !webSSHUser.MatchString(a.Login) || a.Password == "" || len(a.Password) > 1024 || a.SessionKey == "" || len(a.SessionKey) > 128 || len(a.Digest) != 64 || len(a.Operator) != 44 {
+	if err != nil || len(a.Minutes) > 4 || n < 1 || n > 1440 || a.Operation != "open" || a.Mode != "combined" || (!fresh && !resume) || a.Login == "root" || !webSSHUser.MatchString(a.Login) || a.SessionKey == "" || len(a.SessionKey) > 128 || len(a.Digest) != 64 || len(a.Operator) != 44 {
 		return support.DirectOptions{}, support.ErrConfig
 	}
 	return support.DirectOptions{Mode: "combined", Login: a.Login, Minutes: int(n), SessionKey: a.SessionKey, Bind: a.Bind, External: a.External, ReplyVia: a.ReplyVia, Digest: a.Digest, Operator: a.Operator, Access: support.DiagnosticsAccess{Read: supportRead, Check: supportCheck}}, nil
