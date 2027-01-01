@@ -44,6 +44,10 @@ func loginPermit(name string) os.FileInfo {
 }
 
 func (a *systemLogin) permitted() bool {
+	if a.ownerUID != "" {
+		u, err := user.Lookup(a.login)
+		return err == nil && u.Username == a.login && u.Uid == a.ownerUID && u.Uid != "0" && u.Gid != "0"
+	}
 	return a.permit == nil || os.SameFile(a.permit, loginPermit(a.login))
 }
 
@@ -108,7 +112,7 @@ func mixedWeb(base net.Listener, conf *tls.Config) net.Listener {
 }
 
 func (a *systemLogin) matchesKeys(effective string) bool {
-	if a.permit == nil {
+	if a.keys == "" {
 		return true
 	}
 	for _, line := range strings.Split(effective, "\n") {

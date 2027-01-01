@@ -590,6 +590,7 @@ func webHandler(addr string) http.Handler {
 	var pairs pairManager
 	mux.HandleFunc("/core-join", pairs.join)
 	mux.HandleFunc("GET /api/ssh/terminal", serveWebSSH)
+	mux.Handle("/api/support/owner", newOwnerPortal())
 	mux.HandleFunc("/api/backup/verify", protectedCopy(&panelAuth, "/", true))
 	mux.HandleFunc("/api/backup/export", exportConfigCopy(&panelAuth, "/"))
 	sub, _ := fs.Sub(webFS, "web")

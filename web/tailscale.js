@@ -229,10 +229,16 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       </details>
       ${full?`<label>Пользователь Linux<input id="direct-login" maxlength="32" autocomplete="off" placeholder="Имя существующей учётной записи"></label>
         ${combined?`<p>HTTP с шифрованием отчёта и HTTPS на TCP 38473. OpenSSH на TCP 38474 даёт терминал и SFTP с правами пользователя, включая его права sudo. Оба порта закроются вместе.</p>
-        <details open><summary>Разрешение владельца</summary>
-        <p>Один раз под выбранным пользователем Linux разрешите панели выдавать временные ключи. Выполните в терминале без sudo</p>
-        <code style="overflow-wrap:anywhere;user-select:all">install -Dm600 /dev/null ~/.ssh/vpnguard-allow-session</code>
-        <p>Удаление этого файла отзывает разрешение. Используйте доверенную панель и ограничьте вход на маршрутизаторе.</p></details>
+        <label>Подтверждение владельца<select id="owner-method">
+          <option value="once">Пароль Linux · только этот сеанс</option>
+          <option value="permit">Ранее выданное разрешение владельца</option></select></label>
+        <div id="owner-fields">
+          <p>Пароль проверит OpenSSH на самом шлюзе. Пароль не сохраняется и не входит в файл оператора.</p>
+          ${location.protocol==='http:' && !['127.0.0.1','localhost','[::1]'].includes(location.hostname)?
+          '<p>Панель открыта по HTTP. Запрос шифруется, но саму страницу могут подменить. Вводите пароль только в доверенной локальной сети. По возможности откройте панель по HTTPS.</p>':''}
+          <label>Пароль пользователя Linux<input type="password" id="owner-password" autocomplete="off" maxlength="1024" autocapitalize="none" spellcheck="false"></label>
+        </div>
+        <p id="owner-existing" hidden>Этот вариант подходит только для учётной записи с ранее созданным файлом разрешения. Если у вас его нет, выберите вход по паролю.</p>
         <label><input id="direct-consent" type="checkbox" autocomplete="off"> Разрешаю запуск тестов и полный вход в Linux на указанный срок</label>`:`<p>Полноценный терминал, запуск команд и SFTP в пределах прав пользователя. Разрешённые ключи определяет системный OpenSSH. Вход root и пароли отключены. Ограничьте источники на маршрутизаторе.</p>
         <label><input id="direct-consent" type="checkbox" autocomplete="off"> Разрешаю вход в Linux через TCP 38474 на один час</label>`}`:sealed?`<p>Без TLS. Запрос заверяется кодом HMAC, отчёт шифруется AES-GCM. Адрес, имя команды и время видны в сети. Нужен клиент VpnGuard для HTTP, на главной странице без ключа откроется проверка соединения. Для отчёта требуется ключ.</p>
         <label>Открытый ключ X25519 оператора<input type="text" id="direct-key" placeholder="Base64, 44 символа" maxlength="44" autocomplete="off"></label>
@@ -262,6 +268,14 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
         if(checks.checked)ttl.value='1';
         ttl.disabled=checks.checked;
         $('direct-start').textContent=checks.checked?'Разрешить тесты и скачать данные':'Открыть '+title+' и скачать данные';
+      };
+    }
+    if(combined){
+      $('owner-method').onchange=()=>{
+        const once=$('owner-method').value==='once';
+        $('owner-password').value='';
+        $('owner-fields').hidden=!once;
+        $('owner-existing').hidden=once;
       };
     }
     $('direct-cancel').onclick=closeModal;
@@ -299,6 +313,10 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
         options.operator=$('direct-key').value.trim();
         if (!options.operator.startsWith('ssh-ed25519 ') || options.operator.includes('PRIVATE KEY')) return toast('Нужен открытый ключ ssh-ed25519',true);
       }
+      if(combined && $('owner-method').value==='once'){
+        if(!$('owner-password').value)return toast('Введите пароль пользователя Linux',true);
+        options.confirm='owner-once';
+      }
       await startSession(ev.currentTarget,options);
     };
   }
@@ -313,7 +331,25 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       if(keys)Object.assign(options,keys.request);
       const {token,digest}=keys?{digest:keys.request.digest}:['ssh','sealed','openssh'].includes(options.mode)?{}:await makeToken(globalThis.crypto);
       if(id!==generation || !visible() || !btn.isConnected)return;
-      const info=await post(options.mode?'support/direct':'tailscale',{...options,digest},true);
+      let info;
+      if(keys && options.confirm==='owner-once'){
+        const field=$('owner-password');
+        const original=btn.textContent;
+        btn.textContent='Проверка входа…';
+        try{
+          const {ownerEnvelope}=await import('./owner.js');
+          const session=await post('support/owner',{operation:'challenge'},true);
+          if(!session || id!==generation || !visible() || !btn.isConnected || !field.isConnected)return;
+          const envelope=ownerEnvelope(session.challenge,options,field.value);
+          field.value='';
+          info=await post('support/owner',envelope,true);
+        }finally{
+          field.value='';
+          btn.textContent=original;
+        }
+      }else{
+        info=await post(options.mode?'support/direct':'tailscale',{...options,digest},true);
+      }
       if(!info)return;
       if(id!==generation || !visible())return toast('Сеанс открыт. Чтобы получить новые реквизиты, завершите его и откройте заново.',true);
       if(options.bind){

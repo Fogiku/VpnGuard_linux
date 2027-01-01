@@ -24,8 +24,8 @@ var loginName = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_-]{0,31}$")
 var errSystemSSH = errors.New("для OpenSSH нужны openssh-server, systemd, серверный ключ Ed25519 и доступ по ключам")
 
 type systemLogin struct {
-	login, config, keys string
-	permit              os.FileInfo
+	login, config, keys, ownerUID string
+	permit                        os.FileInfo
 }
 
 func loginConfig(name string) string {
@@ -40,8 +40,10 @@ func validLogin(name string) bool {
 	return err == nil && account.Username == name && account.Uid != "" && account.Uid != "0" && account.Gid != "0"
 }
 
-func prepareLogin(name string) (*systemLogin, string, error) { return prepareSessionLogin(name, "") }
-func prepareSessionLogin(name, sessionKey string) (*systemLogin, string, error) {
+func prepareLogin(name string) (*systemLogin, string, error) {
+	return prepareSessionLogin(name, "", "")
+}
+func prepareSessionLogin(name, sessionKey, ownerUID string) (*systemLogin, string, error) {
 	if !validLogin(name) {
 		return nil, "", errors.New("укажите существующего пользователя Linux без UID или GID 0")
 	}
@@ -68,10 +70,13 @@ func prepareSessionLogin(name, sessionKey string) (*systemLogin, string, error) 
 	a := &systemLogin{login: name, config: filepath.Join(d, "sshd_config")}
 	config := loginConfig(name)
 	if sessionKey != "" {
-		a.permit = loginPermit(name)
-		if a.permit == nil {
+		a.ownerUID = ownerUID
+		if ownerUID == "" {
+			a.permit = loginPermit(name)
+		}
+		if (ownerUID == "" && a.permit == nil) || !a.permitted() {
 			a.remove()
-			return nil, "", errors.New("Пользователь Linux ещё не разрешил временные ключи. См. «Разрешение владельца» в форме доступа.")
+			return nil, "", errors.New("Выберите вход по паролю Linux или проверьте ранее выданное разрешение владельца.")
 		}
 		pub, _, opts, rest, err := ssh.ParseAuthorizedKey([]byte(sessionKey))
 		if err != nil || pub.Type() != ssh.KeyAlgoED25519 || len(opts) != 0 || len(rest) != 0 || strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))) != sessionKey {

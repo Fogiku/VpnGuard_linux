@@ -22,3 +22,11 @@ export {hmac} from '@noble/hashes/hmac.js';
 JS
 node_modules/.bin/esbuild bundle.js --bundle --platform=browser --target=es2020 --format=esm --minify >session-keys.js
 ```
+
+The owner confirmation module uses TweetNaCl.js 1.0.3 (public domain,
+see tweetnacl.LICENSE.txt). Reproduce from an empty directory with Node 24.
+
+```sh
+npm install --ignore-scripts --no-audit --no-fund --save-exact tweetnacl@1.0.3 esbuild@0.25.12
+echo "import nacl from 'tweetnacl';export const box=nacl.box;" | node_modules/.bin/esbuild --bundle --platform=browser --target=es2020 --format=esm --minify > nacl-box.js
+```

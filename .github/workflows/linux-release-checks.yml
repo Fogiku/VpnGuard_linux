@@ -44,6 +44,30 @@ jobs:
           sudo install -o vgtestlogin -g vgtestlogin -m 600 /dev/null /home/vgtestlogin/.ssh/vpnguard-allow-session
           (cd internal/support && sudo env VG201_COMBINED=1 VG201_NODE="$(command -v node)" VG200_HOSTED_KEY="$RUNNER_TEMP/trialkey" "$RUNNER_TEMP/ssh.test" -test.timeout=90s -test.v -test.run '^TestHostedCombined$')
           sudo env VG200_HOSTED_TRIAL=1 "$RUNNER_TEMP/trial.test" -test.timeout=260s -test.v -test.run '^TestTrialHosted$'
+      - name: Verify panel owner confirmation in isolated network namespace
+        run: |
+          sudo env VG202_HOSTED=1 VG201_NODE="$(command -v node)" VG_TEST_BINARY="$RUNNER_TEMP/trial.test" unshare --net bash -eu <<'TEST'
+          ip link set lo up
+          ip link add testowner type dummy
+          ip address add 192.168.10.5/24 dev testowner
+          ip link set testowner up
+          cfg=$(mktemp)
+          trap 'rm -f "$cfg"' EXIT
+          cat > "$cfg" <<'CONFIG'
+          ListenAddress 127.0.0.1
+          HostKey /etc/ssh/ssh_host_ed25519_key
+          AllowUsers vgtestother
+          PermitRootLogin no
+          PasswordAuthentication yes
+          AuthenticationMethods password
+          PidFile none
+          CONFIG
+          /usr/sbin/sshd -D -e -f "$cfg" &
+          pid=$!
+          trap 'kill "$pid" || true; rm -f "$cfg"' EXIT
+          sleep 1
+          "$VG_TEST_BINARY" -test.timeout=75s -test.v -test.run '^TestHostedOwner$'
+          TEST
   core-runtime:
     strategy:
       fail-fast: false

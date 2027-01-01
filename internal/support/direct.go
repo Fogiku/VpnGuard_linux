@@ -16,6 +16,7 @@ import (
 // Each session owns its sockets. The public NAT address is only used for
 // operator instructions and certificate verification, never for binding.
 type DirectOptions struct {
+	ownerUID                               string // only assigned after the local SSH ownership check
 	Access                                 DiagnosticsAccess
 	Login, SessionKey                      string
 	Minutes                                int
@@ -316,7 +317,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		return nil, PublicInfo{}, ErrConfig
 	}
 	if combined {
-		d.login, info.HostKey, e = prepareSessionLogin(o.Login, o.SessionKey)
+		d.login, info.HostKey, e = prepareSessionLogin(o.Login, o.SessionKey, o.ownerUID)
 		if e != nil {
 			l.Close()
 			return nil, PublicInfo{}, e
