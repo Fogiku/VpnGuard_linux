@@ -34,3 +34,21 @@ test('remembered browser signs new access credentials without resending a passwo
   assert.ok(ed25519.verify(Buffer.from(fresh.signature,'base64'),new TextEncoder().encode(message),Buffer.from(registration.device,'base64')));
   assert.throws(()=>ownerEnvelope(challenge,{...options,confirm:'owner-resume'},''));
 });
+
+test('HTTP SSH opt-in is remembered and existing approvals stay off',async()=>{
+  const {ownerPreferences,savePreferences}=await import('../web/owner-device.js');
+  let stored=JSON.stringify({login:'user',bind:'192.0.2.4',minutes:'15'});
+  const previous=globalThis.localStorage;
+  try {
+    globalThis.localStorage={getItem:()=>stored,setItem:(_,data)=>{stored=data;}};
+    const options=ownerPreferences();
+    assert.equal(options.sshUpgrade,false);
+    savePreferences({...options,sshUpgrade:true},'test');
+    assert.equal(ownerPreferences().sshUpgrade,true);
+    savePreferences(options,'test');
+    assert.equal(ownerPreferences().sshUpgrade,false);
+  } finally {
+    if(previous===undefined)delete globalThis.localStorage;
+    else globalThis.localStorage=previous;
+  }
+});

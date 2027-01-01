@@ -47,6 +47,7 @@ func TestRememberedBrowserScope(t *testing.T) {
 		func(x *DirectOptions) { x.ReplyVia = "" },
 		func(x *DirectOptions) { x.External = "" },
 		func(x *DirectOptions) { x.Minutes++ },
+		func(x *DirectOptions) { x.SSHUpgrade = true },
 		func(x *DirectOptions) { x.Login = "root" },
 		func(x *DirectOptions) { x.Operator = "other" },
 		func(x *DirectOptions) { x.Digest = "other" },

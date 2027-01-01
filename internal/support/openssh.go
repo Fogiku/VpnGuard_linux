@@ -149,11 +149,11 @@ func (s *Session) serveLogin(a *systemLogin) {
 		if err != nil {
 			return
 		}
-		go s.handleLogin(a, c.(*tracked))
+		go s.handleLogin(a, c.(*tracked), false)
 	}
 }
 
-func (s *Session) handleLogin(a *systemLogin, c *tracked) {
+func (s *Session) handleLogin(a *systemLogin, c *tracked, upgrade bool) {
 	defer c.Close()
 	tcp, ok := c.Conn.(*net.TCPConn)
 	if !ok || !s.allowed() || !a.allowed(s.ctx, tcp) {
@@ -176,7 +176,15 @@ func (s *Session) handleLogin(a *systemLogin, c *tracked) {
 		"--", "/usr/sbin/sshd", "-i", "-f", a.config)
 	cmd.Stdin, cmd.Stdout = fd, fd
 	cmd.Stderr = os.Stderr
-	s.audit("OpenSSH connection")
+	if upgrade {
+		if !s.allowed() || !sendSSHUpgrade(tcp) {
+			return
+		}
+		s.audit("SSH/HTTP switching")
+		defer s.audit("SSH/HTTP closed")
+	} else {
+		s.audit("OpenSSH connection")
+	}
 	if err := cmd.Start(); err != nil {
 		s.audit("OpenSSH start failed")
 		return

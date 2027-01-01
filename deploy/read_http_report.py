@@ -48,13 +48,8 @@ def fetch(key, server, url, command=None):
             raise ValueError("invalid command")
         method, path = "POST", "/v1/diagnostics/commands/" + command
         url = url[:-len(PATH)] + path
-    shared = key.exchange(X25519PublicKey.from_public_bytes(server))
-    info = b"vpnguard-http-v1\x00" + server + key.public_key().public_bytes_raw()
-    material = HKDF(algorithm=hashes.SHA256(), length=64, salt=None, info=info).derive(shared)
-    stamp, nonce = str(int(time.time())), secrets.token_hex(16)
-    aad = f"{method}\n{path}\n{stamp}\n{nonce}".encode("ascii")
-    sig = hmac.new(material[:32], aad, hashlib.sha256).hexdigest()
-    request = Request(url, method=method, headers={"Authorization": f"VG1 {stamp}.{nonce}.{sig}",
+    authorization, aad, encryption = sign_request(key, server, method, path)
+    request = Request(url, method=method, headers={"Authorization": authorization,
                                     "Cache-Control": "no-store"})
     with build_opener(NoRedirect()).open(request, timeout=15) as response:
         if response.status != 200 or response.headers.get_content_type() != "application/octet-stream":
@@ -62,7 +57,17 @@ def fetch(key, server, url, command=None):
         raw = response.read(2**20 + 29)
     if not 28 <= len(raw) <= 2**20 + 28:
         raise ValueError("unexpected size")
-    return AESGCM(material[32:]).decrypt(raw[:12], raw[12:], aad)
+    return AESGCM(encryption).decrypt(raw[:12], raw[12:], aad)
+
+
+def sign_request(key, server, method, path):
+    shared = key.exchange(X25519PublicKey.from_public_bytes(server))
+    info = b"vpnguard-http-v1\x00" + server + key.public_key().public_bytes_raw()
+    material = HKDF(algorithm=hashes.SHA256(), length=64, salt=None, info=info).derive(shared)
+    stamp, nonce = str(int(time.time())), secrets.token_hex(16)
+    aad = f"{method}\n{path}\n{stamp}\n{nonce}".encode("ascii")
+    sig = hmac.new(material[:32], aad, hashlib.sha256).hexdigest()
+    return f"VG1 {stamp}.{nonce}.{sig}", aad, material[32:]
 
 
 def read(args):

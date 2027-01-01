@@ -16,6 +16,7 @@ import (
 // Each session owns its sockets. The public NAT address is only used for
 // operator instructions and certificate verification, never for binding.
 type DirectOptions struct {
+	SSHUpgrade                             bool
 	ownerUID                               string // only assigned after the local SSH ownership check
 	Access                                 DiagnosticsAccess
 	Login, SessionKey                      string
@@ -26,6 +27,7 @@ type DirectOptions struct {
 }
 
 type directAccess struct {
+	sshUpgrade bool
 	access     DiagnosticsAccess
 	login      *systemLogin
 	route      *replyRoute
@@ -138,7 +140,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 	ttl := time.Duration(o.Hours) * time.Hour
 	pageOnly := o.Mode == "probe" && o.Port != 0 && o.Bind == "" && o.External == ""
 	combined := o.Mode == "combined"
-	if !combined && (o.Minutes != 0 || o.SessionKey != "") {
+	if !combined && (o.SSHUpgrade || o.Minutes != 0 || o.SessionKey != "") {
 		return nil, info, ErrConfig
 	}
 	if combined {
@@ -333,6 +335,7 @@ func startDirect(o DirectOptions, report func(context.Context) ([]byte, error), 
 		}
 		s.https = l
 		s.sshListener = second
+		d.sshUpgrade, info.SSHUpgrade = o.SSHUpgrade, o.SSHUpgrade
 		info.Login = o.Login
 		info.SSH = net.JoinHostPort(external.String(), "38474")
 	} else if config != nil || d.login != nil {

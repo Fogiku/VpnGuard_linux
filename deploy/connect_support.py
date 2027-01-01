@@ -8,6 +8,7 @@ import hmac
 import http.client
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -66,23 +67,34 @@ def https_report(info, host, address, credential):
                 return response.read(2**20 + 1)
 
 
-def terminal(mode, info, address, seed):
+def terminal(mode, info, address, seed, upgrade=None):
     # Use only this session's identity. Do not consult an agent or user SSH config.
     with tempfile.TemporaryDirectory(prefix="vpnguard-session-") as d:
         known, key = Path(d, "hosts"), Path(d, "id")
-        write_private(known, f"[{address}]:38474 {info['hostKey']}\n".encode())
+        port = 38473 if upgrade else 38474
+        options = []
+        env = os.environ.copy()
+        if upgrade:
+            if not hasattr(socket, "SCM_RIGHTS"):
+                raise ValueError("OpenSSH fdpass unavailable")
+            request = Path(d, "upgrade")
+            write_private(request, json.dumps([address, upgrade]).encode())
+            env["VG_UPGRADE_REQUEST"] = str(request.resolve())
+            env["VG_UPGRADE_HELPER"] = str(Path(__file__).with_name("ssh_upgrade.py").resolve())
+            options = ["-o", "ProxyUseFdpass=yes", "-o", 'ProxyCommand=python3 -I "$VG_UPGRADE_HELPER"']
+        write_private(known, f"[{address}]:{port} {info['hostKey']}\n".encode())
         write_private(key, Ed25519PrivateKey.from_private_bytes(seed).private_bytes(
             serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()))
-        return subprocess.call([mode, "-F", "/dev/null", "-o", "Port=38474", "-o", "StrictHostKeyChecking=yes",
+        return subprocess.call([mode, "-F", "/dev/null", *options, "-o", f"Port={port}", "-o", "StrictHostKeyChecking=yes",
                                 "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile=" + str(known),
                                 "-o", "BatchMode=yes", "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes",
-                                "-o", "ConnectTimeout=12", "-i", str(key), info["login"] + "@" + address])
+                                "-o", "ConnectTimeout=12", "-i", str(key), info["login"] + "@" + address], env=env)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("file", type=Path)
-    p.add_argument("mode", choices=["ssh", "sftp", "https", "http"])
+    p.add_argument("mode", choices=["ssh", "ssh-http", "sftp", "https", "http"])
     p.add_argument("--address", type=ipaddress.IPv4Address)
     p.add_argument("--command", choices=COMMANDS)
     p.add_argument("--output", type=Path)
@@ -91,6 +103,14 @@ def main():
         p.error("--output is required only for reports, --command only for HTTP")
     info, host, derive = load_session(json.loads(args.file.read_text("utf-8-sig")), getpass.getpass("Session token: "))
     address = str(args.address or host)
+    if args.mode == "ssh-http":
+        if info.get("sshUpgrade") is not True:
+            p.error("Enable SSH over HTTP in the combined session and use the new file")
+        from ssh_upgrade import PATH as UPGRADE_PATH
+        from read_http_report import sign_request
+        key = X25519PrivateKey.from_private_bytes(derive("http"))
+        auth, _, _ = sign_request(key, base64.b64decode(info["serverKey"], validate=True), "GET", UPGRADE_PATH)
+        return terminal("ssh", info, address, derive("ssh"), auth)
     if args.mode in ("ssh", "sftp"):
         return terminal(args.mode, info, address, derive("ssh"))
     if args.mode == "https":

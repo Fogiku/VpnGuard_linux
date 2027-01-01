@@ -10,6 +10,7 @@ import (
 // authorizes one device to request fresh keys for an unchanged policy only.
 // Binding is a hash of the authentic panel session and the page origin.
 type BrowserApproval struct {
+	SSHUpgrade                           bool
 	Binding                              [32]byte
 	Public                               []byte
 	UID, Login, Bind, ReplyVia, External string
@@ -20,12 +21,12 @@ func (o DirectOptions) Approval(binding [32]byte, public []byte) (BrowserApprova
 	if o.Mode != "combined" || o.ownerUID == "" || o.ownerUID == "0" || len(public) != ed25519.PublicKeySize {
 		return BrowserApproval{}, ErrConfig
 	}
-	return BrowserApproval{binding, public, o.ownerUID, o.Login, o.Bind, o.ReplyVia, o.External, o.Minutes}, nil
+	return BrowserApproval{o.SSHUpgrade, binding, public, o.ownerUID, o.Login, o.Bind, o.ReplyVia, o.External, o.Minutes}, nil
 }
 
 func (a BrowserApproval) Resume(o DirectOptions, binding [32]byte, challenge string, signature []byte) (DirectOptions, error) {
 	denied := errors.New("разрешение этого браузера истекло или параметры изменились. Нажмите «Настроить» и подтвердите вход")
-	if o.Mode != "combined" || a.Binding != binding || len(a.Public) != ed25519.PublicKeySize || a.UID == "" ||
+	if o.Mode != "combined" || a.SSHUpgrade != o.SSHUpgrade || a.Binding != binding || len(a.Public) != ed25519.PublicKeySize || a.UID == "" ||
 		a.Login != o.Login || a.Minutes != o.Minutes || a.Bind != o.Bind || a.ReplyVia != o.ReplyVia || a.External != o.External || challenge == "" {
 		return DirectOptions{}, denied
 	}

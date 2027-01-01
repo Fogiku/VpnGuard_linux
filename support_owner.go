@@ -90,6 +90,7 @@ type ownerEnvelope struct {
 	Public, Nonce, Box []byte
 }
 type ownerAction struct {
+	SSHUpgrade                                                                                                 bool `json:"sshUpgrade"`
 	Device, Signature                                                                                          []byte
 	Operation, Mode, Confirm, Minutes, Login, Bind, ReplyVia, External, Operator, Digest, SessionKey, Password string
 }
@@ -323,7 +324,7 @@ func (a ownerAction) options() (support.DirectOptions, error) {
 	if err != nil || len(a.Minutes) > 4 || n < 1 || n > 1440 || a.Operation != "open" || a.Mode != "combined" || (!fresh && !resume) || a.Login == "root" || !webSSHUser.MatchString(a.Login) || a.SessionKey == "" || len(a.SessionKey) > 128 || len(a.Digest) != 64 || len(a.Operator) != 44 {
 		return support.DirectOptions{}, support.ErrConfig
 	}
-	return support.DirectOptions{Mode: "combined", Login: a.Login, Minutes: int(n), SessionKey: a.SessionKey, Bind: a.Bind, External: a.External, ReplyVia: a.ReplyVia, Digest: a.Digest, Operator: a.Operator, Access: support.DiagnosticsAccess{Read: supportRead, Check: supportCheck}}, nil
+	return support.DirectOptions{Mode: "combined", SSHUpgrade: a.SSHUpgrade, Login: a.Login, Minutes: int(n), SessionKey: a.SessionKey, Bind: a.Bind, External: a.External, ReplyVia: a.ReplyVia, Digest: a.Digest, Operator: a.Operator, Access: support.DiagnosticsAccess{Read: supportRead, Check: supportCheck}}, nil
 }
 
 func verifyLocalOwner(ctx context.Context, o support.DirectOptions, password string) (support.DirectOptions, error) {

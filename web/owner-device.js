@@ -5,12 +5,12 @@ export function ownerPreferences() {
   try {
     const v=JSON.parse(localStorage.getItem(setting));
     if(!v || typeof v.login!=='string' || typeof v.bind!=='string' || !/^\d{1,4}$/.test(v.minutes))return null;
-    return {login:v.login,bind:v.bind,minutes:v.minutes,replyVia:v.replyVia||'',external:v.external||'',device:v.device};
+    return {login:v.login,bind:v.bind,minutes:v.minutes,replyVia:v.replyVia||'',external:v.external||'',sshUpgrade:v.sshUpgrade===true,device:v.device};
   } catch{return null;}
 }
 export function savePreferences(options,device) {
   const {login,bind,minutes,replyVia,external}=options;
-  localStorage.setItem(setting,JSON.stringify({login,bind,minutes,replyVia,external,device}));
+  localStorage.setItem(setting,JSON.stringify({login,bind,minutes,replyVia,external,sshUpgrade:options.sshUpgrade===true,device}));
 }
 export function forgetPreferences(){localStorage.removeItem(setting);}
 export function deviceKey(operation,id,value) {

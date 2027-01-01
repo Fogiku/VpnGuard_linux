@@ -107,7 +107,7 @@ function directCard(api,esc) {
   const ready=api.ownerRemembered && saved?.device;
   const forget=api.ownerRemembered || saved?'<button data-tail="owner-forget">Забыть настройки и отозвать разрешение</button>':'';
   if (api.running && api.directMode==='combined')return `<div class="card"><div class="sec">Единый доступ включён</div>
-    <p>HTTPS и HTTP · 38473 · Терминал и SFTP · 38474</p>
+    <p>HTTPS и HTTP · 38473 · Терминал и SFTP · 38474${api.sshUpgrade?' · SSH через HTTP · 38473':''}</p>
     <div class="row"><button class="danger" data-tail="combined-stop">Выключить доступ</button>${forget}</div></div>`;
   if (api.running && api.checkURL) return `<div class="card"><div class="sec">Проверка соединения</div>${checkLink(api.checkURL,esc)}</div>`;
   if (!api.tailWeb || api.running) return '';
@@ -233,7 +233,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
       ${combined?'<details id="direct-network"><summary>Сеть · <span id="direct-summary"></span></summary>':''}
       <label>Приём и ответ <select style="max-width:100%" id="direct-via"></select></label>
       <label>Адрес шлюза <select id="direct-bind"></select></label>
-      <p>Выберите интерфейс, на который проброшен TCP ${combined?'38473 и 38474':port}. При потере интерфейса сеанс завершится. Ограничьте источники на маршрутизаторе.</p>
+      <p>Выберите интерфейс, на который проброшен TCP ${combined?'38473 (38474 для прямого SSH)':port}. При потере интерфейса сеанс завершится. Ограничьте источники на маршрутизаторе.</p>
       <details><summary>Адрес для файла подключения · <span id="direct-address-label"></span></summary>
         <label>Внешний IPv4 без порта (необязательно)<input type="text" id="direct-ip" autocomplete="off" placeholder="Оператор укажет отдельно"></label>
         <p>Можно оставить пустым. Этот адрес не влияет на маршрут ответа.${externalIP==null && hint?' Подставлен IPv4 из настроек WireGuard Server. Проверьте, что это тот же роутер.':''}</p>
@@ -258,6 +258,8 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
         <label><input id="direct-checks" type="checkbox" autocomplete="off"> Разрешить запуск диагностических тестов на 1 час</label>
         <p>Оператор сможет проверить DNS и доступные выходы, проверить наблюдатель, процессы и службы Core, получить счётчики ошибок и запустить штатную диагностику. Тесты создают сетевой трафик. Изменение настроек и перезапуск служб недоступны.</p>
       </div>`:''}
+      ${combined?`<label><input id="owner-ssh-upgrade" type="checkbox" autocomplete="off" ${saved?.sshUpgrade?'checked':''}> SSH через HTTP на порту 38473</label>
+      <p>Вход по временному ключу через клиент VpnGuard. Требуется поддержка HTTP Upgrade. Терминал шифрует OpenSSH.</p>`:''}
       ${combined?'<label>Срок доступа в минутах · 1–1440 <input id="direct-ttl" type="number" inputmode="numeric" min="1" max="1440" step="1" value="60" required></label>':`<label>Срок доступа <select id="direct-ttl" ${full?'disabled':''}><option value="1">1 час</option><option value="6">6 часов</option><option value="24">24 часа</option></select></label>`}
       ${combined?'<p>Оператор получит доступ к отчётам и терминалу с правами этого пользователя, включая sudo. Порты закроются по таймеру или при выключении.</p><p id="owner-error" class="err" role="alert" hidden></p>':'<p>После окончания срока или перезапуска доступ закроется.</p>'}
       </div>
@@ -324,6 +326,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
           if(!/^[0-9]{1,4}$/.test(raw) || +raw<1 || +raw>1440)return toast('Укажите целое число минут от 1 до 1440',true);
           delete options.hours;
           options.minutes=raw;
+          options.sshUpgrade=$('owner-ssh-upgrade').checked;
           options.confirm='combined-login';
         }
       }
@@ -420,6 +423,7 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
         modal(`<div class="sec">Единый доступ до ${esc(new Date(info.expiresAt).toLocaleString('ru-RU'))}</div>
           ${warning?`<p class="err">${esc(warning)}</p>`:''}
           <p>HTTPS и HTTP · 38473. OpenSSH · 38474 · ${esc(info.login)}. Закрытие окна не отключает доступ.</p>
+          ${info.sshUpgrade?'<p>SSH через HTTP · 38473. В клиенте оператора выберите <code>ssh-http</code>.</p>':''}
           <p>Передайте оператору файл и отдельно секретный токен по защищённому каналу. С обоими реквизитами можно управлять системой. После закрытия окна токен восстановить нельзя.</p>
           ${info.localTarget?'<p>Для подключения извне также сообщите адрес маршрутизатора.</p>':''}
           <label>Токен сеанса<input id="session-token" type="password" autocomplete="off" readonly></label>
@@ -475,8 +479,8 @@ export function tailPanel({$,esc,ui,modal,closeModal,ask,post,toast,render}) {
     if(op==='owner-resume'){
       const saved=ownerPreferences();
       if(!saved?.device)return direct('combined');
-      const {login,minutes,bind,replyVia,external}=saved;
-      return startSession(btn,{operation:'open',mode:'combined',confirm:'owner-resume',login,minutes,bind,replyVia,external});
+      const {login,minutes,bind,replyVia,external,sshUpgrade}=saved;
+      return startSession(btn,{operation:'open',mode:'combined',confirm:'owner-resume',login,minutes,bind,replyVia,external,sshUpgrade});
     }
     if(op==='owner-forget'){
       if(!await ask('Удалить настройки и разрешение на повторное включение? Открытый единый сеанс закроется.','Забыть'))return;

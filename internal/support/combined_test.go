@@ -129,7 +129,7 @@ func TestHostedCombined(t *testing.T) {
 		t.Fatal(e)
 	}
 	ip := netip.MustParseAddr("192.168.10.5")
-	o := DirectOptions{Mode: "combined", Minutes: 17, Login: "vgtestlogin", Bind: ip.String(), Digest: req.Digest, Operator: req.Operator, SessionKey: req.SessionKey}
+	o := DirectOptions{Mode: "combined", Minutes: 17, SSHUpgrade: true, Login: "vgtestlogin", Bind: ip.String(), Digest: req.Digest, Operator: req.Operator, SessionKey: req.SessionKey}
 	start := func() (*Session, PublicInfo, error) {
 		return startDirect(o, func(context.Context) ([]byte, error) { return []byte(`{"test":true}`), nil }, func(string) {}, func() map[netip.Addr]int { return map[netip.Addr]int{ip: 1} }, func(_, addr string) (net.Listener, error) {
 			_, port, _ := net.SplitHostPort(addr)
@@ -169,11 +169,11 @@ func TestHostedCombined(t *testing.T) {
 	if b, e := old.CombinedOutput(); e == nil || !strings.Contains(string(b), "Permission denied") {
 		t.Fatal("unexpected permanent key result", string(b))
 	}
-	for _, mode := range []string{"https", "http", "ssh", "sftp"} {
+	for _, mode := range []string{"https", "http", "ssh", "sftp", "ssh-http"} {
 		args := []string{"-B", "-c", `import getpass,sys;sys.path.insert(0,"deploy");import connect_support as client; token=open(sys.argv.pop(1)).read();getpass.getpass=lambda _:token;sys.exit(client.main())`, temp + "/token", temp + "/session.json", mode, "--address", "127.0.0.1"}
 		instructions := ""
 		switch mode {
-		case "ssh":
+		case "ssh", "ssh-http":
 			instructions = "id -un\nexit\n"
 		case "sftp":
 			instructions = "pwd\nbye\n"

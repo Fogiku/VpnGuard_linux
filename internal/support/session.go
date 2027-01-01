@@ -319,6 +319,10 @@ func (s *Session) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if r.TLS == nil && r.RequestURI == sshUpgradePath && s.SSHUpgradeEnabled() {
+		s.serveSSHUpgrade(w, r)
+		return
+	}
 	if sealed && r.Method == "POST" && s.direct.access.Check != nil {
 		if name, ok := strings.CutPrefix(r.RequestURI, commandPrefix); ok && name != "report" && slices.Contains(s.DiagnosticCommands(), name) {
 			s.serveSealed(w, r, name)

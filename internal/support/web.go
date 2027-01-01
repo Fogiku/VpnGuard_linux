@@ -24,6 +24,7 @@ import (
 // The browser supplies a token digest and optionally a public SSH key.
 // Neither operator secret is accepted or stored on the gateway.
 type PublicInfo struct {
+	SSHUpgrade         bool      `json:"sshUpgrade,omitempty"`
 	Login              string    `json:"login,omitempty"`
 	DiagnosticCommands []string  `json:"diagnosticCommands,omitempty"`
 	LocalTarget        bool      `json:"localTarget,omitempty"`

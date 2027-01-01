@@ -56,7 +56,13 @@ func registerDirectAPI(api apiRegistrar, str apiText) {
 				return nil, support.ErrReplyInterface
 			}
 		}
-		return remMod.openDirect(support.DirectOptions{Access: access, Minutes: minutes, SessionKey: str(b, "sessionKey"), Login: str(b, "login"), Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours, Port: port, ReplyVia: via})
+		var upgrade bool
+		if raw, ok := b["sshUpgrade"]; ok {
+			if str(b, "mode") != "combined" || json.Unmarshal(raw, &upgrade) != nil {
+				return nil, support.ErrConfig
+			}
+		}
+		return remMod.openDirect(support.DirectOptions{SSHUpgrade: upgrade, Access: access, Minutes: minutes, SessionKey: str(b, "sessionKey"), Login: str(b, "login"), Mode: str(b, "mode"), Bind: str(b, "bind"), External: str(b, "external"), Digest: str(b, "digest"), Operator: str(b, "operator"), Hours: hours, Port: port, ReplyVia: via})
 	})
 }
 
@@ -107,7 +113,7 @@ func (m *remoteMod) supportAudit(event string) {
 	if len(parts) != 2 && !(len(parts) == 3 && (parts[0] == "SSH" || parts[0] == "HTTP+AES" || parts[0] == "Agent")) {
 		return
 	}
-	result := map[string]string{"check": "Проверка доступности", "report": "Отчёт запрошен", "denied": "Отказ в доступе"}[parts[1]]
+	result := map[string]string{"check": "Проверка доступности", "report": "Отчёт запрошен", "denied": "Отказ в доступе", "switching": "Канал передан OpenSSH", "closed": "Соединение закрыто", "connection": "Запрос соединения"}[parts[1]]
 	if len(parts) == 3 {
 		result = parts[1] + " · " + map[string]string{"started": "запуск", "completed": "проверка завершена", "ok": "выполнено", "failed": "отказ или ошибка"}[parts[2]]
 	}
